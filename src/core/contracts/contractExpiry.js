@@ -64,8 +64,11 @@ export const RECOMMIT_TRANSACTION_TYPES = new Set(['EXTEND', 'FRANCHISE_TAG', 'R
  */
 export function isCurrentWindowRecommit(player, { seasonId = null, recommitTransactionPlayerIds = new Set() } = {}) {
   if (!wasRecommitted(player)) return false;
+  // Without a current season there is nothing to scope against: keep the
+  // previous behavior rather than releasing every tagged/extended player.
+  if (seasonId == null) return true;
   const stamp = player?.extensionDecisionSeasonId;
-  if (stamp != null && seasonId != null) return String(stamp) === String(seasonId);
+  if (stamp != null) return String(stamp) === String(seasonId);
   return recommitTransactionPlayerIds.has(String(player?.id));
 }
 

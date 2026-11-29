@@ -89,6 +89,12 @@ describe('stale re-commitment markers from older saves', () => {
     expect(isCurrentWindowRecommit(player(7, 1, { extensionDecision: 'let_walk' }), windowFor([7]))).toBe(false);
   });
 
+  it('falls back to the marker alone when the league has no current season id', () => {
+    expect(isCurrentWindowRecommit(player(1, 1, { extensionDecision: 'franchise_tagged' }), { seasonId: null })).toBe(true);
+    expect(isCurrentWindowRecommit(player(2, 1, { extensionDecision: 'extended', extensionDecisionSeasonId: '2026' }), { seasonId: null })).toBe(true);
+    expect(isCurrentWindowRecommit(player(3, 1, { extensionDecision: 'deferred' }), { seasonId: null })).toBe(false);
+  });
+
   it('first expiry of an older save releases a played-out tag and decrements a stale extension', () => {
     const rows = [
       player('stale-tag', 1, { extensionDecision: 'franchise_tagged' }),
