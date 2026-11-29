@@ -5719,6 +5719,7 @@ async function handleSimToPhase({ targetPhase }, id) {
             const beforeDraftStep = captureDraftProgressState(cache.getMeta());
             const draftStepResult = await offseasonProfiler.measure('stage.draft.pick-batch', { draftGuard }, () => handleSimDraftPick({ [SIM_TO_PHASE_DRAFT_CONTEXT]: targetPhase === 'preseason' }, null));
             const afterDraftStep = captureDraftProgressState(cache.getMeta());
+            if (draftStepResult?.cancelled) break;
             if (!draftBatchMadeProgress(beforeDraftStep, afterDraftStep, draftStepResult)) {
               throw createDraftNoProgressError(beforeDraftStep, afterDraftStep, draftStepResult);
             }
@@ -5727,14 +5728,20 @@ async function handleSimToPhase({ targetPhase }, id) {
           await yieldFrame();
         }
         if (batchSimControl.cancelRequested) {
+          // Cancel is a user abort ("stop here"), not a failure: KEEP the picks
+          // already made, as before atomic transitions existed. End the stage
+          // and commit everything (the cache's deferred draft progress plus
+          // the held transaction/news rows) through the same forced flush the
+          // rollover commit uses. atomicDraftSnapshot is deliberately not
+          // restored and is discarded with this scope. The league stays in
+          // the draft phase so the user can resume the remaining picks.
+          const held = endDirectWriteStaging();
+          await flushDirty(true, { transactions: held.transactions, news: held.news });
           postScoped(toUI.SIM_BATCH_STATUS, {
             status: 'cancelled',
             targetPhase,
             stage: 'draft',
           }, simulationScope);
-          if (typeof globalThis !== 'undefined' && globalThis.__FOOTBALL_GM_LITE_BATCH_SIM__) {
-            await flushDirty(true);
-          }
           recordDynastySoakBatchProfile(iterations, isTarget(cache.getMeta()));
           post(toUI.FULL_STATE, buildViewState(), id);
           return;
@@ -11467,6 +11474,11 @@ async function handleSimDraftPick(payload = {}, id) {
   const sessionPicksByTeamNeedGroup = new Map();
 
   while (currentPickIndex < picks.length) {
+    // A Sim-to-Season cancel stops the auto-draft between picks; the picks
+    // already made are kept by the batch's cancel path (handleSimToPhase).
+    if (allowUserAutoPick && batchSimControl.cancelRequested) {
+      return { status: 'cancelled', cancelled: true, pickIndex: currentPickIndex };
+    }
     const pick = picks[currentPickIndex];
 
     // Pause at user's pick unless the lifecycle batch explicitly opted into auto-picking.

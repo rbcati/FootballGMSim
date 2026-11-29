@@ -10,12 +10,15 @@
  *      extended players keep their new terms; other contracts tick down.
  *   3. Atomicity: a "Sim to Season" whose rollover is refused (Team-19-style
  *      53-player failure) leaves every league IndexedDB store byte-identical.
+ *   4. Cancel is not failure: cancelling "Sim to Season" during the auto-draft
+ *      KEEPS the picks already made, closes direct-write staging (later
+ *      transaction/news writes persist), and the draft can be resumed.
  */
 import 'fake-indexeddb/auto';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { loadWorkerModule, dispatchWorker } from '../../src/testSupport/dynastySoakRunner.js';
 import { cache } from '../../src/db/cache.js';
-import { Transactions, openDB } from '../../src/db/index.js';
+import { Transactions, News, openDB, isDirectWriteStagingActive } from '../../src/db/index.js';
 import { DEFAULT_TEAMS } from '../../src/data/default-teams.js';
 import { getPlayerCapHit } from '../../src/core/teamValidation.js';
 import AiLogic from '../../src/core/ai-logic.js';
@@ -195,6 +198,75 @@ describe.sequential('offseason execution', () => {
     expect(cache.getMeta().phase).toBe('draft');
     expect(cache.getMeta().draftState.currentPickIndex).toBe(pickIndexBefore);
   }, 700000);
+
+  it('cancelling Sim to Season mid-draft keeps the picks, closes staging, persists later writes and can resume', async () => {
+    const id = await bootBuffalo('save_slot_5', 3131);
+    cache.setMeta({ phase: 'draft', draftState: null });
+    await dispatchWorker(toWorker.START_DRAFT, {}, { timeoutMs: 180000 });
+    await dispatchWorker(toWorker.SAVE_NOW);
+    const startIndex = cache.getMeta().draftState.currentPickIndex;
+    const totalPicks = cache.getMeta().draftState.picks.length;
+    const draftRowsBefore = (await Transactions.loadRecent(100000)).filter((t) => t.type === 'DRAFT').length;
+
+    // Cancel the way the UI does (CANCEL_SIM_TO_PHASE goes straight to
+    // onmessage, ahead of the running batch) once at least one pick is made.
+    let cancelSent = false;
+    const watcher = setInterval(() => {
+      if (cancelSent) return;
+      if ((cache.getMeta()?.draftState?.currentPickIndex ?? 0) > startIndex) {
+        cancelSent = true;
+        globalThis.self.onmessage({ data: { type: toWorker.CANCEL_SIM_TO_PHASE, payload: {} } });
+      }
+    }, 0);
+    let result;
+    try {
+      result = await dispatchWorker(toWorker.SIM_TO_PHASE, { targetPhase: 'preseason' }, { timeoutMs: 600000 });
+    } finally {
+      clearInterval(watcher);
+    }
+    expect(cancelSent).toBe(true);
+    expect(result.type).toBe(toUI.FULL_STATE);
+
+    // Staging is closed immediately after the cancel.
+    expect(isDirectWriteStagingActive()).toBe(false);
+
+    const meta = cache.getMeta();
+    expect(meta.phase).toBe('draft');
+    const cancelledIndex = meta.draftState.currentPickIndex;
+    expect(cancelledIndex).toBeGreaterThan(startIndex);
+    expect(cancelledIndex).toBeLessThan(totalPicks);
+    const kept = meta.draftState.picks.slice(startIndex, cancelledIndex)
+      .map((pick) => ({ playerId: pick.playerId, teamId: pick.teamId }));
+    expect(kept.length).toBeGreaterThan(0);
+    for (const row of kept) {
+      expect(row.playerId).toBeDefined();
+      expect(String(cache.getPlayer(row.playerId)?.teamId)).toBe(String(row.teamId));
+    }
+
+    // Writes after the cancel go straight to IndexedDB (the Codex scenario).
+    const marker = `cancel-regression-${Date.now()}`;
+    await Transactions.add({ type: 'TEST_MARKER', seasonId: meta.currentSeasonId, week: 0, teamId: USER, details: { marker } });
+    await News.add({ type: 'test_marker', headline: marker, seasonId: meta.currentSeasonId, timestamp: Date.now() });
+
+    // Reload: the kept picks, the advanced pick index, their DRAFT rows and
+    // the later writes all come back from IndexedDB.
+    await dispatchWorker(toWorker.LOAD_SAVE, { leagueId: id });
+    expect(cache.getMeta().phase).toBe('draft');
+    expect(cache.getMeta().draftState.currentPickIndex).toBe(cancelledIndex);
+    for (const row of kept) expect(String(cache.getPlayer(row.playerId)?.teamId)).toBe(String(row.teamId));
+    const txAfter = await Transactions.loadRecent(100000);
+    expect(txAfter.filter((t) => t.type === 'DRAFT').length - draftRowsBefore).toBeGreaterThanOrEqual(kept.length);
+    expect(txAfter.some((t) => t.type === 'TEST_MARKER' && t.details?.marker === marker)).toBe(true);
+    expect((await News.getRecent(100000)).some((n) => n.headline === marker)).toBe(true);
+
+    // Resume: re-running Sim to Season finishes the remaining picks and the
+    // rollover, and the picks kept at cancel stay with their teams.
+    const resumed = await dispatchWorker(toWorker.SIM_TO_PHASE, { targetPhase: 'preseason' }, { timeoutMs: 600000 });
+    expect(resumed.type).toBe(toUI.FULL_STATE);
+    expect(cache.getMeta()).toMatchObject({ phase: 'preseason', year: 2027 });
+    expect(isDirectWriteStagingActive()).toBe(false);
+    for (const row of kept) expect(String(cache.getPlayer(row.playerId)?.teamId)).toBe(String(row.teamId));
+  }, 900000);
 
   it('Sim to Season from the draft completes with every AI team at 53, and the user can fill to 53 in one action', async () => {
     const id = await bootBuffalo('save_slot_4', 2027);
