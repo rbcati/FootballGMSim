@@ -111,7 +111,7 @@ import {
 } from '../core/contract-market.js';
 import { getTeamContextForNegotiation } from '../core/teamContext/negotiationContext.js';
 import { evaluateContractOffer } from '../core/contracts/negotiation.js';
-import { planContractExpiry } from '../core/contracts/contractExpiry.js';
+import { planContractExpiry, isCurrentWindowRecommit, RECOMMIT_TRANSACTION_TYPES } from '../core/contracts/contractExpiry.js';
 import {
   hydratePlayerAgent,
   evaluateAgentNegotiation,
@@ -6699,7 +6699,7 @@ async function handleApplyFranchiseTag({ playerId, teamId }, id) {
       guaranteedPct: 100, // Fully guaranteed
   };
 
-  cache.updatePlayer(playerId, { contract, isTagged: true, extensionDecision: 'tagged' });
+  cache.updatePlayer(playerId, { contract, isTagged: true, extensionDecision: 'tagged', extensionDecisionSeasonId: meta.currentSeasonId ?? null });
   recalculateTeamCap(resolvedTeamId);
 
   await Transactions.add({
@@ -8963,7 +8963,7 @@ async function handleExtendContract({ playerId, teamId, contract }, id) {
   }
 
   if (evaluation.status === 'accepted') {
-    cache.updatePlayer(playerId, { contract, negotiationStatus: 'SIGNED', extensionDecision: 'extended' });
+    cache.updatePlayer(playerId, { contract, negotiationStatus: 'SIGNED', extensionDecision: 'extended', extensionDecisionSeasonId: meta.currentSeasonId ?? null });
     recalculateTeamCap(resolvedTeamId);
     await Transactions.add({
       type: 'EXTEND',
@@ -12172,7 +12172,18 @@ function retainAiDepthAtExpiry(plan, meta) {
 }
 
 async function executeContractExpiry(meta) {
-  const plan = planContractExpiry(cache.getAllPlayers().slice().sort((a, b) => stableIdCompare(a?.id, b?.id)));
+  // Only re-commitments made in THIS window keep an expiring contract or skip
+  // the decrement. Legacy saves never cleared old markers; recalculate those
+  // from this season's transaction log (see isCurrentWindowRecommit).
+  const seasonId = meta?.currentSeasonId ?? null;
+  const seasonTransactions = seasonId != null ? await Transactions.bySeason(seasonId).catch(() => []) : [];
+  const recommitTransactionPlayerIds = new Set((seasonTransactions ?? [])
+    .filter((tx) => RECOMMIT_TRANSACTION_TYPES.has(String(tx?.type ?? '')) && tx?.details?.playerId != null)
+    .map((tx) => String(tx.details.playerId)));
+  const plan = planContractExpiry(
+    cache.getAllPlayers().slice().sort((a, b) => stableIdCompare(a?.id, b?.id)),
+    { isRecommitted: (player) => isCurrentWindowRecommit(player, { seasonId, recommitTransactionPlayerIds }) },
+  );
   const depthResigns = retainAiDepthAtExpiry(plan, meta);
   const touchedTeams = new Set();
   const transactionRows = [];
@@ -12350,6 +12361,7 @@ async function handleAdvanceOffseason(payload, id) {
           contract:          extPlayer.contract,
           negotiationStatus: 'SIGNED',
           extensionDecision: 'extended',
+          extensionDecisionSeasonId: meta?.currentSeasonId ?? null,
           morale:            extPlayer.morale,
           moraleEvents:      extPlayer.moraleEvents,
         });

@@ -1655,6 +1655,7 @@ class AiLogic {
                 contract: newContract,
                 negotiationStatus: 'SIGNED',
                 extensionDecision: 'extended',
+                extensionDecisionSeasonId: meta?.currentSeasonId ?? null,
             });
 
             this.updateTeamCap(teamId);
@@ -1750,6 +1751,7 @@ class AiLogic {
                     isTagged:          true,
                     negotiationStatus: 'TAGGED',
                     extensionDecision: 'franchise_tagged',
+                    extensionDecisionSeasonId: meta?.currentSeasonId ?? null,
                 });
                 this.updateTeamCap(teamId);
 
@@ -1798,6 +1800,7 @@ class AiLogic {
                 contract:          tenderContract,
                 negotiationStatus: 'TENDERED',
                 extensionDecision: 'rfa_tendered',
+                extensionDecisionSeasonId: meta?.currentSeasonId ?? null,
             });
             this.updateTeamCap(teamId);
 

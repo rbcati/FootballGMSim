@@ -45,6 +45,33 @@ export function wasRecommitted(player) {
   return RECOMMITTED_DECISIONS.has(String(player?.extensionDecision ?? ''));
 }
 
+/** Transaction types that record a re-commitment in the re-signing window. */
+export const RECOMMIT_TRANSACTION_TYPES = new Set(['EXTEND', 'FRANCHISE_TAG', 'RFA_TENDER']);
+
+/**
+ * True only when the player's re-commitment marker belongs to the CURRENT
+ * re-signing window. Saves from before expiry existed never cleared
+ * `extensionDecision`, so an `extended` / `franchise_tagged` marker can be
+ * left over from an earlier offseason.
+ *
+ *   - Stamped markers (`extensionDecisionSeasonId`) count only for that season.
+ *   - Legacy unstamped markers are recalculated from the transaction log: they
+ *     count only if this season logged a re-commitment (EXTEND, FRANCHISE_TAG,
+ *     RFA_TENDER) for the player.
+ *
+ * @param {object} player
+ * @param {{ seasonId?: any, recommitTransactionPlayerIds?: Set<string> }} window
+ */
+export function isCurrentWindowRecommit(player, { seasonId = null, recommitTransactionPlayerIds = new Set() } = {}) {
+  if (!wasRecommitted(player)) return false;
+  // Without a current season there is nothing to scope against: keep the
+  // previous behavior rather than releasing every tagged/extended player.
+  if (seasonId == null) return true;
+  const stamp = player?.extensionDecisionSeasonId;
+  if (stamp != null) return String(stamp) === String(seasonId);
+  return recommitTransactionPlayerIds.has(String(player?.id));
+}
+
 /**
  * Classify why an expiring player is leaving, for transaction logs and UI.
  * @returns {'let_walk'|'deferred'|'unresolved'}
@@ -60,13 +87,17 @@ export function expiryReason(player) {
  * Build the expiry plan for every player.
  *
  * @param {object[]} players
+ * @param {{ isRecommitted?: (player: object) => boolean }} [options]
+ *   Decides whether a marked player was re-committed in THIS window
+ *   (default: any re-commitment marker; the worker passes
+ *   isCurrentWindowRecommit so stale markers from older saves are ignored).
  * @returns {{
  *   releases: { playerId: any, teamId: any, reason: string, name: string, pos: string }[],
  *   decrements: { playerId: any, contract: object }[],
  *   retained: any[],
  * }}
  */
-export function planContractExpiry(players = []) {
+export function planContractExpiry(players = [], { isRecommitted = wasRecommitted } = {}) {
   const releases = [];
   const decrements = [];
   const retained = [];
@@ -74,7 +105,7 @@ export function planContractExpiry(players = []) {
     if (!isRostered(player)) continue;
     const years = contractYears(player);
     if (years == null || !player.contract) continue;
-    if (wasRecommitted(player)) {
+    if (isRecommitted(player)) {
       retained.push(player.id);
       continue;
     }
