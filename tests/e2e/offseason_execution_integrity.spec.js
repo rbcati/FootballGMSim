@@ -3,7 +3,13 @@
  * the real UI (no mocks for the paths under test):
  *
  *   - Draft page renders in a fresh franchise (no React #185).
- *   - Super Bowl is simulated, its score is shown, champion gets exactly +1 W.
+ *   - Every playoff round is advanced from the header; when Buffalo plays, the
+ *     "Play this week" prompt is answered with Quick Sim (the real user path:
+ *     Quick Sim → Open Final Game Book → Back to Hub). The Super Bowl must be
+ *     between two distinct teams from opposite conferences; the champion gets
+ *     +1 W / +0 L, the runner-up +1 L; the splash shows both participants; the
+ *     champion's record reconciles to regular season + playoff wins; and the
+ *     result and records survive a reload.
  *   - Re-signing: Confirm extension commits (or explains why it cannot), Let
  *     Walk persists across reload, Advance names every unresolved player and
  *     an explicit message appears when the user declines.
@@ -81,6 +87,30 @@ async function closeOverlays() {
   if (await briefing.isVisible().catch(() => false)) await page.keyboard.press('Escape');
 }
 
+/**
+ * Answer the "Play this week" prompt the worker raises after Advance when the
+ * user's team has an unplayed game this week (PROMPT_USER_GAME), the way a
+ * player does: Quick Sim → Open Final Game Book → Back to Hub (which advances
+ * the rest of the week). Returns false when no prompt is showing.
+ */
+async function quickSimUserGame() {
+  const prompt = page.getByRole('dialog', { name: 'Play this week' });
+  if (!(await prompt.isVisible().catch(() => false))) return false;
+  const quickSim = prompt.getByRole('button', { name: /Quick Sim/ });
+  await expect(quickSim).toBeEnabled({ timeout: 120_000 });
+  await quickSim.click();
+  await expect(prompt).toBeHidden({ timeout: 60_000 });
+  const finish = page.getByRole('button', { name: /Open Final Game Book|Continue to recovery/ });
+  await expect(finish).toBeVisible({ timeout: 120_000 });
+  // "Continue to recovery" means the league never recorded the official score.
+  await expect(finish, 'Quick Sim finished without an official final score').toHaveText('Open Final Game Book');
+  await finish.click();
+  const back = page.getByRole('button', { name: /Back to Hub/ });
+  await expect(back).toBeVisible({ timeout: 60_000 });
+  await back.click();
+  return true;
+}
+
 async function openTab(nav, tab) {
   await closeOverlays();
   await page.locator(`[data-testid="${nav}"], [data-testid="primary-${nav}"]`).first().click();
@@ -124,20 +154,54 @@ test('Super Bowl is simulated, scored and shown before the Season Complete splas
   await page.evaluate(() => window.gameController.simToPhase('playoffs'));
   await expect.poll(phase, { timeout: 600_000 }).toBe('playoffs');
   await openTab('nav-league', 'standings').catch(() => {});
+
+  const readTeams = () => page.evaluate(() => Object.fromEntries(window.state.league.teams.map((t) => [t.id, {
+    id: t.id, abbr: t.abbr, name: t.name, conf: t.conf, wins: Number(t.wins ?? 0), losses: Number(t.losses ?? 0), ties: Number(t.ties ?? 0),
+  }])));
+  const describe = (teams, id) => `${teams[id]?.abbr ?? id} (${teams[id]?.wins}-${teams[id]?.losses})`;
+  const regular = await readTeams();
+  const userTeamId = await page.evaluate(() => window.state.league.userTeamId);
+  const rounds = [];
+
+  // Advance one playoff week through the real UI and record what changed.
   const advanceRound = async () => {
     const week = await page.evaluate(() => window.state.league.week);
+    const before = await readTeams();
     await closeOverlays();
     await clickAdvance();
+    const key = () => page.evaluate(() => `${window.state.league.phase}:${window.state.league.week}`);
+    const promptShown = () => page.getByRole('dialog', { name: 'Play this week' }).isVisible().catch(() => false);
+    // Wait for either the week to move on or the user's-game prompt.
+    await expect.poll(async () => ((await promptShown()) ? 'prompt' : await key()), { timeout: 240_000 })
+      .not.toBe(`playoffs:${week}`);
+    const userPlayed = await quickSimUserGame();
     await expect.poll(async () => {
       await closeOverlays();
-      return page.evaluate(() => `${window.state.league.phase}:${window.state.league.week}`);
+      return key();
     }, { timeout: 240_000 }).not.toBe(`playoffs:${week}`);
+    const after = await readTeams();
+    const results = await page.evaluate(() => (window.state.lastResults ?? []).map((r) => ({
+      homeId: r.homeId, awayId: r.awayId, homeScore: r.homeScore, awayScore: r.awayScore,
+    })));
+    const winners = Object.keys(after).filter((id) => after[id].wins > before[id].wins).map(Number);
+    const losers = Object.keys(after).filter((id) => after[id].losses > before[id].losses).map(Number);
+    const round = {
+      week, userPlayed,
+      results: results.map((r) => `${after[r.awayId]?.abbr ?? r.awayId} ${r.awayScore} @ ${after[r.homeId]?.abbr ?? r.homeId} ${r.homeScore}`),
+      winners: winners.map((id) => describe(after, id)),
+      losers: losers.map((id) => describe(after, id)),
+      winnerIds: winners, loserIds: losers, before, after,
+    };
+    rounds.push(round);
+    console.info(`[playoffs] week ${week}${userPlayed ? ' (user game Quick Sim)' : ''}: results ${JSON.stringify(round.results)} winners ${JSON.stringify(round.winners)} losers ${JSON.stringify(round.losers)}`);
+    return round;
   };
+
   for (let round = 0; round < 3; round += 1) await advanceRound();
   expect(await page.evaluate(() => window.state.league.week)).toBe(22);
-  const before = await page.evaluate(() => Object.fromEntries(window.state.league.teams.map((t) => [t.id, t.wins])));
-  await advanceRound();
+  const superBowlRound = await advanceRound();
   await expect.poll(phase, { timeout: 180_000 }).toBe('offseason_resign');
+  test.info().annotations.push({ type: 'playoff-bracket', description: JSON.stringify(rounds.map(({ week, userPlayed, results, winners, losers }) => ({ week, userPlayed, results, winners, losers }))) });
 
   const splash = page.getByRole('dialog', { name: 'Season Complete' });
   await expect(splash).toBeVisible({ timeout: 30_000 });
@@ -145,14 +209,73 @@ test('Super Bowl is simulated, scored and shown before the Season Complete splas
   await expect(score).toBeVisible();
   await expect(score).toContainText(/\d+\s*—\s*\d+/);
   await page.screenshot({ path: test.info().outputPath('season-complete-super-bowl.png'), fullPage: true });
-  const champion = await page.evaluate(() => {
+
+  // The Super Bowl as the worker reported it (WEEK_COMPLETE for week 22).
+  const final = await page.evaluate(() => {
     const L = window.state.league;
-    const t = L.teams.find((x) => x.id === L.championTeamId);
-    return { id: t.id, wins: t.wins };
+    const game = (window.state.seasonFinale?.results ?? [])[0] ?? null;
+    return { championTeamId: L.championTeamId, game, week: window.state.seasonFinale?.week ?? null, userTeamId: L.userTeamId };
   });
-  expect(champion.wins).toBe(before[champion.id] + 1);
-  await page.getByRole('button', { name: 'Proceed to Offseason', exact: true }).click();
-  await expect(splash).toBeHidden();
+  const teams = superBowlRound.after;
+  const pre = superBowlRound.before;
+  expect(final.game, 'no Super Bowl result was reported').not.toBeNull();
+  expect(final.week).toBe(22);
+  const homeId = Number(final.game.homeId);
+  const awayId = Number(final.game.awayId);
+  const sbLine = `${teams[awayId]?.abbr} ${final.game.awayScore} @ ${teams[homeId]?.abbr} ${final.game.homeScore}`;
+  console.info(`[super-bowl] ${sbLine}; champion ${describe(teams, final.championTeamId)}; regular-season records ${JSON.stringify(Object.fromEntries([homeId, awayId].map((id) => [teams[id]?.abbr, `${regular[id]?.wins}-${regular[id]?.losses}`])))}`);
+
+  // Two distinct participants from opposite conferences.
+  expect(homeId, `Super Bowl participants must be distinct: ${sbLine}`).not.toBe(awayId);
+  expect(teams[homeId].conf, `Super Bowl teams must come from opposite conferences: ${sbLine}`).not.toBe(teams[awayId].conf);
+  // Champion is a participant; the runner-up is the other one.
+  const championId = Number(final.championTeamId);
+  expect([homeId, awayId], `champion ${describe(teams, championId)} did not play in ${sbLine}`).toContain(championId);
+  const runnerUpId = championId === homeId ? awayId : homeId;
+  expect(championId).not.toBe(runnerUpId);
+  const championScore = championId === homeId ? final.game.homeScore : final.game.awayScore;
+  const runnerUpScore = championId === homeId ? final.game.awayScore : final.game.homeScore;
+  expect(Number(championScore)).toBeGreaterThan(Number(runnerUpScore));
+  // Records: champion +1 W / +0 L; runner-up +1 L / +0 W; nobody else changes.
+  expect(teams[championId].wins, `champion ${describe(teams, championId)} wins`).toBe(pre[championId].wins + 1);
+  expect(teams[championId].losses, `champion ${describe(teams, championId)} losses`).toBe(pre[championId].losses);
+  expect(teams[runnerUpId].losses, `runner-up ${describe(teams, runnerUpId)} losses`).toBe(pre[runnerUpId].losses + 1);
+  expect(teams[runnerUpId].wins, `runner-up ${describe(teams, runnerUpId)} wins`).toBe(pre[runnerUpId].wins);
+  expect(superBowlRound.winnerIds).toEqual([championId]);
+  expect(superBowlRound.loserIds).toEqual([runnerUpId]);
+  // The splash names the same two teams with the same score.
+  await expect(score).toContainText(`${teams[awayId].abbr} ${final.game.awayScore}`);
+  await expect(score).toContainText(`${final.game.homeScore} ${teams[homeId].abbr}`);
+  await expect(score).toContainText(`${teams[awayId].name} at ${teams[homeId].name}`);
+  // Champion's final record = regular season + one win per playoff round won, no playoff losses.
+  const playoffWins = rounds.filter((r) => r.winnerIds.includes(championId)).length;
+  expect(rounds.some((r) => r.loserIds.includes(championId)), `champion ${describe(teams, championId)} lost a playoff game`).toBe(false);
+  expect(teams[championId].wins, `champion record ${describe(teams, championId)} vs regular season ${regular[championId].wins}-${regular[championId].losses} + ${playoffWins} playoff wins`)
+    .toBe(regular[championId].wins + playoffWins);
+  expect(teams[championId].losses).toBe(regular[championId].losses);
+  // Every playoff round produced as many winners as losers and nobody both.
+  for (const r of rounds) {
+    expect(r.winnerIds.length, `week ${r.week} winners ${JSON.stringify(r.winners)} vs losers ${JSON.stringify(r.losers)}`).toBe(r.loserIds.length);
+    expect(r.winnerIds.filter((id) => r.loserIds.includes(id)), `week ${r.week}: a team was credited with both the win and the loss`).toEqual([]);
+  }
+  expect(userTeamId).toBe(final.userTeamId);
+
+  // The result and the records survive a reload (persisted schedule + teams).
+  const scoreText = (await score.textContent()).trim();
+  await page.reload();
+  await dismissPreviewDrawer(page);
+  await expect(page.getByTestId('app-shell-ready')).toBeVisible({ timeout: 90_000 });
+  await page.waitForFunction(() => window.state?.league?.phase, null, { timeout: 60_000 });
+  const reloadedSplash = page.getByRole('dialog', { name: 'Season Complete' });
+  await expect(reloadedSplash).toBeVisible({ timeout: 30_000 });
+  await expect(reloadedSplash.getByTestId('super-bowl-score')).toHaveText(scoreText);
+  const reloaded = await readTeams();
+  expect(await page.evaluate(() => window.state.league.championTeamId)).toBe(championId);
+  for (const id of [championId, runnerUpId]) {
+    expect({ wins: reloaded[id].wins, losses: reloaded[id].losses }).toEqual({ wins: teams[id].wins, losses: teams[id].losses });
+  }
+  await reloadedSplash.getByRole('button', { name: 'Proceed to Offseason', exact: true }).click();
+  await expect(reloadedSplash).toBeHidden();
 });
 
 let walkName;
