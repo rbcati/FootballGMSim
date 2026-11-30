@@ -558,7 +558,8 @@ export function simGameStats(home, away, options = {}) {
     // Average NFL game: ~22 points per team, range 0-50+ realistic.
     // =================================================================
 
-    const HOME_ADVANTAGE = C.SIMULATION?.HOME_ADVANTAGE || C.HOME_ADVANTAGE || 3;
+    // Neutral-site games (the Super Bowl) carry no home-field advantage.
+    const HOME_ADVANTAGE = options.neutralSite === true ? 0 : (C.SIMULATION?.HOME_ADVANTAGE || C.HOME_ADVANTAGE || 3);
 
     // Rivalry variance boost
     let varianceBoost = 0;
@@ -1197,7 +1198,7 @@ export function simGameStats(home, away, options = {}) {
       awayOff: awayStrength,
       homeDef: homeDefenseStrength,
       awayDef: awayDefenseStrength,
-      homeFieldAdv: 0.03,
+      homeFieldAdv: options?.neutralSite === true ? 0 : 0.03,
       homeStrategicEdge: homeStrategicEdge.edge,
       awayStrategicEdge: awayStrategicEdge.edge,
       globalSeed: Number(options?.league?.globalSeed) || 0,
@@ -2289,7 +2290,7 @@ export function simulateBatch(games, options = {}) {
                     if (attempts > 0) restoreInjuryState(injurySnapshot);
                     // Use simulateMatchup (unified function)
                     // Pass league for scheme fit calculations
-                    gameScores = simulateMatchup(home, away, { verbose, stakes, league, isPlayoff: options.isPlayoff, generateLogs: options.generateLogs, homeAbbr: home.abbr, awayAbbr: away.abbr, overtimeFormat: options.overtimeFormat, userTendency: options.userTendency });
+                    gameScores = simulateMatchup(home, away, { verbose, stakes, league, isPlayoff: options.isPlayoff, generateLogs: options.generateLogs, homeAbbr: home.abbr, awayAbbr: away.abbr, overtimeFormat: options.overtimeFormat, userTendency: options.userTendency, neutralSite: pair.neutralSite === true });
                     attempts++;
                 } while ((!gameScores || (gameScores.homeScore === 0 && gameScores.awayScore === 0)) && attempts < 3);
 

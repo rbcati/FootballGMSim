@@ -112,6 +112,7 @@ import {
 import { getTeamContextForNegotiation } from '../core/teamContext/negotiationContext.js';
 import { evaluateContractOffer } from '../core/contracts/negotiation.js';
 import { planContractExpiry } from '../core/contracts/contractExpiry.js';
+import { buildNextPlayoffRound, resolveSuperBowlResult, PlayoffBracketError, PLAYOFF_WEEKS } from '../core/playoffs/playoffBracket.js';
 import {
   hydratePlayerAgent,
   evaluateAgentNegotiation,
@@ -2930,6 +2931,7 @@ function expandSchedule(slimSchedule) {
         home: cache.getTeam(g.home),
         away: cache.getTeam(g.away),
         played: g.played ?? false,
+        ...(g.neutralSite === true ? { neutralSite: true } : {}),
       })).filter(g => g.home && g.away),
     })),
   };
@@ -3172,108 +3174,100 @@ function generatePlayoffWeek19() {
 }
 
 /**
- * After a playoff week is simulated, determine winners and generate the next
- * round's slim schedule entry.  Returns null when the Super Bowl is over.
- *
- * Round map:
- *   Week 19 → Wildcard  → produces Week 20 (Divisional)
- *   Week 20 → Divisional → produces Week 21 (Conference)
- *   Week 21 → Conference → produces Week 22 (Super Bowl)
- *   Week 22 → Super Bowl → null (season over)
- *
- * Seeding mirrors legacy/playoffs.js:
- *   Divisional: seed[0] vs seed[3], seed[1] vs seed[2] per conf (incl. bye)
- *   Conference: lower seed hosts
- *   Super Bowl: AFC conf champ vs NFC conf champ
+ * After a playoff week completes, build the next round from the AUTHORITATIVE
+ * completed games of that week in the persisted schedule (meta.schedule), not
+ * from the results of one simulation call: a user's Quick-Simmed or watched
+ * game is simulated separately and is never part of ADVANCE_WEEK's results.
+ * See core/playoffs/playoffBracket.js. Returns null after the Super Bowl and
+ * throws PlayoffBracketError on inconsistent bracket data.
  */
-function advancePlayoffBracket(results, currentWeek) {
+function advancePlayoffBracket(currentWeek) {
   const meta = ensureDynastyMeta(cache.getMeta());
-  const seeds = meta.playoffSeeds ?? {};
+  const weekEntry = (meta.schedule?.weeks ?? []).find((w) => w.week === currentWeek);
+  return buildNextPlayoffRound({ week: currentWeek, weekEntry, playoffSeeds: meta.playoffSeeds });
+}
 
-  // Build a flat teamId → { teamId, seed, conf } lookup (Object.keys returns strings)
-  const seedMap = {};
-  for (const [confKey, confSeeds] of Object.entries(seeds)) {
-    for (const s of confSeeds) {
-      seedMap[s.teamId] = { ...s, conf: s.conf !== undefined ? s.conf : Number(confKey) };
-    }
-  }
-
-  // Resolve conf for a team (seedMap first, then live cache)
-  const getConf = (teamId) => {
-    if (seedMap[teamId] !== undefined) return seedMap[teamId].conf;
-    const t = cache.getTeam(teamId);
-    return t ? t.conf : 0;
-  };
-
-  const getSeed = (teamId) => seedMap[teamId]?.seed ?? 99;
-
-  // Extract winner from a single game result (home wins ties — no ties in playoffs)
-  const getWinner = (r) => {
-    const homeScore = r.scoreHome ?? r.homeScore ?? 0;
-    const awayScore = r.scoreAway ?? r.awayScore ?? 0;
-    const rawH = r.home      ?? r.homeTeamId;
-    const rawA = r.away      ?? r.awayTeamId;
-    const hId  = Number(typeof rawH === 'object' ? rawH?.id : rawH);
-    const aId  = Number(typeof rawA === 'object' ? rawA?.id : rawA);
-    return homeScore >= awayScore ? hId : aId;
-  };
-
-  const winners = results.map(r => getWinner(r));
-  // Unique conference ids from the seeds object (as numbers)
-  const confs = [...new Set(Object.keys(seeds).map(Number))].sort();
-
-  if (currentWeek === 19) {
-    // Wildcard → Divisional (Week 20)
-    // Per conf: add the #1-seed bye + 3 WC survivors, sort by seed, then
-    // lowest-seed (1) hosts vs highest-surviving-seed (slot 3) and so on.
-    const allGames = [];
-    for (const confId of confs) {
-      const confSeeds = seeds[confId] ?? [];
-      if (confSeeds.length === 0) continue;
-
-      const byeEntry = { teamId: confSeeds[0].teamId, seed: 1, conf: confId };
-      const wcSurvivors = winners
-        .filter(tid => getConf(tid) === confId)
-        .map(tid => ({ teamId: tid, seed: getSeed(tid), conf: confId }));
-
-      const divTeams = [byeEntry, ...wcSurvivors].sort((a, b) => a.seed - b.seed);
-
-      if (divTeams.length >= 4) {
-        allGames.push({ home: divTeams[0].teamId, away: divTeams[3].teamId, played: false, round: 'divisional', conf: confId });
-        allGames.push({ home: divTeams[1].teamId, away: divTeams[2].teamId, played: false, round: 'divisional', conf: confId });
+/**
+ * Close out a completed playoff week from the persisted schedule: either build
+ * the next round, or (week 22) record the champion and move to the offseason.
+ * Shared by the normal simulation path and by a week whose only remaining game
+ * the user already played (Quick Sim / Watch), which ADVANCE_WEEK has nothing
+ * left to simulate for.
+ *
+ * @returns {Promise<{ nextWeekNum: number, seasonEndFlag: boolean, superBowl: object|null, error: Error|null }>}
+ */
+async function completePlayoffWeek({ meta, week, id }) {
+  const isSuperbowl = week === PLAYOFF_WEEKS.SUPER_BOWL;
+  try {
+    if (isSuperbowl) {
+      // ── Super Bowl just played → notify winner, transition to offseason ──────
+      const weekEntry = (cache.getMeta().schedule?.weeks ?? []).find((w) => w.week === week);
+      const sb = resolveSuperBowlResult({ weekEntry, playoffSeeds: meta.playoffSeeds });
+      const wId = Number(sb.championId);
+      const lId = Number(sb.runnerUpId);
+      const champ = cache.getTeam(wId);
+      if (!champ || !cache.getTeam(lId)) {
+        throw new PlayoffBracketError('Super Bowl participants are not league teams.', { championId: wId, runnerUpId: lId });
       }
-    }
-    return { week: 20, playoffRound: 'divisional', games: allGames };
-
-  } else if (currentWeek === 20) {
-    // Divisional → Conference (Week 21)
-    const allGames = [];
-    for (const confId of confs) {
-      const confWinners = winners
-        .filter(tid => getConf(tid) === confId)
-        .map(tid => ({ teamId: tid, seed: getSeed(tid) }))
-        .sort((a, b) => a.seed - b.seed);
-
-      if (confWinners.length >= 2) {
-        allGames.push({ home: confWinners[0].teamId, away: confWinners[1].teamId, played: false, round: 'conference', conf: confId });
+      post(toUI.NOTIFICATION, { level: 'info', message: `🏆 ${champ.name} win the Super Bowl! Season complete.` });
+      await NewsEngine.logAward('SUPER_BOWL', champ);
+      const titleNews = createNewsItem('championship_won', { teamName: champ?.name, season: meta?.season, teamId: champ?.id }, week, meta?.season);
+      // ── Championship Wall: record title year on the winning team ────────────
+      const champYear = Number(meta?.year ?? meta?.season ?? 0);
+      if (champYear > 0 && Number.isFinite(wId)) {
+        const champUpdated = appendChampionshipYear(champ, champYear);
+        if (champUpdated !== champ) {
+          cache.updateTeam(wId, { championshipYears: champUpdated.championshipYears });
+        }
       }
+      cache.setMeta(addNewsItem(cache.getMeta(), titleNews));
+      // ── Phase transition: playoffs → offseason_resign ─────────────────────────
+      // offseason_resign is the contract-extension window (User + AI renew
+      // expiring deals before the FA bidding phase begins).
+      // Reset currentWeek so the UI no longer shows "Week 22".
+      cache.setMeta({
+        phase: 'offseason_resign',
+        currentWeek: 0,
+        championTeamId: wId,
+        runnerUpTeamId: lId,
+        offseasonProgressionDone: false,
+        draftState: null,
+        freeAgencyState: null,
+        contractMarketMemory: {},
+      });
+      return { nextWeekNum: week + 1, seasonEndFlag: true, superBowl: sb, error: null };
     }
-    return { week: 21, playoffRound: 'conference', games: allGames };
-
-  } else if (currentWeek === 21) {
-    // Conference → Super Bowl (Week 22)
-    // AFC (confs[0]) champ hosts by convention
-    const afcChamp = winners.find(tid => getConf(tid) === confs[0]) ?? winners[0];
-    const nfcChamp = winners.find(tid => getConf(tid) === (confs[1] ?? 1)) ?? winners[1];
-    if (afcChamp !== undefined && nfcChamp !== undefined) {
-      return { week: 22, playoffRound: 'superbowl', games: [
-        { home: afcChamp, away: nfcChamp, played: false, round: 'superbowl' },
-      ]};
-    }
+    // ── Regular playoff round → advance bracket to next round ───────────────
+    const nextRound = advancePlayoffBracket(week);
+    const sched = cache.getMeta().schedule ?? { weeks: [] };
+    // Idempotent: a round is generated once; re-processing never duplicates it.
+    if (!sched.weeks.find((w) => w.week === nextRound.week)) sched.weeks.push(nextRound);
+    cache.setMeta({ currentWeek: nextRound.week, schedule: sched });
+    return { nextWeekNum: nextRound.week, seasonEndFlag: false, superBowl: null, error: null };
+  } catch (error) {
+    if (!(error instanceof PlayoffBracketError)) throw error;
+    // Never guess a bracket: stop on this week with an explicit, diagnosable error.
+    console.error('[Worker] Playoff bracket error:', error.message, error.details);
+    post(toUI.ERROR, { message: `Playoff bracket error after week ${week}: ${error.message}`, details: error.details ?? null }, id);
+    return { nextWeekNum: week, seasonEndFlag: false, superBowl: null, error };
   }
+}
 
-  // currentWeek === 22 (Super Bowl just played) or unexpected state → season over
-  return null;
+/** WEEK_COMPLETE row for the authoritative Super Bowl result. */
+function superBowlWeekCompleteRow(sb, seasonId) {
+  return {
+    gameId: sb.gameId ?? buildCanonicalGameId({ seasonId, week: PLAYOFF_WEEKS.SUPER_BOWL, homeId: sb.homeId, awayId: sb.awayId }),
+    seasonId,
+    week: PLAYOFF_WEEKS.SUPER_BOWL,
+    homeId: Number(sb.homeId),
+    awayId: Number(sb.awayId),
+    homeName: cache.getTeam(sb.homeId)?.name ?? '?',
+    awayName: cache.getTeam(sb.awayId)?.name ?? '?',
+    homeScore: sb.homeScore,
+    awayScore: sb.awayScore,
+    recapText: null,
+    teamDriveStats: null,
+  };
 }
 
 // ── Handler: ADVANCE_WEEK ─────────────────────────────────────────────────────
@@ -3625,6 +3619,25 @@ async function handleAdvanceWeek(payload, id, operationScope = null) {
 
   // ── DEFENSIVE: If no games found for this week, bail without marking played ──
   if (league._weekGames.length === 0) {
+    // A playoff week whose remaining game(s) the user already played (Quick
+    // Sim / Watch), e.g. a Super Bowl featuring the user's team: nothing is
+    // left to simulate, but the round must still be completed.
+    const playedWeek = (meta.schedule?.weeks ?? []).find((w) => w.week === week);
+    if (meta.phase === 'playoffs' && (playedWeek?.games?.length ?? 0) > 0 && playedWeek.games.every((g) => g.played === true)) {
+      const completion = await completePlayoffWeek({ meta, week, id });
+      const completedRows = completion.superBowl ? [superBowlWeekCompleteRow(completion.superBowl, seasonId)] : [];
+      await flushDirty();
+      postScoped(toUI.WEEK_COMPLETE, {
+        week,
+        results:    completedRows,
+        standings:  buildStandings(),
+        nextWeek:   completion.nextWeekNum,
+        phase:      cache.getPhase(),
+        isSeasonOver: completion.seasonEndFlag,
+      }, simulationScope, id);
+      post(toUI.STATE_UPDATE, buildViewState());
+      return;
+    }
     console.warn(`[Worker] ADVANCE_WEEK: No unplayed games found for week ${week}. Skipping.`);
     postScoped(toUI.WEEK_COMPLETE, {
       week,
@@ -3807,7 +3820,6 @@ async function handleAdvanceWeek(payload, id, operationScope = null) {
   const TOTAL_REG_WEEKS    = 18;
   const isRegSeasonEnd     = meta.phase === 'regular' && week >= TOTAL_REG_WEEKS;
   const isPlayoffWeek      = meta.phase === 'playoffs';
-  const isSuperbowl        = isPlayoffWeek && week === 22;
 
   // Mark all games in the just-simulated week as played
   // (scores were already written into the slim schedule by applyGameResultToCache)
@@ -3820,6 +3832,7 @@ async function handleAdvanceWeek(payload, id, operationScope = null) {
 
   let nextWeekNum   = week + 1;   // may be overridden below
   let seasonEndFlag = false;
+  let playoffCompletion = null;
 
   if (isRegSeasonEnd) {
     // ── Regular season complete → generate Wildcard bracket ─────────────────
@@ -3834,63 +3847,12 @@ async function handleAdvanceWeek(payload, id, operationScope = null) {
     });
     nextWeekNum = 19;
 
-  } else if (isSuperbowl) {
-    // ── Super Bowl just played → notify winner, transition to offseason ──────
-    seasonEndFlag = true;
-    // Find and announce the champion
-    let sbChampId = null;
-    let sbRunnerUpId = null;
-    if (results.length > 0) {
-      const sbR = results[0];
-      const hScore = sbR.scoreHome ?? sbR.homeScore ?? 0;
-      const aScore = sbR.scoreAway ?? sbR.awayScore ?? 0;
-      const rawW   = hScore >= aScore ? (sbR.home ?? sbR.homeTeamId) : (sbR.away ?? sbR.awayTeamId);
-      const rawL   = hScore >= aScore ? (sbR.away ?? sbR.awayTeamId) : (sbR.home ?? sbR.homeTeamId);
-      const wId    = Number(typeof rawW === 'object' ? rawW?.id : rawW);
-      const lId    = Number(typeof rawL === 'object' ? rawL?.id : rawL);
-      const champ  = cache.getTeam(wId);
-      const runner = cache.getTeam(lId);
-      if (champ) {
-        sbChampId = wId;
-        if (runner && Number.isFinite(lId)) sbRunnerUpId = lId;
-        post(toUI.NOTIFICATION, { level: 'info', message: `🏆 ${champ.name} win the Super Bowl! Season complete.` });
-        await NewsEngine.logAward('SUPER_BOWL', champ);
-        const titleNews = createNewsItem('championship_won', { teamName: champ?.name, season: meta?.season, teamId: champ?.id }, week, meta?.season);
-        // ── Championship Wall: record title year on the winning team ────────────
-        const champYear = Number(meta?.year ?? meta?.season ?? 0);
-        if (champYear > 0 && Number.isFinite(wId)) {
-          const champUpdated = appendChampionshipYear(champ, champYear);
-          if (champUpdated !== champ) {
-            cache.updateTeam(wId, { championshipYears: champUpdated.championshipYears });
-          }
-        }
-        cache.setMeta(addNewsItem(cache.getMeta(), titleNews));
-      }
-    }
-    // ── Phase transition: playoffs → offseason_resign ─────────────────────────
-    // offseason_resign is the contract-extension window (User + AI renew
-    // expiring deals before the FA bidding phase begins).
-    // Reset currentWeek so the UI no longer shows "Week 22".
-  cache.setMeta({
-      phase: 'offseason_resign',
-      currentWeek: 0,
-      championTeamId: sbChampId,
-      runnerUpTeamId: sbRunnerUpId,
-      offseasonProgressionDone: false,
-      draftState: null,
-      freeAgencyState: null,
-      contractMarketMemory: {},
-    });
-
   } else if (isPlayoffWeek) {
-    // ── Regular playoff round → advance bracket to next round ───────────────
-    const nextRound = advancePlayoffBracket(results, week);
-    if (nextRound) {
-      const sched = cache.getMeta().schedule ?? { weeks: [] };
-      if (!sched.weeks.find(w => w.week === nextRound.week)) sched.weeks.push(nextRound);
-      cache.setMeta({ currentWeek: nextRound.week, schedule: sched });
-      nextWeekNum = nextRound.week;
-    }
+    // Super Bowl (week 22) or another playoff round: derived from the persisted
+    // schedule, which includes the user's separately simulated game.
+    playoffCompletion = await completePlayoffWeek({ meta, week, id });
+    nextWeekNum = playoffCompletion.nextWeekNum;
+    seasonEndFlag = playoffCompletion.seasonEndFlag;
 
   } else {
     // ── Normal regular-season week ────────────────────────────────────────────
@@ -4762,6 +4724,13 @@ async function handleAdvanceWeek(payload, id, operationScope = null) {
     };
   });
 
+  // The Super Bowl may have been the user's game (simulated by WATCH_GAME),
+  // which this call's results do not contain: report the authoritative result.
+  const sbResult = playoffCompletion?.superBowl ?? null;
+  if (sbResult && !gameResults.some((r) => Number(r.homeId) === Number(sbResult.homeId) && Number(r.awayId) === Number(sbResult.awayId))) {
+    gameResults.push(superBowlWeekCompleteRow(sbResult, seasonId));
+  }
+
   postScoped(toUI.WEEK_COMPLETE, {
     week,
     results:    gameResults,
@@ -4802,7 +4771,8 @@ function buildLeagueForSim(schedule, week, seasonId) {
       const home = teamsWithRosters.find(t => t.id === g.home?.id || t.id === g.home);
       const away = teamsWithRosters.find(t => t.id === g.away?.id || t.id === g.away);
       if (!home || !away) return null;
-      return { home, away, week, year: meta.year };
+      // The Super Bowl is played at a neutral site: no home-field advantage.
+      return { home, away, week, year: meta.year, ...(g.neutralSite === true ? { neutralSite: true } : {}) };
     })
     .filter(Boolean);
 

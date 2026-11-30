@@ -161,6 +161,8 @@ test('Super Bowl is simulated, scored and shown before the Season Complete splas
   const describe = (teams, id) => `${teams[id]?.abbr ?? id} (${teams[id]?.wins}-${teams[id]?.losses})`;
   const regular = await readTeams();
   const userTeamId = await page.evaluate(() => window.state.league.userTeamId);
+  // Canonical seeds (worker standings + tiebreakers) as the UI received them.
+  const playoffSeeds = await page.evaluate(() => JSON.parse(JSON.stringify(window.state.league.playoffSeeds ?? {})));
   const rounds = [];
 
   // Advance one playoff week through the real UI and record what changed.
@@ -180,9 +182,15 @@ test('Super Bowl is simulated, scored and shown before the Season Complete splas
       return key();
     }, { timeout: 240_000 }).not.toBe(`playoffs:${week}`);
     const after = await readTeams();
-    const results = await page.evaluate(() => (window.state.lastResults ?? []).map((r) => ({
-      homeId: r.homeId, awayId: r.awayId, homeScore: r.homeScore, awayScore: r.awayScore,
-    })));
+    // The Super Bowl's advance flips the phase to the offseason, which clears
+    // lastResults; its authoritative result is kept as seasonFinale.
+    const results = await page.evaluate((w) => {
+      const finale = window.state.seasonFinale;
+      const rows = Number(finale?.week) === w ? finale.results : (window.state.lastResults ?? []);
+      return (rows ?? []).map((r) => ({
+        gameId: r.gameId ?? null, homeId: r.homeId, awayId: r.awayId, homeScore: r.homeScore, awayScore: r.awayScore,
+      }));
+    }, week);
     const winners = Object.keys(after).filter((id) => after[id].wins > before[id].wins).map(Number);
     const losers = Object.keys(after).filter((id) => after[id].losses > before[id].losses).map(Number);
     const round = {
@@ -190,7 +198,7 @@ test('Super Bowl is simulated, scored and shown before the Season Complete splas
       results: results.map((r) => `${after[r.awayId]?.abbr ?? r.awayId} ${r.awayScore} @ ${after[r.homeId]?.abbr ?? r.homeId} ${r.homeScore}`),
       winners: winners.map((id) => describe(after, id)),
       losers: losers.map((id) => describe(after, id)),
-      winnerIds: winners, loserIds: losers, before, after,
+      winnerIds: winners, loserIds: losers, before, after, rawResults: results,
     };
     rounds.push(round);
     console.info(`[playoffs] week ${week}${userPlayed ? ' (user game Quick Sim)' : ''}: results ${JSON.stringify(round.results)} winners ${JSON.stringify(round.winners)} losers ${JSON.stringify(round.losers)}`);
@@ -202,6 +210,50 @@ test('Super Bowl is simulated, scored and shown before the Season Complete splas
   const superBowlRound = await advanceRound();
   await expect.poll(phase, { timeout: 180_000 }).toBe('offseason_resign');
   test.info().annotations.push({ type: 'playoff-bracket', description: JSON.stringify(rounds.map(({ week, userPlayed, results, winners, losers }) => ({ week, userPlayed, results, winners, losers }))) });
+
+  // ── Bracket progression: the earliest round that loses a winner fails here ──
+  const seedRows = Object.values(playoffSeeds).flat();
+  expect(seedRows.length, `playoff seeds missing: ${JSON.stringify(playoffSeeds)}`).toBe(14);
+  const byes = seedRows.filter((row) => Number(row.seed) === 1).map((row) => Number(row.teamId));
+  const wildCardTeams = seedRows.filter((row) => Number(row.seed) > 1).map((row) => Number(row.teamId));
+  const bracketView = () => JSON.stringify(rounds.map((r) => ({ week: r.week, userPlayed: r.userPlayed, games: r.results, winners: r.winners, losers: r.losers })));
+  const sorted = (ids) => [...ids].map(Number).sort((a, b) => a - b);
+  for (const [i, r] of rounds.entries()) {
+    const label = ['Wild Card', 'Divisional', 'Conference Championship', 'Super Bowl'][i];
+    const teamsNow = r.after;
+    const participants = sorted([...r.winnerIds, ...r.loserIds]);
+    const expected = sorted(i === 0 ? wildCardTeams : [...rounds[i - 1].winnerIds, ...(i === 1 ? byes : [])]);
+    const name = (ids) => ids.map((id) => `${teamsNow[id]?.abbr ?? id}(${id}, conf ${teamsNow[id]?.conf})`).join(', ');
+    const missing = expected.filter((id) => !participants.includes(id));
+    const extra = participants.filter((id) => !expected.includes(id));
+    expect(participants, `${label} (week ${r.week}): participants are not the previous round's advancers.\n`
+      + `  expected: ${name(expected)}\n  actual:   ${name(participants)}\n`
+      + `  missing (winner disappeared): ${name(missing) || 'none'}\n  unexpected: ${name(extra) || 'none'}\n`
+      + `  bracket: ${bracketView()}`).toEqual(expected);
+    // Rebuild the round's matchups: reported results plus the user's Quick-Simmed game.
+    const reported = r.rawResults.map((g) => ({ ...g, homeId: Number(g.homeId), awayId: Number(g.awayId) }));
+    const inReported = new Set(reported.flatMap((g) => [g.homeId, g.awayId]));
+    const remaining = participants.filter((id) => !inReported.has(id));
+    const games = [...reported];
+    if (remaining.length) {
+      expect(remaining.length, `${label}: unpaired participants ${name(remaining)}; bracket: ${bracketView()}`).toBe(2);
+      expect(remaining, `${label}: the unreported game must be the user's`).toContain(Number(userTeamId));
+      games.push({ gameId: '(user game, Quick Sim)', homeId: remaining[0], awayId: remaining[1], homeScore: null, awayScore: null });
+    }
+    expect(games.length * 2, `${label}: ${games.length} games for ${participants.length} participants; bracket: ${bracketView()}`).toBe(participants.length);
+    for (const g of games) {
+      const sides = `${label} game ${g.gameId}: ${name([g.awayId])} @ ${name([g.homeId])}`;
+      expect(g.homeId, `${sides} has the same team on both sides`).not.toBe(g.awayId);
+      if (i < 3) expect(teamsNow[g.homeId].conf, `${sides} crosses conferences before the Super Bowl`).toBe(teamsNow[g.awayId].conf);
+      else expect(teamsNow[g.homeId].conf, `${sides} is not AFC vs NFC`).not.toBe(teamsNow[g.awayId].conf);
+      const deltaWinner = [g.homeId, g.awayId].filter((id) => r.winnerIds.includes(id));
+      expect(deltaWinner, `${sides}: expected exactly one winner by record; winners ${JSON.stringify(r.winners)}`).toHaveLength(1);
+      if (g.homeScore != null && g.awayScore != null) {
+        const scoreWinner = Number(g.homeScore) > Number(g.awayScore) ? g.homeId : g.awayId;
+        expect(scoreWinner, `${sides}: displayed score ${g.awayScore}-${g.homeScore} names ${name([scoreWinner])} but the records credit ${name(deltaWinner)}`).toBe(deltaWinner[0]);
+      }
+    }
+  }
 
   const splash = page.getByRole('dialog', { name: 'Season Complete' });
   await expect(splash).toBeVisible({ timeout: 30_000 });
@@ -271,8 +323,10 @@ test('Super Bowl is simulated, scored and shown before the Season Complete splas
   await expect(reloadedSplash.getByTestId('super-bowl-score')).toHaveText(scoreText);
   const reloaded = await readTeams();
   expect(await page.evaluate(() => window.state.league.championTeamId)).toBe(championId);
-  for (const id of [championId, runnerUpId]) {
-    expect({ wins: reloaded[id].wins, losses: reloaded[id].losses }).toEqual({ wins: teams[id].wins, losses: teams[id].losses });
+  // Every playoff team's record (and so every round's result) is unchanged by the reload.
+  for (const id of seedRows.map((row) => Number(row.teamId))) {
+    expect({ team: reloaded[id].abbr, wins: reloaded[id].wins, losses: reloaded[id].losses }, `record of ${teams[id].abbr} changed after reload`)
+      .toEqual({ team: teams[id].abbr, wins: teams[id].wins, losses: teams[id].losses });
   }
   await reloadedSplash.getByRole('button', { name: 'Proceed to Offseason', exact: true }).click();
   await expect(reloadedSplash).toBeHidden();
