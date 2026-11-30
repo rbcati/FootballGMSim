@@ -96,12 +96,13 @@ async function bootToPlayoffs(slotKey, rngSeed) {
   return leagueId;
 }
 
-async function runPostseason(leagueId, userSeed, { userInSuperBowl = false } = {}) {
+/**
+ * Play the whole postseason. `userFor(week, seeds)` names the user's team for
+ * that week (or null to keep it), so one league covers the user's Wild Card
+ * game, the bye seed's Divisional game and the user's own Super Bowl.
+ */
+async function runPostseason(leagueId, userFor) {
   const seeds = cache.getMeta().playoffSeeds;
-  const afcKey = String(DEFAULT_TEAMS.find((t) => t.id === 0).conf);
-  // Put the user on a seeded AFC team so the user's own game is part of the bracket.
-  const userTeamId = Number(seeds[afcKey][userSeed - 1].teamId);
-  cache.setMeta({ userTeamId });
   const regular = Object.fromEntries(cache.getAllTeams().map((t) => [t.id, { wins: t.wins ?? 0, losses: t.losses ?? 0 }]));
   const byes = Object.values(seeds).map((confSeeds) => Number(confSeeds[0].teamId));
 
@@ -109,12 +110,8 @@ async function runPostseason(leagueId, userSeed, { userInSuperBowl = false } = {
   let advancers = null;
   let userPlayedAny = false;
   for (const week of [19, 20, 21, 22]) {
-    if (week === 22 && userInSuperBowl) {
-      // Make the Super Bowl the user's own game, so the user Quick-Sims the
-      // week's ONLY game and ADVANCE_WEEK has nothing left to simulate.
-      const [sbGame] = snapshotWeek(22);
-      cache.setMeta({ userTeamId: sbGame.home });
-    }
+    const userTeamId = userFor(week, seeds);
+    if (userTeamId != null) cache.setMeta({ userTeamId: Number(userTeamId) });
     const before = snapshotWeek(week);
     const { userPlayed, msg } = await playWeek();
     userPlayedAny ||= userPlayed;
@@ -134,7 +131,6 @@ async function runPostseason(leagueId, userSeed, { userInSuperBowl = false } = {
     }
   }
   expect(userPlayedAny).toBe(true);
-  if (userInSuperBowl) expect(log.find((r) => r.week === 22).userPlayed).toBe(true);
   writeBracketLog('passed', log);
   const meta = cache.getMeta();
   expect(meta.phase).toBe('offseason_resign');
@@ -166,18 +162,20 @@ async function runPostseason(leagueId, userSeed, { userInSuperBowl = false } = {
 }
 
 describe('playoff bracket keeps every result when the user Quick Sims its own games', () => {
-  it('user is an AFC Wild Card team (#2 seed): every round advances all winners and the Super Bowl is AFC vs NFC', async () => {
+  // One league (a full regular season costs ~90 s) covers three user paths:
+  //   week 19: the user is the AFC #2 seed and Quick-Sims its Wild Card game;
+  //   week 20: the user is the AFC #1 seed (bye) and Quick-Sims its Divisional game;
+  //   week 22: the user is a Super Bowl team and Quick-Sims the week's ONLY
+  //            game, so ADVANCE_WEEK has nothing left to simulate.
+  it('every round advances all winners (user Wild Card, bye-seed Divisional and own Super Bowl) and survives reload', async () => {
     const leagueId = await bootToPlayoffs('save_slot_7', 1919);
-    await runPostseason(leagueId, 2);
-  }, 1500000);
-
-  it('user is the AFC #1 seed (bye, plays from the Divisional round)', async () => {
-    const leagueId = await bootToPlayoffs('save_slot_8', 2828);
-    await runPostseason(leagueId, 1);
-  }, 1500000);
-
-  it('user Quick-Sims its own Super Bowl (the week\'s only game) and the season completes', async () => {
-    const leagueId = await bootToPlayoffs('save_slot_9', 3737);
-    await runPostseason(leagueId, 3, { userInSuperBowl: true });
+    const afcKey = String(DEFAULT_TEAMS.find((t) => t.id === 0).conf);
+    const log = await runPostseason(leagueId, (week, seeds) => {
+      if (week === 19) return seeds[afcKey][1].teamId;
+      if (week === 20) return seeds[afcKey][0].teamId;
+      if (week === 22) return snapshotWeek(22)[0].home;
+      return null;
+    });
+    expect(log.filter((r) => r.userPlayed).map((r) => r.week)).toEqual(expect.arrayContaining([19, 20, 22]));
   }, 1500000);
 });
