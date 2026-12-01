@@ -4814,7 +4814,7 @@ function buildLeagueForSim(schedule, week, seasonId) {
   return leagueObj;
 }
 
-function buildWeekMatchupsFromLeague(league, meta, week, opts = {}) {
+export function buildWeekMatchupsFromLeague(league, meta, week, opts = {}) {
   const matchups = [];
   const migratedPlayers = [];
 
@@ -4869,6 +4869,8 @@ function buildWeekMatchupsFromLeague(league, meta, week, opts = {}) {
       }),
       homeTeamId: Number(game?.home?.id),
       awayTeamId: Number(game?.away?.id),
+      // Neutral-site games (the Super Bowl) carry no per-game home edge.
+      ...(game?.neutralSite === true ? { neutralSite: true } : {}),
       homeSchemeFit: homeUnits.schemeFit,
       homeOffense: homeUnits.offense,
       homeDefense: homeUnits.defense,

@@ -164,6 +164,8 @@ export interface RichMatchupPayload {
   normalizationConstant?: number;
   homeTeamId: number;
   awayTeamId: number;
+  /** Neutral site (the Super Bowl): no per-game home edge for the designated home team. */
+  neutralSite?: boolean;
   gameDayUnits?: RichGameSummary['gameDayUnits'];
   homeSchemeFit?: SchemeExecution;
   awaySchemeFit?: SchemeExecution;
@@ -492,7 +494,9 @@ export function simulateRichGame(payload: RichMatchupPayload): RichGameSummary {
   // Shared game-pace factor (tempo / conditions): positive = open game, negative = grind.
   const gamePace = drawForm();
   // Per-game home-edge (crowd noise, surface familiarity, etc.): helps home offense, hurts away.
-  const homeEdge = drawForm();
+  // The draw is always taken so a neutral-site game keeps the same rng stream.
+  const homeEdgeDraw = drawForm();
+  const homeEdge = payload.neutralSite === true ? 0 : homeEdgeDraw;
   // The sigmoid in matchupEngine is centered at 0; |formBias| beyond ~0.5 lets a
   // hot/cold day swamp talent entirely, so clamp the summed draws to [-0.5, 0.5].
   const clampFormBias = (raw: number): number => Math.max(-0.5, Math.min(0.5, raw));
