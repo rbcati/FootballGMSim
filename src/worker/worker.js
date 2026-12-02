@@ -3205,9 +3205,8 @@ async function completePlayoffWeek({ meta, week, id }) {
       const sb = resolveSuperBowlResult({ weekEntry, playoffSeeds: meta.playoffSeeds });
       // Team ids are opaque: look the bracket's ids up as stored, then as the
       // numeric form legacy schedules use, and keep the team record's own id.
-      const teamFor = (ref) => cache.getTeam(ref) ?? (Number.isFinite(Number(ref)) ? cache.getTeam(Number(ref)) : null);
-      const champ = teamFor(sb.championId);
-      const runnerUp = teamFor(sb.runnerUpId);
+      const champ = playoffTeamFor(sb.championId);
+      const runnerUp = playoffTeamFor(sb.runnerUpId);
       if (!champ || !runnerUp) {
         throw new PlayoffBracketError('Super Bowl participants are not league teams.', { championId: sb.championId, runnerUpId: sb.runnerUpId });
       }
@@ -3258,15 +3257,23 @@ async function completePlayoffWeek({ meta, week, id }) {
 }
 
 /** WEEK_COMPLETE row for the authoritative Super Bowl result. */
+/** Team record for an opaque bracket id: as stored, then the legacy numeric form. */
+function playoffTeamFor(ref) {
+  return cache.getTeam(ref) ?? (Number.isFinite(Number(ref)) ? cache.getTeam(Number(ref)) : null);
+}
+
 function superBowlWeekCompleteRow(sb, seasonId) {
+  const home = playoffTeamFor(sb.homeId);
+  const away = playoffTeamFor(sb.awayId);
   return {
     gameId: sb.gameId ?? buildCanonicalGameId({ seasonId, week: PLAYOFF_WEEKS.SUPER_BOWL, homeId: sb.homeId, awayId: sb.awayId }),
     seasonId,
     week: PLAYOFF_WEEKS.SUPER_BOWL,
-    homeId: Number(sb.homeId),
-    awayId: Number(sb.awayId),
-    homeName: cache.getTeam(sb.homeId)?.name ?? '?',
-    awayName: cache.getTeam(sb.awayId)?.name ?? '?',
+    // Ids as the team records store them (opaque ids are never coerced).
+    homeId: home?.id ?? sb.homeId,
+    awayId: away?.id ?? sb.awayId,
+    homeName: home?.name ?? '?',
+    awayName: away?.name ?? '?',
     homeScore: sb.homeScore,
     awayScore: sb.awayScore,
     recapText: null,
@@ -4731,7 +4738,7 @@ async function handleAdvanceWeek(payload, id, operationScope = null) {
   // The Super Bowl may have been the user's game (simulated by WATCH_GAME),
   // which this call's results do not contain: report the authoritative result.
   const sbResult = playoffCompletion?.superBowl ?? null;
-  if (sbResult && !gameResults.some((r) => Number(r.homeId) === Number(sbResult.homeId) && Number(r.awayId) === Number(sbResult.awayId))) {
+  if (sbResult && !gameResults.some((r) => String(r.homeId) === String(sbResult.homeId) && String(r.awayId) === String(sbResult.awayId))) {
     gameResults.push(superBowlWeekCompleteRow(sbResult, seasonId));
   }
 

@@ -9,7 +9,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { loadWorkerModule, dispatchWorker } from '../../src/testSupport/dynastySoakRunner.js';
 import { cache } from '../../src/db/cache.js';
 import { DEFAULT_TEAMS } from '../../src/data/default-teams.js';
-import { toWorker } from '../../src/worker/protocol.js';
+import { toWorker, toUI } from '../../src/worker/protocol.js';
 
 const payloadOf = (msg) => (msg?.payload?._jsonPayload ? JSON.parse(msg.payload._jsonPayload) : msg?.payload);
 
@@ -41,7 +41,12 @@ describe('Super Bowl with opaque team ids', () => {
       },
     });
 
-    await dispatchWorker(toWorker.ADVANCE_WEEK, { skipUserGame: true }, { timeoutMs: 180000 });
+    const reply = await dispatchWorker(toWorker.ADVANCE_WEEK, { skipUserGame: true }, { timeoutMs: 180000 });
+    // The WEEK_COMPLETE row the UI keeps as seasonFinale carries the ids as stored.
+    expect(reply.type).toBe(toUI.WEEK_COMPLETE);
+    const results = payloadOf(reply)?.results ?? [];
+    expect(results).toHaveLength(1);
+    expect(results[0]).toMatchObject({ week: 22, homeId: 'opaque-afc', awayId: 'opaque-nfc', homeName: 'Opaque AFC', awayName: 'Opaque NFC', homeScore: 27, awayScore: 20 });
 
     expect(cache.getMeta()).toMatchObject({ phase: 'offseason_resign', championTeamId: 'opaque-afc', runnerUpTeamId: 'opaque-nfc' });
     expect(cache.getTeam('opaque-afc').championshipYears).toContain(Number(meta.year));
