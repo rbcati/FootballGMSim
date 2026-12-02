@@ -566,6 +566,32 @@ describe('START_NEW_SEASON cap authority (staff payroll, dead money, atomic refu
     }
   }, TIMEOUT_MS);
 
+  it('refills holes left by cap releases with the greedy fill even when the completion search finds nothing', async () => {
+    const aiTeamId = Number(cache.getAllTeams().find((team) => Number(team.id) !== USER_TEAM_ID).id);
+    const team = cache.getTeam(aiTeamId);
+    const players = roster(aiTeamId);
+    const others = players.slice(1).reduce((sum, p) => sum + Number(p.contract?.baseAnnual ?? 0), 0);
+    const star = players[0];
+    cache.updatePlayer(star.id, { contract: { ...star.contract, baseAnnual: Number(team.capTotal) + 30 - Number(team.staffPayroll ?? 0) - others, signingBonus: 0, years: 1, yearsRemaining: 1, yearsTotal: 1 } });
+    for (let i = 0; i < 6; i += 1) {
+      cache.setPlayer({ ...clone(players[2 + i]), id: `greedy-retry-fa-${i}`, teamId: null, status: 'free_agent', ovr: 55, potential: 55, age: 26, contract: { baseAnnual: 0.8, signingBonus: 0, years: 1, yearsRemaining: 1, yearsTotal: 1 } });
+    }
+    // An exhausted completion search: signs nobody, reports the real shortfall.
+    const exhausted = vi.spyOn(AiLogic, 'ensureMinimumRosters').mockImplementation(async () => ({
+      failures: cache.getAllTeams()
+        .filter((t) => Number(t.id) !== USER_TEAM_ID && roster(t.id).length < 53)
+        .map((t) => ({ teamId: Number(t.id), rosterCount: roster(t.id).length, reason: 'recovery_search_exhausted' })),
+    }));
+    try {
+      const reply = await send(toWorker.START_NEW_SEASON);
+      expect(reply.type, JSON.stringify(payloadOf(reply))).toBe(toUI.FULL_STATE);
+    } finally {
+      exhausted.mockRestore();
+    }
+    expect(roster(aiTeamId).length).toBeGreaterThanOrEqual(53);
+    expect(realCapRoom(aiTeamId)).toBeGreaterThanOrEqual(-0.01);
+  }, TIMEOUT_MS);
+
   it('refuses a rollover it cannot bring under the cap and leaves the saved franchise unchanged', async () => {
     const aiTeamId = Number(cache.getAllTeams().find((team) => Number(team.id) !== USER_TEAM_ID).id);
     // Dead money that alone exceeds next season's cap: no release can fix it.

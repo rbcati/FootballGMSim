@@ -14187,7 +14187,7 @@ function rolloverOverCapTeams({ includeUserTeam }) {
  * the cheapest eligible players. Returns the teams that still fail either
  * rule; the caller refuses the rollover for them.
  */
-async function enforceRolloverCapCompliance({ includeUserTeam, transactionSink, restructureProvenanceByTeam, releasedPlayerIdsByTeam }) {
+async function enforceRolloverCapCompliance({ includeUserTeam, allowUndraftedRescue = false, transactionSink, restructureProvenanceByTeam, releasedPlayerIdsByTeam }) {
   const overCap = rolloverOverCapTeams({ includeUserTeam });
   if (overCap.length === 0) return { failures: [], overCap: [] };
   await AiLogic.executeAICapManagement({
@@ -14197,6 +14197,9 @@ async function enforceRolloverCapCompliance({ includeUserTeam, transactionSink, 
     restructureProvenanceByTeam,
     releasedPlayerIdsByTeam,
   });
+  // Releases leave holes: greedy veteran-minimum fill first (cap-checked
+  // against the same authority), then the exact completion search.
+  await greedyFillUnderfilledTeams({ includeUserTeam, transactionSink, restructureProvenanceByTeam, releasedPlayerIdsByTeam, notify: false, allowUndraftedRescue });
   const reconciliation = await AiLogic.ensureMinimumRosters({
     includeUserTeam,
     transactionSink,
@@ -14260,6 +14263,9 @@ async function preflightStartNewSeasonRosters({ meta, newYear, newSeason, newSea
         restructureProvenanceByTeam: restructureProvenance,
         releasedPlayerIdsByTeam,
       });
+      // Cap management may have opened room or roster holes: rerun the greedy
+      // veteran-minimum fill before the completion search, as the first pass did.
+      await greedyFillUnderfilledTeams({ includeUserTeam, transactionSink: stagedTransactions, restructureProvenanceByTeam: restructureProvenance, releasedPlayerIdsByTeam, notify: false, allowUndraftedRescue: isCompletedDraft(meta) });
       reconciliation = await AiLogic.ensureMinimumRosters({
         includeUserTeam,
         transactionSink: stagedTransactions,
@@ -14270,6 +14276,7 @@ async function preflightStartNewSeasonRosters({ meta, newYear, newSeason, newSea
     if (reconciliation.failures.length > 0) return { ...reconciliation, overCap: [] };
     const capCompliance = await enforceRolloverCapCompliance({
       includeUserTeam,
+      allowUndraftedRescue: isCompletedDraft(meta),
       transactionSink: stagedTransactions,
       restructureProvenanceByTeam: restructureProvenance,
       releasedPlayerIdsByTeam,
@@ -14543,6 +14550,7 @@ async function handleStartNewSeason(payload, id) {
       restructureProvenanceByTeam: rolloverRestructureProvenance,
       releasedPlayerIdsByTeam: rolloverReleasedPlayerIds,
     });
+    await greedyFillUnderfilledTeams({ includeUserTeam: rolloverBatchSim, transactionSink: rolloverTransactions, restructureProvenanceByTeam: rolloverRestructureProvenance, releasedPlayerIdsByTeam: rolloverReleasedPlayerIds, allowUndraftedRescue: isCompletedDraft(meta) });
     rolloverReconciliation = await AiLogic.ensureMinimumRosters({
       includeUserTeam: rolloverBatchSim,
       transactionSink: rolloverTransactions,
@@ -14562,6 +14570,7 @@ async function handleStartNewSeason(payload, id) {
   for (const team of cache.getAllTeams()) recalculateTeamCap(team.id);
   const rolloverCapCompliance = await enforceRolloverCapCompliance({
     includeUserTeam: rolloverBatchSim,
+    allowUndraftedRescue: isCompletedDraft(meta),
     transactionSink: rolloverTransactions,
     restructureProvenanceByTeam: rolloverRestructureProvenance,
     releasedPlayerIdsByTeam: rolloverReleasedPlayerIds,
