@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import LiveGameViewer from './LiveGameViewer.jsx';
 import AnimatedField from './AnimatedField.jsx';
 import { mapArchiveEventsToLiveFeed } from '../../core/liveGame/liveGameEvents.js';
@@ -31,14 +31,32 @@ export default function LiveGameView(props) {
   const latest = events[events.length - 1] || null;
   const possession = latest?.possessionTeamId === homeTeam?.id ? 'home' : 'away';
 
+  // The view can always be left without a reload: Close (or Escape) finishes
+  // the game through the same completion path as the viewer's own "done",
+  // with the league-recorded final score.
+  const { onComplete, finalScore } = props;
+  const dismiss = useCallback(() => {
+    if (typeof onComplete === 'function') onComplete(finalScore ?? null);
+  }, [onComplete, finalScore]);
+  useEffect(() => {
+    const onKey = (event) => { if (event.key === 'Escape') dismiss(); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [dismiss]);
+
   return (
     <div>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 8 }}>
         <strong style={{ fontSize: 13 }}>Live Game View</strong>
-        <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12 }} title="Disable if you prefer fastest simulation.">
-          <input type="checkbox" checked={animationEnabled} onChange={(e) => setAnimationEnabled(e.target.checked)} />
-          2D Animation
-        </label>
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 12 }}>
+          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12 }} title="Disable if you prefer fastest simulation.">
+            <input type="checkbox" checked={animationEnabled} onChange={(e) => setAnimationEnabled(e.target.checked)} />
+            2D Animation
+          </label>
+          <button type="button" className="btn btn-sm" data-testid="live-game-close" aria-label="Close live game view" onClick={dismiss}>
+            Close ✕
+          </button>
+        </span>
       </div>
 
       <FieldPositionBar fieldPosition={latest?.fieldPosition} homeAbbr={homeTeam?.abbr} awayAbbr={awayTeam?.abbr} />
