@@ -958,8 +958,12 @@ class AiLogic {
         const cap = buildTeamCapSnapshot({ team, roster, salaryCap: resolveFillCap(team, cache.getMeta()) });
         const capRoom = Math.min(Number(cap.capRoom ?? 0), AiLogic.authoritativeCapRoom(teamId));
         const required = remainingSlots * perSlot;
-        const needed = Math.max(0, Math.ceil((required - capRoom) * 10 - 1e-6) / 10);
-        return { remainingSlots, perSlot, capRoom: Math.round(capRoom * 100) / 100, required: Math.round(required * 100) / 100, needed };
+        // The message shows cap room rounded DOWN to $0.1M and the shortfall
+        // computed from that shown figure, so the displayed arithmetic adds up
+        // (7 x $0.8M - $0.4M = $5.2M) and never understates what is needed.
+        const shownRoom = Math.floor((capRoom + 1e-9) * 10) / 10;
+        const needed = Math.max(0, Math.round((required - shownRoom) * 10) / 10);
+        return { remainingSlots, perSlot, capRoom: shownRoom, required: Math.round(required * 100) / 100, needed };
     }
 
     static async fillRosterToMinimumGreedy(teamId, {
@@ -1016,7 +1020,17 @@ class AiLogic {
                 }
                 return taken >= deficit - 1 ? sum : Number.POSITIVE_INFINITY;
             };
-            let pick = offers.find((offer) => offer.hit + reserveExcluding(offer) <= capRoom + 0.01) ?? null;
+            // Price comes first: a league-minimum offer always beats a pricier
+            // one (need/OVR order is kept among minimum offers); a player above
+            // the minimum is only signed when no minimum-cost offer fits, and
+            // then the cheapest such offer wins.
+            const atMinimum = (offer) => offer.hit <= minHit + 0.01;
+            const byPrice = [
+                ...offers.filter(atMinimum),
+                ...offers.filter((offer) => !atMinimum(offer))
+                    .sort((a, b) => (a.hit - b.hit) || stableIdCompare(a.player?.id, b.player?.id)),
+            ];
+            let pick = byPrice.find((offer) => offer.hit + reserveExcluding(offer) <= capRoom + 0.01) ?? null;
             // The full deficit is not affordable at market prices. Unsigned
             // depth veterans (OVR < 75, never an elite player) take a one-year
             // league-minimum deal — the cheapest way to keep every slot

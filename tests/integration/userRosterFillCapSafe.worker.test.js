@@ -75,4 +75,32 @@ describe('user roster fill under a tight cap', () => {
     expect(notifications.find((m) => /\(53\/53\)/.test(m))).not.toMatch(/Need \$/);
     expect(AiLogic.authoritativeCapRoom(USER)).toBeGreaterThanOrEqual(-0.01);
   }, 300000);
+
+  it('signs league-minimum players before anyone priced above the minimum', async () => {
+    expect(roster()).toHaveLength(53);
+    // Open 4 slots with plenty of cap room.
+    for (const player of roster().slice(-4)) {
+      await dispatchWorker(toWorker.RELEASE_PLAYER, { playerId: player.id, teamId: USER }, { timeoutMs: 120000 });
+    }
+    expect(roster()).toHaveLength(49);
+    const template = roster()[0];
+    for (const player of cache.getAllPlayers().filter((p) => p.teamId == null && p.status === 'free_agent')) {
+      cache.updatePlayer(player.id, { status: 'retired', retired: true });
+    }
+    // Three high-OVR free agents the market prices above the minimum, at the
+    // positions the fill wants most, and four replacement-level players.
+    const stars = ['QB', 'WR', 'CB'].map((pos, i) => ({ ...JSON.parse(JSON.stringify(template)), id: `price-star-${i}`, pos, ovr: 86, potential: 88, age: 26 }));
+    const depth = ['OL', 'DL', 'LB', 'S'].map((pos, i) => ({ ...JSON.parse(JSON.stringify(template)), id: `price-min-${i}`, pos, ovr: 48, potential: 50, age: 29 }));
+    for (const fa of [...stars, ...depth]) {
+      cache.setPlayer({ ...fa, teamId: null, status: 'free_agent', retired: false, offers: [], contract: { baseAnnual: 0.8, signingBonus: 0, years: 1, yearsTotal: 1 } });
+    }
+    const minHit = AiLogic.rosterFillCapShortfall(USER).perSlot;
+
+    await dispatchWorker(toWorker.FILL_ROSTER_TO_MINIMUM, { teamId: USER }, { timeoutMs: 120000 });
+
+    expect(roster()).toHaveLength(53);
+    const signed = roster().filter((p) => String(p.id).startsWith('price-'));
+    expect(signed.map((p) => p.id).sort()).toEqual(depth.map((p) => p.id).sort());
+    for (const p of signed) expect(Number(getActiveCapHit(p))).toBeLessThanOrEqual(minHit + 0.01);
+  }, 300000);
 });
