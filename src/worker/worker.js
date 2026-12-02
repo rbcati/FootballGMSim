@@ -3203,18 +3203,22 @@ async function completePlayoffWeek({ meta, week, id }) {
       // ── Super Bowl just played → notify winner, transition to offseason ──────
       const weekEntry = (cache.getMeta().schedule?.weeks ?? []).find((w) => w.week === week);
       const sb = resolveSuperBowlResult({ weekEntry, playoffSeeds: meta.playoffSeeds });
-      const wId = Number(sb.championId);
-      const lId = Number(sb.runnerUpId);
-      const champ = cache.getTeam(wId);
-      if (!champ || !cache.getTeam(lId)) {
-        throw new PlayoffBracketError('Super Bowl participants are not league teams.', { championId: wId, runnerUpId: lId });
+      // Team ids are opaque: look the bracket's ids up as stored, then as the
+      // numeric form legacy schedules use, and keep the team record's own id.
+      const teamFor = (ref) => cache.getTeam(ref) ?? (Number.isFinite(Number(ref)) ? cache.getTeam(Number(ref)) : null);
+      const champ = teamFor(sb.championId);
+      const runnerUp = teamFor(sb.runnerUpId);
+      if (!champ || !runnerUp) {
+        throw new PlayoffBracketError('Super Bowl participants are not league teams.', { championId: sb.championId, runnerUpId: sb.runnerUpId });
       }
+      const wId = champ.id;
+      const lId = runnerUp.id;
       post(toUI.NOTIFICATION, { level: 'info', message: `🏆 ${champ.name} win the Super Bowl! Season complete.` });
       await NewsEngine.logAward('SUPER_BOWL', champ);
       const titleNews = createNewsItem('championship_won', { teamName: champ?.name, season: meta?.season, teamId: champ?.id }, week, meta?.season);
       // ── Championship Wall: record title year on the winning team ────────────
       const champYear = Number(meta?.year ?? meta?.season ?? 0);
-      if (champYear > 0 && Number.isFinite(wId)) {
+      if (champYear > 0) {
         const champUpdated = appendChampionshipYear(champ, champYear);
         if (champUpdated !== champ) {
           cache.updateTeam(wId, { championshipYears: champUpdated.championshipYears });
