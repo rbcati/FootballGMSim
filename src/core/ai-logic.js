@@ -325,24 +325,25 @@ class AiLogic {
      *   callers committing a transaction must treat `ok === false` as a rejection.
      */
     static updateTeamCap(teamId) {
+        // One cap authority: the same charges the worker's recalculateTeamCap
+        // writes (active player cap hits + staff payroll + dead money). Writing
+        // a player-only figure here used to overwrite the worker's value and
+        // hand every later spending decision the staff payroll as phantom room.
         const players = cache.getPlayersByTeam(teamId);
-        const capUsed = players.reduce((sum, p) => {
-            const c = p.contract;
-            if (!c) return sum;
-            // Cap hit = Base + Prorated Bonus
-            return sum + (c.baseAnnual ?? 0) + ((c.signingBonus ?? 0) / (c.yearsTotal || 1));
-        }, 0);
-
+        const playerPayroll = players.reduce((sum, p) => sum + Number(getActiveCapHit(p) ?? 0), 0);
         const team = cache.getTeam(teamId);
         if (!team) return { ok: false, capRoom: 0, capUsed: 0, floor: -AiLogic.DEAD_CAP_ALLOWANCE, error: 'Team not found' };
 
         const capTotal = team.capTotal ?? AiLogic._getSalaryCap();
-        const deadCap  = team.deadCap  ?? 0;
-        const capRoom = Math.round((capTotal - capUsed - deadCap) * 100) / 100;
+        const deadCap  = Math.max(0, Number(team.deadCap ?? 0));
+        const staffPayroll = Math.max(0, Number(team.staffPayroll ?? 0));
+        const capUsed = playerPayroll + staffPayroll + deadCap;
+        const capRoom = Math.round((capTotal - capUsed) * 100) / 100;
         const floor = -AiLogic.DEAD_CAP_ALLOWANCE;
         cache.updateTeam(teamId, {
             capUsed: Math.round(capUsed * 100) / 100,
             capRoom,
+            playerPayroll: Math.round(playerPayroll * 100) / 100,
         });
 
         if (capRoom < floor) {

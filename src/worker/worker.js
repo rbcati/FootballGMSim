@@ -14154,6 +14154,64 @@ function rosterCompletionCandidateMap(reconciliation = {}) {
     : reconciliation?.completionCandidateIdsByTeam;
 }
 
+/**
+ * Teams the rollover may not commit because their real cap charges (player
+ * cap hits + staff payroll + dead money, the worker's recalculateTeamCap)
+ * exceed the new season's cap. The user's team is only judged when the
+ * rollover manages it (batch sim); otherwise the user owns that decision.
+ */
+function rolloverOverCapTeams({ includeUserTeam }) {
+  const userTeamId = Number(cache.getMeta()?.userTeamId);
+  const over = [];
+  for (const team of cache.getAllTeams()) {
+    if (!includeUserTeam && Number(team.id) === userTeamId) continue;
+    recalculateTeamCap(team.id);
+    const fresh = cache.getTeam(team.id);
+    if (Number(fresh?.capRoom ?? 0) < -0.01) {
+      over.push({
+        teamId: Number(team.id),
+        abbr: fresh?.abbr ?? null,
+        capUsed: Number(fresh?.capUsed ?? 0),
+        capTotal: Number(fresh?.capTotal ?? 0),
+        rosterCount: cache.getPlayersByTeam(team.id).length,
+      });
+    }
+  }
+  return over;
+}
+
+/**
+ * Roster repair must never leave a team over the cap. Bring every over-cap
+ * team back under it through the canonical AI cap plan (releases and
+ * restructures, with their dead money), then refill to the 53-man floor with
+ * the cheapest eligible players. Returns the teams that still fail either
+ * rule; the caller refuses the rollover for them.
+ */
+async function enforceRolloverCapCompliance({ includeUserTeam, transactionSink, restructureProvenanceByTeam, releasedPlayerIdsByTeam }) {
+  const overCap = rolloverOverCapTeams({ includeUserTeam });
+  if (overCap.length === 0) return { failures: [], overCap: [] };
+  await AiLogic.executeAICapManagement({
+    autoManageUserCap: includeUserTeam,
+    teamIds: overCap.map((row) => row.teamId),
+    transactionSink,
+    restructureProvenanceByTeam,
+    releasedPlayerIdsByTeam,
+  });
+  const reconciliation = await AiLogic.ensureMinimumRosters({
+    includeUserTeam,
+    transactionSink,
+    releasedPlayerIdsByTeam,
+    searchMaxStates: rolloverCompletionSearchBudget(includeUserTeam),
+  });
+  return { failures: reconciliation.failures ?? [], overCap: rolloverOverCapTeams({ includeUserTeam }) };
+}
+
+function rolloverCapRefusalMessage(row) {
+  const used = row.capUsed.toFixed(1);
+  const cap = row.capTotal.toFixed(1);
+  return (row.abbr ?? ('Team ' + row.teamId)) + ' cannot enter preseason over the salary cap ($' + used + 'M / $' + cap + 'M).';
+}
+
 async function preflightStartNewSeasonRosters({ meta, newYear, newSeason, newSeasonId, nextEconomy, includeUserTeam }) {
   const snapshot = cache.snapshotStartNewSeasonState();
   const stagedTransactions = [];
@@ -14209,7 +14267,14 @@ async function preflightStartNewSeasonRosters({ meta, newYear, newSeason, newSea
         searchMaxStates: rolloverCompletionSearchBudget(includeUserTeam),
       });
     }
-    return reconciliation;
+    if (reconciliation.failures.length > 0) return { ...reconciliation, overCap: [] };
+    const capCompliance = await enforceRolloverCapCompliance({
+      includeUserTeam,
+      transactionSink: stagedTransactions,
+      restructureProvenanceByTeam: restructureProvenance,
+      releasedPlayerIdsByTeam,
+    });
+    return { ...reconciliation, failures: capCompliance.failures, overCap: capCompliance.overCap };
   } finally {
     cache.restoreStartNewSeasonState(snapshot);
   }
@@ -14254,6 +14319,12 @@ async function handleStartNewSeason(payload, id) {
       message: `Team ${detail.teamId} cannot enter preseason below the 53-player minimum (${detail.rosterCount}/53).`,
       rosterLegalityFailure: detail,
     }, id);
+    return;
+  }
+  if (preflight.overCap?.length > 0) {
+    const detail = preflight.overCap[0];
+    restoreLifecyclePersistenceState(rolloverSnapshot);
+    post(toUI.ERROR, { message: rolloverCapRefusalMessage(detail), rosterCapFailure: detail }, id);
     return;
   }
 
@@ -14473,6 +14544,23 @@ async function handleStartNewSeason(payload, id) {
     return;
   }
   for (const team of cache.getAllTeams()) recalculateTeamCap(team.id);
+  const rolloverCapCompliance = await enforceRolloverCapCompliance({
+    includeUserTeam: rolloverBatchSim,
+    transactionSink: rolloverTransactions,
+    restructureProvenanceByTeam: rolloverRestructureProvenance,
+    releasedPlayerIdsByTeam: rolloverReleasedPlayerIds,
+  });
+  if (rolloverCapCompliance.failures.length > 0 || rolloverCapCompliance.overCap.length > 0) {
+    restoreLifecyclePersistenceState(rolloverSnapshot);
+    const rosterFailure = rolloverCapCompliance.failures[0];
+    post(toUI.ERROR, rosterFailure
+      ? {
+        message: `Team ${rosterFailure.teamId} cannot enter preseason below the 53-player minimum (${rosterFailure.rosterCount}/53).`,
+        rosterLegalityFailure: rosterFailure,
+      }
+      : { message: rolloverCapRefusalMessage(rolloverCapCompliance.overCap[0]), rosterCapFailure: rolloverCapCompliance.overCap[0] }, id);
+    return;
+  }
 
   // Targeted cap repair may release a player referenced by the previous
   // season's chart. Repair through the canonical authority while rollback is

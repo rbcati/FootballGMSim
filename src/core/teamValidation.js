@@ -53,7 +53,11 @@ export function validateLeagueTeamLegality({
       issues.push({ severity: 'error', teamId, code: 'roster_limit', message: `${team?.abbr ?? team?.name ?? `Team ${teamId}`} has ${roster.length}/${rosterLimit} players. Cut roster before continuing.` });
     }
 
-    const projectedCap = roster.reduce((sum, p) => sum + getPlayerCapHit(p), 0) + Number(team?.deadCap ?? 0);
+    // Same charges as the worker's cap authority: player cap hits, dead money
+    // and staff payroll all count against the hard cap.
+    const projectedCap = roster.reduce((sum, p) => sum + getPlayerCapHit(p), 0)
+      + Math.max(0, Number(team?.deadCap ?? 0))
+      + Math.max(0, Number(team?.staffPayroll ?? 0));
     if (projectedCap > Number(hardCap)) {
       issues.push({
         severity: capViolationSeverity === 'warn' ? 'warn' : 'error',
