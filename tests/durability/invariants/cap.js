@@ -111,8 +111,10 @@ export function buildLeagueCapSnapshots(ctx = {}) {
   const { players } = playerPool(ctx);
   return authoritativeTeams(ctx).map((team) => {
     const roster = players.filter((p) => p && p.teamId != null && sameEntityId(p.teamId, team.id) && p.status !== 'retired' && p.status !== 'free_agent');
+    // Mirrors the shared legality gate (player cap hits + dead money); staff
+    // payroll is excluded by design, as the stable-phase tests document.
     const snap = buildCanonicalTeamCapSnapshot({
-      team, roster, salaryCap, pendingCommitments: pendingCountedCommitments(team, ctx),
+      team, roster, salaryCap, pendingCommitments: pendingCountedCommitments(team, ctx), includeStaffPayroll: false,
     });
     return { ...snap, teamId: canonicalIdKey(team.id), liveLimit: snap.legalLimit };
   });
