@@ -4,7 +4,7 @@
  * The worker's recalculateTeamCap charges active player cap hits + staff
  * payroll + dead money against the cap. Every other cap reader must agree:
  * the AI cap snapshot used by roster repair and cap planning, AiLogic's own
- * team cap writer, and the shared legality check. A reader that drops staff
+ * team cap writer and the rollover's compliance check. A reader that drops staff
  * payroll hands later spending decisions that payroll as phantom room.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -62,19 +62,22 @@ describe('cap authority: staff payroll counts everywhere', () => {
     expect(result.capRoom).toBeCloseTo(-12, 1);
   });
 
-  it('the legality check reports a team over the cap once staff payroll is counted', () => {
+  it('the shared legality gate is unchanged: player cap hits + dead money', () => {
+    // Deliberately not widened in this PR: league generation builds rosters up
+    // to the cap without staff payroll, so charging staff here would make
+    // brand-new leagues illegal. Spending decisions (AI snapshot, capRoom) and
+    // the rollover use the full charges above.
     const team = h.state.teams.get(7);
     const { issues } = validateLeagueTeamLegality({ teams: [team], players: h.mockCache.getPlayersByTeam(7), phase: 'regular', hardCap: 320 });
-    const capIssue = issues.find((issue) => issue.code === 'cap_limit');
-    expect(capIssue?.message).toMatch(/TST is over cap \(332\.0M \/ 320\.0M\)/);
+    expect(issues.find((issue) => issue.code === 'cap_limit')).toBeUndefined();
+    const over = validateLeagueTeamLegality({ teams: [team], players: h.mockCache.getPlayersByTeam(7), phase: 'regular', hardCap: 300 });
+    expect(over.issues.find((issue) => issue.code === 'cap_limit')?.message).toMatch(/TST is over cap \(302\.0M \/ 300\.0M\)/);
   });
 
-  it('a team under the cap including staff payroll stays legal', () => {
+  it('a team under the cap including staff payroll has positive room', () => {
     seed({ players: 280, staff: 30, dead: 2, cap: 320 });
     const team = h.state.teams.get(7);
     expect(AiLogic.updateTeamCap(7).ok).toBe(true);
     expect(team.capRoom).toBeCloseTo(8, 0);
-    const { issues } = validateLeagueTeamLegality({ teams: [team], players: h.mockCache.getPlayersByTeam(7), phase: 'regular', hardCap: 320 });
-    expect(issues.find((issue) => issue.code === 'cap_limit')).toBeUndefined();
   });
 });

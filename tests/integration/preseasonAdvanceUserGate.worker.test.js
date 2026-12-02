@@ -248,7 +248,10 @@ describe('ADVANCE_WEEK preseason user gating', () => {
     });
     expect(sortedRoster(aiTeamId)).toHaveLength(53);
     const legalCap = Number(cache.getMeta()?.economy?.currentSalaryCap ?? cache.getMeta()?.settings?.salaryCap);
-    const baseAnnual = (legalCap + 0.2) / 53;
+    // $0.2M over the cap under the worker's cap authority, which also charges
+    // staff payroll and dead money: exactly one release repairs it.
+    const fixedCharges = Number(cache.getTeam(aiTeamId)?.staffPayroll ?? 0) + Number(cache.getTeam(aiTeamId)?.deadCap ?? 0);
+    const baseAnnual = (legalCap - fixedCharges + 0.2) / 53;
     const replacementPlayer = sortedRoster(aiTeamId).find((player) => player.pos === 'WR');
     for (const player of sortedRoster(aiTeamId)) {
       cache.updatePlayer(player.id, {
