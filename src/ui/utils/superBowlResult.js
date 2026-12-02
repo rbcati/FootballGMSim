@@ -10,11 +10,14 @@
  */
 export const SUPER_BOWL_WEEK = 22;
 
-const toId = (value) => Number(typeof value === 'object' && value !== null ? value.id : value);
+// Team ids are opaque: keep them as stored and compare by string key, so
+// numeric (0) and non-numeric ids both resolve.
+const toId = (value) => (typeof value === 'object' && value !== null ? value.id : value);
+const idKey = (value) => (value == null ? null : String(value));
 
 export function deriveSuperBowlResult(league, seasonFinale = null) {
   const teams = Array.isArray(league?.teams) ? league.teams : [];
-  const teamOf = (id) => teams.find((t) => Number(t?.id) === Number(id)) ?? null;
+  const teamOf = (id) => teams.find((t) => idKey(t?.id) === idKey(id)) ?? null;
   const build = (homeId, awayId, homeScore, awayScore, extra = {}) => {
     const home = teamOf(homeId);
     const away = teamOf(awayId);
@@ -22,15 +25,15 @@ export function deriveSuperBowlResult(league, seasonFinale = null) {
     const as = Number(awayScore);
     if (!Number.isFinite(hs) || !Number.isFinite(as)) return null;
     return {
-      homeId: Number(homeId),
-      awayId: Number(awayId),
+      homeId,
+      awayId,
       homeScore: hs,
       awayScore: as,
       homeName: extra.homeName ?? home?.name ?? 'Home',
       awayName: extra.awayName ?? away?.name ?? 'Away',
       homeAbbr: home?.abbr ?? String(extra.homeName ?? 'HOME').slice(0, 3).toUpperCase(),
       awayAbbr: away?.abbr ?? String(extra.awayName ?? 'AWAY').slice(0, 3).toUpperCase(),
-      winnerId: hs >= as ? Number(homeId) : Number(awayId),
+      winnerId: hs >= as ? homeId : awayId,
       gameId: extra.gameId ?? null,
       source: extra.source,
     };

@@ -68,3 +68,23 @@ describe('useWorker reducer keeps the Super Bowl result across the phase flip', 
     expect(state.seasonFinale).toBeNull();
   });
 });
+
+describe('deriveSuperBowlResult with opaque team ids', () => {
+  const league = {
+    seasonId: 's4',
+    teams: [{ id: 'opaque-afc', name: 'Opaque AFC', abbr: 'OPA' }, { id: 'opaque-nfc', name: 'Opaque NFC', abbr: 'OPN' }],
+    schedule: { weeks: [{ week: 22, games: [{ home: 'opaque-afc', away: 'opaque-nfc', played: true, homeScore: 17, awayScore: 24 }] }] },
+  };
+
+  it('resolves names and the winner from the persisted row after a reload', () => {
+    expect(deriveSuperBowlResult(league, null)).toMatchObject({
+      homeId: 'opaque-afc', awayId: 'opaque-nfc', homeName: 'Opaque AFC', awayName: 'Opaque NFC',
+      homeAbbr: 'OPA', awayAbbr: 'OPN', winnerId: 'opaque-nfc', source: 'schedule',
+    });
+  });
+
+  it('resolves the WEEK_COMPLETE result the same way', () => {
+    const finale = { week: 22, seasonId: 's4', results: [{ homeId: 'opaque-afc', awayId: 'opaque-nfc', homeScore: 30, awayScore: 10 }] };
+    expect(deriveSuperBowlResult(league, finale)).toMatchObject({ homeAbbr: 'OPA', awayAbbr: 'OPN', winnerId: 'opaque-afc', source: 'week_complete' });
+  });
+});
