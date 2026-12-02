@@ -38,12 +38,18 @@ function receive(msg) {
 }
 
 beforeAll(async () => {
+  // Lite batch sim for the regular season only; the playoff rounds below are
+  // played one ADVANCE_WEEK at a time through the normal path.
+  globalThis.__FOOTBALL_GM_LITE_BATCH_SIM__ = true;
   await loadWorkerModule();
   globalThis.__dynastySoakBroadcast = receive;
   await dispatchWorker(toWorker.INIT);
 }, 60000);
 
-afterAll(() => { delete globalThis.__dynastySoakBroadcast; });
+afterAll(() => {
+  delete globalThis.__dynastySoakBroadcast;
+  delete globalThis.__FOOTBALL_GM_LITE_BATCH_SIM__;
+});
 
 const authoritativeWeek = (week) => (cache.getMeta().schedule?.weeks ?? []).find((w) => w.week === week);
 const uiWeek = (week) => (ui?.schedule?.weeks ?? []).find((w) => Number(w.week) === week);
