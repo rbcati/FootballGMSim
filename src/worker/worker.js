@@ -360,6 +360,7 @@ import {
   applyPositionalNeedModifiers,
 } from '../core/trades/tradePositionalNeeds.js';
 import { applyContractCapBurdenModifiers } from '../core/trades/tradeFinancialModifiers.js';
+import { signedContractWithLength } from '../core/contracts/contractYears.js';
 import {
   serializeLeagueDelta,
   recordSentObjectFingerprints,
@@ -7382,7 +7383,8 @@ async function handleSetUserTeam({ teamId }, id) {
 
 // ── Handler: SIGN_PLAYER ──────────────────────────────────────────────────────
 
-async function handleSignPlayer({ playerId, teamId, contract }, id) {
+async function handleSignPlayer({ playerId, teamId, contract: rawContract }, id) {
+  const contract = signedContractWithLength(rawContract);
   const teamCtx = resolveTeamContext(teamId);
   if (!teamCtx.ok) { post(toUI.ERROR, { message: teamCtx.message }, id); return; }
   const { meta, teamId: resolvedTeamId, team } = teamCtx;
@@ -7607,8 +7609,10 @@ function syncPendingOfferLedger({ day = null, emitNotifications = false } = {}) 
   return { accepted, rejected, expired };
 }
 
-async function finalizeFreeAgencySigning(player, offer, liveMeta) {
-  if (!player || !offer) return null;
+async function finalizeFreeAgencySigning(player, rawOffer, liveMeta) {
+  if (!player || !rawOffer) return null;
+  // Commit the agreed term: a fresh deal's remaining length is its full term.
+  const offer = { ...rawOffer, contract: signedContractWithLength(rawOffer.contract) };
   const signingTeamId = Number(offer.teamId);
   const signingTeam = cache.getTeam(signingTeamId);
   if (!signingTeam) return null;

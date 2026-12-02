@@ -205,6 +205,22 @@ describe('continuity invariant V2', () => {
     expect(continuity.check(ctxFor(prev, cur, 'afterRegularSeason')).find((r) => r.id === 'continuity.contract-years-do-not-increase-without-contract-write').status).toBe('fail');
   });
 
+  it('fails when a signing persists a shorter term than it recorded (FA 3y -> 1y truncation)', () => {
+    const prev = baseSnap();
+    const signed = { ...prev.players[0], teamId: 0, yearsRemaining: 1, yearsTotal: 3 };
+    const cur = { ...baseSnap(), players: [signed] };
+    const ctx = ctxFor(prev, cur, 'afterSeasonRollover');
+    ctx.probes = { transactions: [{ id: 41, type: 'SIGN', teamId: 0, details: { playerId: 'p10', contract: { baseAnnual: 31, yearsTotal: 3, signingBonus: 0 } } }] };
+    const result = continuity.check(ctx).find((r) => r.id === 'continuity.signed-term-persists');
+    expect(result.status).toBe('fail');
+    expect(result.details.truncated[0]).toMatchObject({ id: 'p10', signedTerm: 3, yearsRemaining: 1 });
+    cur.players[0] = { ...signed, yearsRemaining: 3 };
+    expect(continuity.check(ctx).find((r) => r.id === 'continuity.signed-term-persists').status).toBe('pass');
+    // A player released or traded after signing is not judged against that deal.
+    cur.players[0] = { ...signed, teamId: 5 };
+    expect(continuity.check(ctx).find((r) => r.id === 'continuity.signed-term-persists').status).toBe('pass');
+  });
+
   it('passes a contract-year increase with production transaction evidence', () => {
     const prev = baseSnap();
     const cur = { ...baseSnap(), players: [{ ...prev.players[0], yearsRemaining: 3, yearsTotal: 3 }] };

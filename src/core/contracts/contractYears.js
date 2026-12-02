@@ -50,3 +50,22 @@ export function syncPlayerContractYears(player) {
   }
   return player;
 }
+
+/**
+ * The contract a NEW signing commits. Offers are built as
+ * { baseAnnual, yearsTotal, signingBonus } (the Free Agency offer form) or
+ * { baseAnnual, yearsTotal, years } (AI offers): a fresh deal's remaining
+ * length is its full term, so years and yearsRemaining are written from
+ * yearsTotal when the offer omits them. Without this, readers fell back to the
+ * signed player's stale legacy mirror (player.years from the expired deal,
+ * usually 1), so a 3- or 4-year free-agent signing read as 1 year after a
+ * save/reload and was released as "expiring" the next offseason.
+ */
+export function signedContractWithLength(contract) {
+  if (!contract || typeof contract !== 'object') return contract;
+  const total = finite(contract.yearsTotal);
+  const remaining = contractRemainingYears(contract) ?? total;
+  if (remaining === null) return contract;
+  const yearsTotal = Math.max(total ?? remaining, remaining);
+  return { ...contract, years: remaining, yearsRemaining: remaining, yearsTotal };
+}
