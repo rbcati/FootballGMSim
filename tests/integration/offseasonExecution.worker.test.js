@@ -204,16 +204,22 @@ describe.sequential('offseason execution', () => {
     cache.setMeta({ phase: 'draft', draftState: null });
     await dispatchWorker(toWorker.START_DRAFT, {}, { timeoutMs: 180000 });
     await dispatchWorker(toWorker.SAVE_NOW);
+    const draftSeasonId = cache.getMeta().currentSeasonId;
     const startIndex = cache.getMeta().draftState.currentPickIndex;
     const totalPicks = cache.getMeta().draftState.picks.length;
     const draftRowsBefore = (await Transactions.loadRecent(100000)).filter((t) => t.type === 'DRAFT').length;
+    // Cancel only after Buffalo's first pick and at least two picks overall,
+    // so the kept picks include a user-team pick and several AI picks.
+    const userFirstIndex = cache.getMeta().draftState.picks.findIndex((pick, i) => i >= startIndex && Number(pick.teamId) === USER);
+    expect(userFirstIndex).toBeGreaterThanOrEqual(startIndex);
+    const cancelAfter = Math.max(userFirstIndex, startIndex + 1);
 
     // Cancel the way the UI does (CANCEL_SIM_TO_PHASE goes straight to
-    // onmessage, ahead of the running batch) once at least one pick is made.
+    // onmessage, ahead of the running batch).
     let cancelSent = false;
     const watcher = setInterval(() => {
       if (cancelSent) return;
-      if ((cache.getMeta()?.draftState?.currentPickIndex ?? 0) > startIndex) {
+      if ((cache.getMeta()?.draftState?.currentPickIndex ?? 0) > cancelAfter) {
         cancelSent = true;
         globalThis.self.onmessage({ data: { type: toWorker.CANCEL_SIM_TO_PHASE, payload: {} } });
       }
@@ -237,11 +243,17 @@ describe.sequential('offseason execution', () => {
     expect(cancelledIndex).toBeLessThan(totalPicks);
     const kept = meta.draftState.picks.slice(startIndex, cancelledIndex)
       .map((pick) => ({ playerId: pick.playerId, teamId: pick.teamId }));
-    expect(kept.length).toBeGreaterThan(0);
+    expect(kept.length).toBeGreaterThanOrEqual(2);
+    const keptUser = kept.filter((row) => Number(row.teamId) === USER);
+    expect(keptUser.length, 'a Buffalo pick is among the kept picks').toBeGreaterThanOrEqual(1);
+    // Picks after the cancel point were not made.
+    expect(meta.draftState.picks.slice(cancelledIndex).every((pick) => pick.playerId == null)).toBe(true);
     for (const row of kept) {
       expect(row.playerId).toBeDefined();
       expect(String(cache.getPlayer(row.playerId)?.teamId)).toBe(String(row.teamId));
+      expect(cache.getPlayer(row.playerId)?.status).toBe('active');
     }
+    console.log(`[cancel-regression] startIndex=${startIndex} userFirstIndex=${userFirstIndex} cancelledIndex=${cancelledIndex} kept=${kept.length} keptUser=${keptUser.length} total=${totalPicks}`);
 
     // Writes after the cancel go straight to IndexedDB (the Codex scenario).
     const marker = `cancel-regression-${Date.now()}`;
@@ -253,9 +265,17 @@ describe.sequential('offseason execution', () => {
     await dispatchWorker(toWorker.LOAD_SAVE, { leagueId: id });
     expect(cache.getMeta().phase).toBe('draft');
     expect(cache.getMeta().draftState.currentPickIndex).toBe(cancelledIndex);
-    for (const row of kept) expect(String(cache.getPlayer(row.playerId)?.teamId)).toBe(String(row.teamId));
+    expect(cache.getMeta().draftState.picks.slice(startIndex, cancelledIndex).map((pick) => ({ playerId: pick.playerId, teamId: pick.teamId }))).toEqual(kept);
+    for (const row of kept) {
+      expect(String(cache.getPlayer(row.playerId)?.teamId)).toBe(String(row.teamId));
+      expect(cache.getPlayer(row.playerId)?.status).toBe('active');
+    }
     const txAfter = await Transactions.loadRecent(100000);
-    expect(txAfter.filter((t) => t.type === 'DRAFT').length - draftRowsBefore).toBeGreaterThanOrEqual(kept.length);
+    // Exactly one DRAFT row per kept pick, on the picking team.
+    const keptRows = txAfter.filter((t) => t.type === 'DRAFT' && kept.some((row) => String(row.playerId) === String(t.details?.playerId ?? t.playerId)));
+    expect(txAfter.filter((t) => t.type === 'DRAFT').length - draftRowsBefore).toBe(kept.length);
+    expect(keptRows.map((t) => [String(t.details?.playerId ?? t.playerId), Number(t.teamId)]).sort())
+      .toEqual(kept.map((row) => [String(row.playerId), Number(row.teamId)]).sort());
     expect(txAfter.some((t) => t.type === 'TEST_MARKER' && t.details?.marker === marker)).toBe(true);
     expect((await News.getRecent(100000)).some((n) => n.headline === marker)).toBe(true);
 
@@ -266,6 +286,31 @@ describe.sequential('offseason execution', () => {
     expect(cache.getMeta()).toMatchObject({ phase: 'preseason', year: 2027 });
     expect(isDirectWriteStagingActive()).toBe(false);
     for (const row of kept) expect(String(cache.getPlayer(row.playerId)?.teamId)).toBe(String(row.teamId));
+
+    // The finished class: every slot filled exactly once, no player twice, and
+    // every pick (Buffalo's included) a real active player on the drafting team.
+    const classRows = (await Transactions.bySeason(draftSeasonId)).filter((t) => t.type === 'DRAFT');
+    expect(classRows.length).toBe(totalPicks);
+    expect(classRows.map((t) => Number(t.details?.overall)).sort((a, b) => a - b), 'every slot 1..N exactly once')
+      .toEqual(Array.from({ length: totalPicks }, (_, i) => i + 1));
+    expect(new Set(classRows.map((t) => String(t.details?.playerId ?? t.playerId))).size, 'no player drafted twice').toBe(totalPicks);
+    for (const row of classRows) {
+      const player = cache.getPlayer(row.details?.playerId ?? row.playerId);
+      expect({ pick: row.details?.overall, teamId: Number(player?.teamId), status: player?.status })
+        .toEqual({ pick: row.details?.overall, teamId: Number(row.teamId), status: 'active' });
+    }
+    const buffaloRows = classRows.filter((t) => Number(t.teamId) === USER);
+    expect(buffaloRows.map((t) => t.details?.round).sort()).toEqual([1, 2, 3, 4, 5, 6, 7]);
+    const buffaloRoster = new Set(cache.getPlayersByTeam(USER).map((p) => String(p.id)));
+    for (const row of buffaloRows) expect(buffaloRoster.has(String(row.details?.playerId ?? row.playerId)), 'Buffalo rookie on the roster').toBe(true);
+    // Draft History: no "—" picks, and Buffalo's are attributed BUF.
+    const model = payloadOf(await dispatchWorker(toWorker.GET_DRAFT_CLASS, { seasonId: draftSeasonId })).model;
+    expect(model.picks).toHaveLength(totalPicks);
+    expect(model.picks.filter((p) => !p.draftTeamAbbr), 'no "—" picks').toEqual([]);
+    const buffaloPicks = model.picks.filter((p) => p.draftTeamAbbr === 'BUF');
+    expect(buffaloPicks).toHaveLength(7);
+    for (const pick of buffaloPicks) expect(pick).toMatchObject({ draftTeamId: USER, currentTeamId: USER, currentTeamAbbr: 'BUF' });
+    console.log(`[cancel-regression] resumed: classRows=${classRows.length} uniqueSlots=${new Set(classRows.map((t) => t.details?.overall)).size} buffaloRounds=${buffaloRows.map((t) => t.details?.round).sort().join(',')} dashPicks=${model.picks.filter((p) => !p.draftTeamAbbr).length}`);
   }, 900000);
 
   it('Sim to Season from the draft completes with every AI team at 53, and the user can fill to 53 in one action', async () => {
