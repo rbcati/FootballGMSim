@@ -24,6 +24,7 @@
  */
 
 import { accumulateStatLine } from '../core/simulation/statAggregation.js';
+import { syncPlayerContractYears } from '../core/contracts/contractYears.js';
 
 // ── LRU helper ───────────────────────────────────────────────────────────────
 
@@ -285,6 +286,8 @@ export const cache = {
   },
   setPlayer:    (player) => {
     if (!player || player.id == null) return;
+    // Every contract write stores one length in every copy (contractYears.js).
+    syncPlayerContractYears(player);
     _players.set(String(player.id), player);
     _dirty.players.add(player.id);
   },
@@ -297,6 +300,7 @@ export const cache = {
     const p = (id != null) ? (_players.get(String(id)) ?? null) : null;
     if (!p) return;
     Object.assign(p, patch);
+    if (patch && Object.prototype.hasOwnProperty.call(patch, 'contract')) syncPlayerContractYears(p);
     _dirty.players.add(p.id);
   },
 
