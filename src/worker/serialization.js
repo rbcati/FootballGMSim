@@ -146,6 +146,11 @@ const DELTA_ARRAY_FIELDS = [
  * Sent in full when changed (they're never large enough to warrant binary packing).
  */
 const DELTA_OBJECT_FIELDS = [
+  // The slim schedule: the authoritative matchups and results. Week advances
+  // write scores and, in the postseason, append the next round; without it a
+  // STATE_UPDATE left the UI on the schedule from its last FULL_STATE (no
+  // playoff weeks: "???" opponents, "Playoff schedule not generated yet").
+  'schedule',
   'settings', 'economy', 'freeAgencyState', 'contractMarket',
   'tradeDeadline', 'playoffSeeds', 'standingsContext', 'standings',
   'records', 'recordBook',

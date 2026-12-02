@@ -37,6 +37,7 @@ import PregameChoices from './components/PregameChoices.jsx';
  *  - Renders only from the view-model slices the worker sends.
  */
 
+import { resolveUserWeekMatchup } from './utils/userWeekMatchup.js';
 import React, { useEffect, useCallback, useRef, useState, Component, useMemo } from 'react';
 import { useWorker }       from './hooks/useWorker.js';
 import LeagueDashboard     from './components/LeagueDashboard.jsx';
@@ -1783,12 +1784,7 @@ function AppContent() {
 
       {/* ── User Game Prompt Modal ── */}
       {promptUserGame && !userGameLogs && (() => {
-        const ut = league?.teams?.find(t => t.id === league.userTeamId);
-        const weekGames = league?.schedule?.weeks?.find(w => w.week === league.week)?.games ?? [];
-        const matchup = weekGames.find(g => Number(g.home) === league.userTeamId || Number(g.away) === league.userTeamId);
-        const isHome = matchup ? Number(matchup.home) === league.userTeamId : true;
-        const oppId = matchup ? (isHome ? Number(matchup.away) : Number(matchup.home)) : null;
-        const opp = oppId != null ? league?.teams?.find(t => t.id === oppId) : null;
+        const { userTeam: ut, isHome, opponent: opp } = resolveUserWeekMatchup(league);
         return (
           <div style={{
             position: 'fixed', inset: 0,
