@@ -662,6 +662,20 @@ export function isDirectWriteStagingActive() {
   return directWriteStage != null;
 }
 
+/**
+ * Reads made while staging is active also see the rows held in the stage, so
+ * code later in the same transition (the completed-season archive reads the
+ * season's transactions after the auto-draft) sees its own writes.
+ */
+function withStagedRows(kind, rows, matches) {
+  const staged = directWriteStage?.[kind];
+  if (!staged?.length) return rows;
+  const extra = staged.filter(matches);
+  if (!extra.length) return rows;
+  const stagedIds = new Set(extra.map((r) => r?.id).filter((id) => id != null));
+  return [...(rows || []).filter((r) => r?.id == null || !stagedIds.has(r.id)), ...extra];
+}
+
 export const Transactions = {
   add:      (tx)       => {
     if (directWriteStage) { directWriteStage.transactions.push(tx); return Promise.resolve(); }
@@ -671,12 +685,14 @@ export const Transactions = {
     if (directWriteStage) { directWriteStage.transactions.push(...(Array.isArray(txs) ? txs : [])); return Promise.resolve(); }
     return dbPutBulk(STORES.TRANSACTIONS, txs);
   },
-  bySeason: (seasonId) => dbGetAllByIndex(STORES.TRANSACTIONS, 'seasonId', seasonId),
-  byTeam:   (teamId)   => dbGetAllByIndex(STORES.TRANSACTIONS, 'teamId',   teamId),
+  bySeason: (seasonId) => dbGetAllByIndex(STORES.TRANSACTIONS, 'seasonId', seasonId)
+    .then((rows) => withStagedRows('transactions', rows, (tx) => tx?.seasonId === seasonId)),
+  byTeam:   (teamId)   => dbGetAllByIndex(STORES.TRANSACTIONS, 'teamId',   teamId)
+    .then((rows) => withStagedRows('transactions', rows, (tx) => tx?.teamId === teamId)),
   /** Full scan — only for filtered activity views; hard-capped for mobile safety. */
   loadRecent: (limit = 500) =>
     dbGetAll(STORES.TRANSACTIONS).then((all) => {
-      const sorted = [...(all || [])].sort((a, b) => num(b?.id) - num(a?.id));
+      const sorted = [...withStagedRows('transactions', all || [], () => true)].sort((a, b) => num(b?.id) - num(a?.id));
       const cap = Math.min(TRANSACTIONS_RECENT_CAP, Math.max(1, Number(limit) || 500));
       return sorted.slice(0, cap);
     }),

@@ -270,12 +270,25 @@ describe.sequential('offseason execution', () => {
 
   it('Sim to Season from the draft completes with every AI team at 53, and the user can fill to 53 in one action', async () => {
     const id = await bootBuffalo('save_slot_4', 2027);
-    cache.setMeta({ phase: 'offseason_resign' });
+    // Mark the season complete so the rollover archives it.
+    cache.setMeta({ phase: 'offseason_resign', championTeamId: 1 });
     await dispatchWorker(toWorker.ADVANCE_OFFSEASON, {}, { timeoutMs: 180000 });
+    const completedSeasonId = cache.getMeta().currentSeasonId;
+    // The completed-season archive reads the season's transactions while the
+    // auto-draft's DRAFT rows are still staged; it must see them.
+    const archiveReads = [];
+    const bySeason = Transactions.bySeason;
+    vi.spyOn(Transactions, 'bySeason').mockImplementation(async (seasonId) => {
+      const rows = await bySeason(seasonId);
+      archiveReads.push({ seasonId, draftRows: rows.filter((t) => String(t.type).toUpperCase() === 'DRAFT').length });
+      return rows;
+    });
     const started = Date.now();
     const result = await dispatchWorker(toWorker.SIM_TO_PHASE, { targetPhase: 'preseason' }, { timeoutMs: 600000 });
     expect(result.type).toBe(toUI.FULL_STATE);
     expect(cache.getMeta()).toMatchObject({ phase: 'preseason', year: 2027 });
+    const archiveRead = archiveReads.filter((r) => r.seasonId === completedSeasonId).at(-1);
+    expect(archiveRead?.draftRows, 'DRAFT rows visible to the season archive').toBe(224);
     expect(Date.now() - started).toBeLessThan(240000);
     for (const team of cache.getAllTeams()) {
       if (team.id === USER) continue;
