@@ -14295,6 +14295,22 @@ async function handleStartNewSeason(payload, id) {
     post(toUI.ERROR, { message: `Cannot start new season from phase "${meta.phase}". Complete the draft first.` }, id);
     return;
   }
+  // The preseason rollover consumes the draft (undrafted prospects become free
+  // agents, rookies count toward the 53). Never roll over past a draft that was
+  // not initialised or still has picks to make: a START_DRAFT that timed out in
+  // the UI, or a stray START_NEW_SEASON, must not skip the remaining picks.
+  if (meta.phase === 'draft' && !isCompletedDraft(meta)) {
+    const draftState = meta.draftState;
+    const made = Number(draftState?.currentPickIndex ?? 0);
+    const total = Number(draftState?.picks?.length ?? 0);
+    post(toUI.ERROR, {
+      message: draftState
+        ? `The draft is not complete (${made} of ${total} picks made). Finish the draft before starting the new season.`
+        : 'The draft has not started. Start and finish the draft before starting the new season.',
+      draftIncomplete: { started: !!draftState, picksMade: made, totalPicks: total },
+    }, id);
+    return;
+  }
 
   const newYear     = (meta.year   ?? 2025) + 1;
   const newSeason   = (meta.season ?? 1)    + 1;

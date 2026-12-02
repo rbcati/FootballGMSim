@@ -98,7 +98,10 @@ async function bootDraftLeague() {
     options: { rngSeed: 1684, userTeamId: USER_TEAM_ID, name: `Start Season Authority ${Date.now()}` },
   });
   expect(boot.type, JSON.stringify(payloadOf(boot))).toBe(toUI.FULL_STATE);
-  cache.setMeta({ phase: 'draft', currentWeek: 1 });
+  // The legacy 'offseason' entry: these cases exercise roster/cap authority,
+  // not the draft. START_NEW_SEASON from 'draft' now requires a completed
+  // draft (covered in draftRolloverGate.worker.test.js).
+  cache.setMeta({ phase: 'offseason', currentWeek: 1 });
   delete globalThis.__FOOTBALL_GM_LITE_BATCH_SIM__;
 }
 
@@ -586,6 +589,6 @@ describe('START_NEW_SEASON cap authority (staff payroll, dead money, atomic refu
     expect(saved.type).not.toBe(toUI.ERROR);
     expect(await persistedSnapshot()).toEqual(persistedBefore);
     expect(await newsSnapshot()).toEqual(newsBefore);
-    expect(cache.getMeta()).toMatchObject({ phase: 'draft', currentWeek: 1 });
+    expect(cache.getMeta()).toMatchObject({ phase: 'offseason', currentWeek: 1 });
   }, TIMEOUT_MS);
 });
