@@ -79,3 +79,19 @@ describe('postseason screens after a delta-only playoff advance', () => {
     expect(screen.getAllByText(/SEA/).length).toBeGreaterThan(0);
   });
 });
+
+describe('schedule mutated in place after it was sent (the worker appends rounds in place)', () => {
+  it('still sends the appended round and in-place results', () => {
+    const schedule = { weeks: [{ week: 19, games: [{ home: 0, away: 6, played: false }] }] };
+    const sent = { ...playoffView, schedule };
+    // First send establishes what the UI holds.
+    serializeLeagueDelta(sent, regularView);
+    // The worker then writes the result and pushes the next round into the SAME object.
+    schedule.weeks[0].games[0] = { ...schedule.weeks[0].games[0], played: true, homeScore: 24, awayScore: 21 };
+    schedule.weeks.push({ week: 20, games: [{ home: 0, away: 26, played: false }] });
+    const next = { ...sent, week: 20 };
+    const { delta } = serializeLeagueDelta(next, sent);
+    expect(delta.schedule?.weeks.map((w) => w.week)).toEqual([19, 20]);
+    expect(delta.schedule.weeks[0].games[0]).toMatchObject({ played: true, homeScore: 24 });
+  });
+});

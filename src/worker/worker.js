@@ -362,6 +362,7 @@ import {
 import { applyContractCapBurdenModifiers } from '../core/trades/tradeFinancialModifiers.js';
 import {
   serializeLeagueDelta,
+  recordSentObjectFingerprints,
   serializePayloadForPost,
   buildRatingMatrix,
   buildScheduleBuffer,
@@ -497,6 +498,7 @@ function post(type, payload = {}, id = null) {
     _stateEpoch += 1;
     // Record as delta baseline so the first STATE_UPDATE can diff against it.
     _lastSentViewState = payload;
+    recordSentObjectFingerprints(payload);
 
     const teamsArr = payload.teams ?? [];
     const allPlayers = teamsArr.flatMap(t => (Array.isArray(t.roster) ? t.roster : []));

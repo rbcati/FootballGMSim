@@ -159,6 +159,29 @@ const DELTA_OBJECT_FIELDS = [
 ];
 
 /**
+ * JSON fingerprints of the object fields, taken when a state is SENT.
+ *
+ * The worker mutates some of these objects in place (e.g. the next playoff
+ * round is pushed onto meta.schedule.weeks, and results are written into the
+ * existing game rows). The last-sent state holds references to those same
+ * objects, so comparing against it live always sees "no change" and the UI
+ * kept a stale schedule (later-round "???" opponents, Postseason one round
+ * behind). Fingerprinting at send time compares against what the UI has.
+ */
+const SENT_OBJECT_FINGERPRINTS = new WeakMap();
+
+function objectFieldFingerprints(state) {
+  const prints = {};
+  for (const field of DELTA_OBJECT_FIELDS) prints[field] = JSON.stringify(state?.[field]);
+  return prints;
+}
+
+/** Record what a FULL_STATE baseline actually delivered (see above). */
+export function recordSentObjectFingerprints(state) {
+  if (state && typeof state === 'object') SENT_OBJECT_FINGERPRINTS.set(state, objectFieldFingerprints(state));
+}
+
+/**
  * Build a minimal "tick-update" delta from the current full view state.
  * Only fields that differ from `previousState` are included.
  *
@@ -201,14 +224,16 @@ export function serializeLeagueDelta(fullState, previousState) {
     if (changed) delta[field] = curr;
   }
 
-  // ── Object fields (JSON fingerprint) ────────────────────────────────────
+  // ── Object fields (JSON fingerprint taken at send time) ─────────────────
+  const currentPrints = objectFieldFingerprints(fullState);
+  const sentPrints = hasPrev ? SENT_OBJECT_FINGERPRINTS.get(previousState) : null;
   for (const field of DELTA_OBJECT_FIELDS) {
-    const curr = fullState[field];
-    const prev = hasPrev ? previousState[field] : undefined;
-    if (!hasPrev || JSON.stringify(curr) !== JSON.stringify(prev)) {
-      delta[field] = curr;
+    const prevPrint = sentPrints ? sentPrints[field] : (hasPrev ? JSON.stringify(previousState[field]) : undefined);
+    if (!hasPrev || currentPrints[field] !== prevPrint) {
+      delta[field] = fullState[field];
     }
   }
+  SENT_OBJECT_FINGERPRINTS.set(fullState, currentPrints);
 
   // ── Teams (with roster — backward compatible) ────────────────────────────
   // Include roster decisions and contracts even when team totals stay unchanged.
