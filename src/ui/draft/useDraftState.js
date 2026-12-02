@@ -30,11 +30,23 @@ export function useDraftState({ league, actions }) {
     setIsLoading(true);
     setDraftError(null);
     try {
+      // A START_DRAFT timeout is not proof the draft failed: the worker may
+      // still have built it. Read the draft state either way and only report
+      // the start error when no draft exists.
+      let startError = null;
       if (league?.phase === "draft" && !league?.draftStarted) {
-        await actions.startDraft?.();
+        try {
+          await actions.startDraft?.();
+        } catch (err) {
+          startError = err;
+        }
       }
       const res = await actions.getDraftState();
-      setDraftState(normalizeDraftState(res?.payload));
+      const next = normalizeDraftState(res?.payload);
+      setDraftState(next);
+      if (startError && !(next?.picks?.length || next?.completedPicks?.length)) {
+        setDraftError(startError?.message ?? 'Unable to start the draft');
+      }
     } catch (err) {
       setDraftError(err?.message ?? 'Unable to load draft state');
     } finally {

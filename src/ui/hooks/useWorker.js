@@ -34,11 +34,28 @@ import { isScopedSimulationMessage, shouldAcceptSimulationScope } from '../../wo
 const WORKER_REQUEST_TIMEOUT_MS = 20000;
 const WORKER_TIMEOUT_BY_TYPE = Object.freeze({
   [toWorker.GET_DRAFT_STATE]: 120000,
+  // Building the draft class is several seconds of work and the request can
+  // queue behind other worker jobs; 20s reported false failures on slow devices.
+  [toWorker.START_DRAFT]: 120000,
   // Season rollover and the re-signing → FA transition run the whole league's
   // progression/contract lifecycle; a 20s timeout would report a false failure.
   [toWorker.START_NEW_SEASON]: 180000,
   [toWorker.ADVANCE_OFFSEASON]: 180000,
 });
+
+/**
+ * A START_DRAFT that timed out in the UI may still finish in the worker (it
+ * is queued behind other work on a slow machine). Once the worker shows the
+ * draft started, or the league has moved past the draft, that timeout is no
+ * longer true: drop it instead of leaving a stale banner up.
+ */
+const START_DRAFT_TIMEOUT_RE = /(Request timed out: START_DRAFT|Worker timeout while handling START_DRAFT)/;
+export function clearResolvedDraftTimeout(error, league) {
+  if (!error || !START_DRAFT_TIMEOUT_RE.test(String(error))) return error;
+  const draftUnderway = Boolean(league?.draftStarted);
+  const pastDraft = league?.phase != null && league.phase !== 'draft';
+  return draftUnderway || pastDraft ? null : error;
+}
 
 // ── State shape ───────────────────────────────────────────────────────────────
 
@@ -173,6 +190,7 @@ export function workerReducer(state, action) {
         ...state, busy: false, simulating: false,
         simProgress: shouldClearTransients ? 0 : state.simProgress,
         batchSim: null, isHydrated: true, league: action.payload,
+        error: clearResolvedDraftTimeout(state.error, action.payload),
         ...(['preseason', 'regular'].includes(action.payload?.phase) ? { seasonFinale: null } : {}),
         ...(shouldClearTransients ? {
           lastResults: null, lastSimWeek: null, gameEvents: [], promptUserGame: false,
@@ -196,6 +214,7 @@ export function workerReducer(state, action) {
         busy: false,
         lastWorkerMessageType: action.messageType ?? state.lastWorkerMessageType,
         league,
+        error: clearResolvedDraftTimeout(state.error, league),
         ...(league?.phase && !isWeeklyResultsPhase(league.phase)
           ? { lastResults: [], lastSimWeek: null, gameEvents: [] }
           : {}),
