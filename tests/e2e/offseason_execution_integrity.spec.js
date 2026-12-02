@@ -499,12 +499,47 @@ test('Free Agency → Draft (page renders, picks by hand, history logs) → 2027
   expect(short).toEqual([]);
 
   const userRosterCount = () => page.evaluate(() => window.state.league.teams.find((t) => t.id === window.state.league.userTeamId)?.rosterCount);
+  // "Fill roster to minimum" is strictly cap-safe: it signs minimum contracts
+  // only while they fit, and otherwise names the cap space still needed. Free
+  // that space first the way a player would (release the contract whose
+  // release frees the most cap), then fill. Releasing opens one more slot, so
+  // the release must cover that slot's minimum contract too.
+  const MIN_CONTRACT = 0.8;
+  const freeCapRoomForMinimumFill = async () => {
+    for (let attempt = 0; attempt < 6; attempt += 1) {
+      const plan = await page.evaluate((minContract) => {
+        const L = window.state.league;
+        const team = L.teams.find((t) => t.id === L.userTeamId);
+        const count = Number(team?.rosterCount ?? team?.roster?.length ?? 0);
+        const capRoom = Number(team?.capRoom ?? 0);
+        const shortfall = (53 - count) * minContract - capRoom;
+        if (shortfall <= 0.05) return { done: true, count, capRoom };
+        const savingsOf = (p) => {
+          const c = p?.contract ?? {};
+          const base = Number(c.baseAnnual ?? 0);
+          const proration = Number(c.signingBonus ?? 0) / Math.max(1, Number(c.yearsTotal ?? c.years ?? 1));
+          const futureYears = Math.max(0, Number(c.yearsRemaining ?? c.years ?? 1) - 1);
+          return base - proration * futureYears;
+        };
+        const candidate = (team?.roster ?? [])
+          .filter((p) => !['QB', 'K', 'P'].includes(p.pos))
+          .map((p) => ({ id: p.id, name: p.name, savings: savingsOf(p) }))
+          .sort((a, b) => b.savings - a.savings)[0];
+        return { done: false, count, capRoom, needed: shortfall + minContract, candidate, teamId: L.userTeamId };
+      }, MIN_CONTRACT);
+      if (plan.done) return;
+      expect(plan.candidate, 'no releasable contract frees ' + plan.needed.toFixed(1) + 'M for the fill').toBeTruthy();
+      await page.evaluate(({ id, teamId }) => window.gameController.releasePlayer(id, teamId), { id: plan.candidate.id, teamId: plan.teamId });
+      await expect.poll(userRosterCount, { timeout: 60_000 }).toBe(plan.count - 1);
+    }
+  };
   for (let i = 0; i < 8 && (await phase()) !== 'regular'; i += 1) {
     const before = await page.evaluate(() => `${window.state.league.phase}:${window.state.league.week}`);
     await closeOverlays();
     // HQ explains a required cutdown and offers the fix: cut by hand to 53.
     const reason = page.locator('#hq-advance-reason');
     if (await reason.isVisible().catch(() => false) && /Roster minimum not met/i.test(await reason.innerText())) {
+      await freeCapRoomForMinimumFill();
       await page.getByTestId('fill-roster-to-minimum').first().click();
       await expect.poll(userRosterCount, { timeout: 120_000 }).toBe(53);
       continue;
@@ -531,6 +566,7 @@ test('Free Agency → Draft (page renders, picks by hand, history logs) → 2027
     }, { timeout: 240_000 }).not.toBe('waiting');
     if (await page.getByTestId('fill-roster-to-minimum').isVisible().catch(() => false)) {
       await expect(page.locator('[role="alert"]').first()).toContainText(/Roster minimum not met/);
+      await freeCapRoomForMinimumFill();
       await page.getByTestId('fill-roster-to-minimum').click();
       await expect.poll(() => page.evaluate(() => window.state.league.teams.find((t) => t.id === window.state.league.userTeamId)?.rosterCount), { timeout: 120_000 }).toBe(53);
     }

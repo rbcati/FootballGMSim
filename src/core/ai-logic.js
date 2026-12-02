@@ -942,6 +942,26 @@ class AiLogic {
         return Math.max(0, Math.min(reserve, Math.max(0, Number(capRoom) || 0) * 0.5));
     }
 
+    /**
+     * Cap space a team still needs to reach `minimum` players on minimum
+     * contracts, measured exactly as fillRosterToMinimumGreedy measures room
+     * (the AI cap snapshot and the authoritative charges, whichever is lower).
+     * The fill never goes over the cap, so this is what the user must free by
+     * releasing or restructuring before the fill can finish.
+     */
+    static rosterFillCapShortfall(teamId, { minimum = Constants.ROSTER_LIMITS.REGULAR_SEASON } = {}) {
+        const team = cache.getTeam(teamId);
+        const roster = cache.getPlayersByTeam(teamId);
+        const remainingSlots = Math.max(0, minimum - roster.length);
+        const perSlot = minimumRosterCapHit();
+        if (!team || remainingSlots === 0) return { remainingSlots, perSlot, capRoom: null, required: 0, needed: 0 };
+        const cap = buildTeamCapSnapshot({ team, roster, salaryCap: resolveFillCap(team, cache.getMeta()) });
+        const capRoom = Math.min(Number(cap.capRoom ?? 0), AiLogic.authoritativeCapRoom(teamId));
+        const required = remainingSlots * perSlot;
+        const needed = Math.max(0, Math.ceil((required - capRoom) * 10 - 1e-6) / 10);
+        return { remainingSlots, perSlot, capRoom: Math.round(capRoom * 100) / 100, required: Math.round(required * 100) / 100, needed };
+    }
+
     static async fillRosterToMinimumGreedy(teamId, {
         minimum = Constants.ROSTER_LIMITS.REGULAR_SEASON,
         transactionSink = null,

@@ -12977,14 +12977,33 @@ async function handleFillRosterToMinimum({ teamId } = {}, id) {
   ensureTeamDepthChart(resolvedTeamId, { phase: cache.getPhase() });
   const signed = cache.getPlayersByTeam(resolvedTeamId).filter((p) => !before.has(String(p.id)));
   const rosterCount = cache.getPlayersByTeam(resolvedTeamId).length;
+  // The fill is strictly cap-safe: it never restructures or releases the
+  // user's contracts. When cap room stops it short, say exactly how much
+  // space the remaining minimum contracts need.
+  const capShortfall = rosterCount < minimum ? AiLogic.rosterFillCapShortfall(resolvedTeamId, { minimum }) : null;
   await flushDirty();
   post(toUI.NOTIFICATION, {
     level: rosterCount >= minimum ? 'info' : 'warn',
-    message: signed.length
-      ? `Signed ${signed.length} minimum-contract player${signed.length === 1 ? '' : 's'} (${rosterCount}/${minimum}): ${signed.map((p) => `${p.name} (${p.pos})`).join(', ')}.`
-      : `No affordable free agents fit your cap room (${rosterCount}/${minimum}). Release or restructure a contract, then retry.`,
+    message: rosterFillMessage({ signed, rosterCount, minimum, capShortfall }),
   });
   post(toUI.STATE_UPDATE, { ...buildViewState(), fillResult: { signed: signed.map((p) => ({ id: p.id, name: p.name, pos: p.pos })), rosterCount } }, id);
+}
+
+/** User-facing result of FILL_ROSTER_TO_MINIMUM, naming any cap shortfall in $M. */
+function rosterFillMessage({ signed, rosterCount, minimum, capShortfall }) {
+  const money = (value) => '$' + Number(value).toFixed(1) + 'M';
+  const plural = (n, word) => n + ' ' + word + (n === 1 ? '' : 's');
+  const head = signed.length
+    ? 'Signed ' + plural(signed.length, 'minimum-contract player') + ' (' + rosterCount + '/' + minimum + '): '
+      + signed.map((p) => p.name + ' (' + p.pos + ')').join(', ') + '.'
+    : 'No minimum-contract players signed (' + rosterCount + '/' + minimum + ').';
+  if (rosterCount >= minimum) return head;
+  if (capShortfall && capShortfall.needed > 0) {
+    return head + ' Need ' + money(capShortfall.needed) + ' more cap space to sign the remaining '
+      + plural(capShortfall.remainingSlots, 'player') + ' at ' + money(capShortfall.perSlot) + ' each (cap room '
+      + money(Math.max(0, capShortfall.capRoom)) + '). Release or restructure a player, then run the fill again.';
+  }
+  return head + ' No eligible free agents are available right now.';
 }
 
 // ── Undrafted free agents ────────────────────────────────────────────────────
