@@ -98,10 +98,12 @@ export function useDraftState({ league, actions }) {
   }, [actions, normalizeDraftState]);
 
   const handleDraftPlayer = useCallback(
-    async (playerId) => {
+    async (playerId, opts) => {
       setDraftError(null);
       try {
-        const res = await actions.makeDraftPick(playerId);
+        // `opts.auto` marks the pick clock / auto-pick (not a user click): the
+        // worker ignores it while the draft is paused by a cancelled sim.
+        const res = await actions.makeDraftPick(playerId, opts?.auto ? { auto: true } : undefined);
         if (res?.payload) {
           setDraftState(normalizeDraftState(res.payload));
 

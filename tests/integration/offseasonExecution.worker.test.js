@@ -14,7 +14,10 @@
  *      KEEPS the picks already made, closes direct-write staging (later
  *      transaction/news writes persist), the draft stays paused (the draft
  *      room's CPU auto-advance makes no pick), and it can be resumed.
- *   5. A refused short-roster Start Season writes nothing, and the
+ *   5. Cancel during the post-draft rollover (where a user's Cancel almost
+ *      always lands) stops in the draft with every pick kept; a Cancel sent
+ *      while Sim to Season is still queued stops it before it starts.
+ *   6. A refused short-roster Start Season writes nothing, and the
  *      minimum-contract fill changes no existing player record (also after
  *      reload).
  */
@@ -326,6 +329,113 @@ describe.sequential('offseason execution', () => {
     expect(buffaloPicks).toHaveLength(7);
     for (const pick of buffaloPicks) expect(pick).toMatchObject({ draftTeamId: USER, currentTeamId: USER, currentTeamAbbr: 'BUF' });
     console.log(`[cancel-regression] resumed: classRows=${classRows.length} uniqueSlots=${new Set(classRows.map((t) => t.details?.overall)).size} buffaloRounds=${buffaloRows.map((t) => t.details?.round).sort().join(',')} dashPicks=${model.picks.filter((p) => !p.draftTeamAbbr).length}`);
+  }, 900000);
+
+  it('Cancel during the post-draft season rollover stops Sim to Season in the draft: every pick kept, nothing rolled over, resumable', async () => {
+    // PR #1809 re-audit on c35b7675: Sim to Season started from the draft room
+    // (Buffalo on the clock). The remaining picks take about a second; the
+    // season rollover after them takes several, so a user's Cancel lands in
+    // the rollover. It used to be ignored there: the run committed the new
+    // season and then reported "cancelled" from preseason.
+    const id = await bootBuffalo('save_slot_8', 8282);
+    cache.setMeta({ phase: 'draft', draftState: null });
+    await dispatchWorker(toWorker.START_DRAFT, {}, { timeoutMs: 180000 });
+    await dispatchWorker(toWorker.SIM_DRAFT_PICK, {}, { timeoutMs: 120000 }); // to Buffalo's clock
+    await dispatchWorker(toWorker.SAVE_NOW);
+    const before = cache.getMeta();
+    const startIndex = before.draftState.currentPickIndex;
+    const totalPicks = before.draftState.picks.length;
+    expect(Number(before.draftState.picks[startIndex].teamId), 'Buffalo is on the clock').toBe(USER);
+    const yearBefore = before.year;
+    const seasonsBefore = (await dumpLeagueDb()).seasons;
+    const draftRowsBefore = (await Transactions.loadRecent(100000)).filter((t) => t.type === 'DRAFT').length;
+
+    // Cancel once the last pick is in and the rollover is under way (the
+    // post-draft minicamp has already adjusted the rookies).
+    let cancelSent = false;
+    let cancelPickIndex = null;
+    const firstPickPlayer = () => cache.getPlayer(cache.getMeta()?.draftState?.picks?.[0]?.playerId);
+    const watcher = setInterval(() => {
+      if (cancelSent) return;
+      const ds = cache.getMeta()?.draftState;
+      if (ds && ds.currentPickIndex >= ds.picks.length && firstPickPlayer()?.minicampAdjustment) {
+        cancelSent = true;
+        cancelPickIndex = ds.currentPickIndex;
+        globalThis.self.onmessage({ data: { type: toWorker.CANCEL_SIM_TO_PHASE, payload: {} } });
+      }
+    }, 0);
+    const statuses = [];
+    globalThis.__dynastySoakBroadcast = ({ type, payload }) => {
+      if (type === toUI.SIM_BATCH_STATUS) statuses.push(payloadOf({ payload })?.status);
+    };
+    try {
+      await dispatchWorker(toWorker.SIM_TO_PHASE, { targetPhase: 'preseason' }, { timeoutMs: 600000 });
+    } finally {
+      clearInterval(watcher);
+      globalThis.__dynastySoakBroadcast = null;
+    }
+    expect(cancelSent).toBe(true);
+    expect(cancelPickIndex).toBe(totalPicks);
+    expect(statuses.at(-1), 'the run reports cancelled').toBe('cancelled');
+
+    // Stopped in the draft: every pick made and kept, no rollover, paused.
+    const check = () => {
+      const meta = cache.getMeta();
+      expect({ phase: meta.phase, year: meta.year }).toEqual({ phase: 'draft', year: yearBefore });
+      expect(meta.draftState.currentPickIndex).toBe(totalPicks);
+      expect(meta.draftState.pausedByCancel).toBe(true);
+      for (const pick of meta.draftState.picks) {
+        const player = cache.getPlayer(pick.playerId);
+        expect({ teamId: Number(player?.teamId), status: player?.status, minicamp: player?.minicampAdjustment ?? null })
+          .toEqual({ teamId: Number(pick.teamId), status: 'active', minicamp: null });
+      }
+      // Undrafted prospects were not released to free agency by the rollover.
+      expect(cache.getAllPlayers().some((p) => p.status === 'draft_eligible')).toBe(true);
+    };
+    check();
+    expect(isDirectWriteStagingActive()).toBe(false);
+    const txAfter = await Transactions.loadRecent(100000);
+    expect(txAfter.filter((t) => t.type === 'DRAFT').length - draftRowsBefore, 'one DRAFT row per batch pick').toBe(totalPicks - startIndex);
+    expect((await dumpLeagueDb()).seasons, 'no season archived').toEqual(seasonsBefore);
+
+    // Survives reload.
+    await dispatchWorker(toWorker.LOAD_SAVE, { leagueId: id });
+    check();
+
+    // The draft room's CPU auto-advance does not start the season on its own.
+    await dispatchWorker(toWorker.SIM_DRAFT_PICK, { auto: true });
+    expect(cache.getMeta().phase).toBe('draft');
+
+    // Resume: Sim to Season runs just the rollover.
+    await dispatchWorker(toWorker.SIM_TO_PHASE, { targetPhase: 'preseason' }, { timeoutMs: 600000 });
+    expect(cache.getMeta()).toMatchObject({ phase: 'preseason', year: yearBefore + 1 });
+    const draftSeasonId = before.currentSeasonId;
+    const classRows = (await Transactions.bySeason(draftSeasonId)).filter((t) => t.type === 'DRAFT');
+    expect(classRows.map((t) => Number(t.details?.overall)).sort((x, y) => x - y)).toEqual(Array.from({ length: totalPicks }, (_, i) => i + 1));
+    console.log(`[cancel-rollover] startIndex=${startIndex} cancelAt=${cancelPickIndex} statuses=${statuses.join('>')}`);
+  }, 900000);
+
+  it('a Cancel sent while Sim to Season is still queued behind other worker work stops it before it starts', async () => {
+    await bootBuffalo('save_slot_10', 1010);
+    cache.setMeta({ phase: 'draft', draftState: null });
+    await dispatchWorker(toWorker.START_DRAFT, {}, { timeoutMs: 180000 });
+    const startIndex = cache.getMeta().draftState.currentPickIndex;
+    // A draft-room sim is running; Sim to Season queues behind it and the
+    // user cancels before it starts.
+    const draftRoom = dispatchWorker(toWorker.SIM_DRAFT_PICK, {}, { timeoutMs: 120000 });
+    const batch = dispatchWorker(toWorker.SIM_TO_PHASE, { targetPhase: 'preseason' }, { timeoutMs: 600000 });
+    await new Promise((r) => queueMicrotask(r));
+    await new Promise((r) => queueMicrotask(r));
+    globalThis.self.onmessage({ data: { type: toWorker.CANCEL_SIM_TO_PHASE, payload: {} } });
+    await draftRoom;
+    const userClockIndex = cache.getMeta().draftState.currentPickIndex;
+    expect(userClockIndex).toBeGreaterThanOrEqual(startIndex);
+    await batch;
+    expect(cache.getMeta().phase).toBe('draft');
+    expect(cache.getMeta().draftState.currentPickIndex, 'the cancelled batch made no pick').toBe(userClockIndex);
+    // The cancel is used up: the next Sim to Season runs.
+    await dispatchWorker(toWorker.SIM_TO_PHASE, { targetPhase: 'preseason' }, { timeoutMs: 600000 });
+    expect(cache.getMeta().phase).toBe('preseason');
   }, 900000);
 
   it('a refused short-roster Start Season and the minimum-contract fill leave every existing player record untouched, across reload', async () => {

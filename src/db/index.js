@@ -658,6 +658,20 @@ export function takeStagedDirectWrites() {
   return taken;
 }
 
+/** Where the held rows end now; truncateStagedDirectWrites(mark) drops later ones. */
+export function markStagedDirectWrites() {
+  return directWriteStage
+    ? { transactions: directWriteStage.transactions.length, news: directWriteStage.news.length }
+    : null;
+}
+
+/** Drops the rows held after `mark` (rows of a step that was rolled back). */
+export function truncateStagedDirectWrites(mark) {
+  if (!directWriteStage || !mark) return;
+  directWriteStage.transactions.length = Math.min(directWriteStage.transactions.length, mark.transactions);
+  directWriteStage.news.length = Math.min(directWriteStage.news.length, mark.news);
+}
+
 export function isDirectWriteStagingActive() {
   return directWriteStage != null;
 }

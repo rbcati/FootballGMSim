@@ -115,4 +115,61 @@ describe("useDraftBoard", () => {
       vi.useRealTimers();
     }
   });
+
+  // PR #1809 re-audit: while the "Sim to Season" confirm sat open, the draft
+  // clock kept ticking and picks auto-advanced (54 -> 85). The draft room
+  // waits while a Sim to Season is being confirmed or is running.
+  it("makes no CPU pick while Sim to Season is being confirmed or running, and resumes after", async () => {
+    vi.useFakeTimers();
+    try {
+      const onSimToMyPick = vi.fn(async () => {});
+      const state = { ...emptyDraftState, currentPick: { overall: 54, round: 2, teamId: 9 }, isUserPick: false };
+      const props = { draftState: state, onDraftPlayer: vi.fn(), onSimToMyPick, league: { userTeamId: 1, teams: [] }, automationPaused: true };
+      const { rerender } = renderHook((p) => useDraftBoard(p), { initialProps: props });
+      await act(async () => { vi.advanceTimersByTime(10_000); });
+      expect(onSimToMyPick).not.toHaveBeenCalled();
+      rerender({ ...props, automationPaused: false });
+      await act(async () => { vi.advanceTimersByTime(1500); });
+      expect(onSimToMyPick).toHaveBeenCalledTimes(1);
+      expect(onSimToMyPick).toHaveBeenCalledWith({ auto: true });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("drops a CPU pick already scheduled when the pause starts", async () => {
+    vi.useFakeTimers();
+    try {
+      const onSimToMyPick = vi.fn(async () => {});
+      const state = { ...emptyDraftState, currentPick: { overall: 54, round: 2, teamId: 9 }, isUserPick: false };
+      const props = { draftState: state, onDraftPlayer: vi.fn(), onSimToMyPick, league: { userTeamId: 1, teams: [] } };
+      const { rerender } = renderHook((p) => useDraftBoard(p), { initialProps: props });
+      await act(async () => { vi.advanceTimersByTime(100); }); // timer scheduled (>= 400ms)
+      rerender({ ...props, automationPaused: true });
+      await act(async () => { vi.advanceTimersByTime(10_000); });
+      expect(onSimToMyPick).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("the user's pick clock does not run down or auto-pick while paused", async () => {
+    vi.useFakeTimers();
+    try {
+      const onDraftPlayer = vi.fn();
+      const state = {
+        ...emptyDraftState,
+        currentPick: { overall: 86, round: 3, teamId: 1 },
+        isUserPick: true,
+        prospects: [{ id: "p1", ovr: 70, pos: "QB" }],
+      };
+      const props = { draftState: state, onDraftPlayer, onSimToMyPick: vi.fn(), league: { userTeamId: 1, teams: [] }, automationPaused: true };
+      const { result } = renderHook((p) => useDraftBoard(p), { initialProps: props });
+      await act(async () => { vi.advanceTimersByTime(120_000); });
+      expect(result.current.pickClock).toBe(90);
+      expect(onDraftPlayer).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

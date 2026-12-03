@@ -898,8 +898,8 @@ export function useWorker() {
       request(toWorker.START_DRAFT, {}, { silent: true }),
 
     /** User makes their draft pick.  Returns a Promise. */
-    makeDraftPick: (playerId) =>
-      request(toWorker.MAKE_DRAFT_PICK, { playerId }, { silent: true }),
+    makeDraftPick: (playerId, opts = {}) =>
+      request(toWorker.MAKE_DRAFT_PICK, opts?.auto ? { playerId, auto: true } : { playerId }, { silent: true }),
 
     /** AI auto-picks until the user's next turn (or draft ends). Returns a Promise. */
     simDraftPick: (opts = {}) =>

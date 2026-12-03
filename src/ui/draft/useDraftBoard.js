@@ -7,7 +7,7 @@ import { DRAFT_ROOM_PHASES, buildPickOrder, filterDraftProspectsForView } from "
  * Owns all DraftBoard display state, effects, and derived data.
  * Extracted from ProspectTable.jsx (DraftBoard) — behavior unchanged.
  */
-export function useDraftBoard({ draftState, onDraftPlayer, onSimToMyPick, league }) {
+export function useDraftBoard({ draftState, onDraftPlayer, onSimToMyPick, league, automationPaused = false }) {
   const [sortKey, setSortKey] = useState("ovr");
   const [sortDir, setSortDir] = useState(-1);
   const [filterPos, setFilterPos] = useState("");
@@ -40,6 +40,9 @@ export function useDraftBoard({ draftState, onDraftPlayer, onSimToMyPick, league
     // own until the user sims or picks again.
     pausedByCancel = false,
   } = draftState ?? {};
+  // Nothing in the draft room runs on its own while the user's cancel holds
+  // the draft, or while a Sim to Season is being confirmed or is running.
+  const autoPaused = pausedByCancel || automationPaused;
 
   useEffect(() => {
     setManualBoard((userBigBoard ?? []).map((entry) => String(entry.playerId)));
@@ -94,27 +97,27 @@ export function useDraftBoard({ draftState, onDraftPlayer, onSimToMyPick, league
   );
 
   useEffect(() => {
-    if (pausedByCancel || draftPhase !== DRAFT_ROOM_PHASES.ON_THE_CLOCK || !isUserPick || isDraftComplete) return undefined;
+    if (autoPaused || draftPhase !== DRAFT_ROOM_PHASES.ON_THE_CLOCK || !isUserPick || isDraftComplete) return undefined;
     if (!userAutoPick) return undefined;
     const bestProspect = sortedByOvr[0];
-    if (bestProspect) onDraftPlayer(bestProspect.id);
+    if (bestProspect) onDraftPlayer(bestProspect.id, { auto: true });
     return undefined;
-  }, [pausedByCancel, draftPhase, isUserPick, isDraftComplete, userAutoPick, sortedByOvr, onDraftPlayer]);
+  }, [autoPaused, draftPhase, isUserPick, isDraftComplete, userAutoPick, sortedByOvr, onDraftPlayer]);
 
   useEffect(() => {
-    if (pausedByCancel || draftPhase !== DRAFT_ROOM_PHASES.ON_THE_CLOCK || !isUserPick || userAutoPick || isDraftComplete) return undefined;
+    if (autoPaused || draftPhase !== DRAFT_ROOM_PHASES.ON_THE_CLOCK || !isUserPick || userAutoPick || isDraftComplete) return undefined;
     const timer = setInterval(() => {
       setPickClock((prev) => {
         if (prev <= 1) {
           const bestProspect = sortedByOvr[0];
-          if (bestProspect) onDraftPlayer(bestProspect.id);
+          if (bestProspect) onDraftPlayer(bestProspect.id, { auto: true });
           return 0;
         }
         return prev - 1;
       });
     }, 1000);
     return () => clearInterval(timer);
-  }, [pausedByCancel, draftPhase, isUserPick, isDraftComplete, userAutoPick, sortedByOvr, onDraftPlayer]);
+  }, [autoPaused, draftPhase, isUserPick, isDraftComplete, userAutoPick, sortedByOvr, onDraftPlayer]);
 
   // CPU picks on the clock. Same stale-effect trap as the pick flash: with
   // `cpuPending` in the deps, setting it re-ran the effect and the cleanup
@@ -124,8 +127,15 @@ export function useDraftBoard({ draftState, onDraftPlayer, onSimToMyPick, league
   const simToMyPickRef = useRef(onSimToMyPick);
   simToMyPickRef.current = onSimToMyPick;
   useEffect(() => () => { if (cpuTimerRef.current) clearTimeout(cpuTimerRef.current); }, []);
+  // A CPU pick already scheduled when the pause starts never fires.
   useEffect(() => {
-    if (pausedByCancel || draftPhase !== DRAFT_ROOM_PHASES.CPU_PICKING || isUserPick || isDraftComplete) return;
+    if (!autoPaused || !cpuTimerRef.current) return;
+    clearTimeout(cpuTimerRef.current);
+    cpuTimerRef.current = null;
+    setCpuPending(false);
+  }, [autoPaused]);
+  useEffect(() => {
+    if (autoPaused || draftPhase !== DRAFT_ROOM_PHASES.CPU_PICKING || isUserPick || isDraftComplete) return;
     if (cpuInFlightRef.current || cpuTimerRef.current) return;
     setCpuPending(true);
     const delay = 400 + Math.random() * 800;
@@ -137,7 +147,7 @@ export function useDraftBoard({ draftState, onDraftPlayer, onSimToMyPick, league
         setCpuPending(false);
       }
     }, delay);
-  }, [draftPhase, isUserPick, isDraftComplete, cpuPending, pausedByCancel]);
+  }, [draftPhase, isUserPick, isDraftComplete, cpuPending, autoPaused]);
 
   const toggleSort = useCallback((key) => {
     if (sortKey === key) setSortDir((d) => -d);

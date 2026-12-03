@@ -1471,6 +1471,8 @@ function AppContent() {
           <div className="app-batch-detail" style={{ opacity: 0.85, fontSize: 12 }}>
             {batchSim.status === 'running' || !batchSim.status
               ? 'Simulating weeks — this may take a moment.'
+              : batchSim.status === 'cancelling'
+              ? 'Cancelling — stopping before anything else is saved…'
               : batchSim.status === 'cancelled'
               ? 'Simulation cancelled. You can retry or return to your franchise.'
               : batchSim.status === 'completed'
@@ -1491,7 +1493,8 @@ function AppContent() {
             <button
               className="btn btn-danger"
               onClick={handleCancelBatchSim}
-              disabled={batchSim.status === 'cancelled' || batchSim.status === 'completed'}
+              data-testid="batch-sim-cancel"
+              disabled={['cancelling', 'cancelled', 'completed'].includes(batchSim.status)}
             >
               Cancel
             </button>
@@ -1721,6 +1724,10 @@ function AppContent() {
           lastSimWeek={lastSimWeek}
           busy={busy}
           simulating={simulating}
+          /* The draft room's automatic picks and pick clock wait while a Sim
+             to Season is being confirmed or is running: the batch owns the
+             draft then, and a draft-room pick loop could not be cancelled. */
+          draftAutomationPaused={Boolean(simConfirmTarget) || Boolean(batchSim)}
           actions={actions}
           onAdvanceWeek={handleAdvanceWeek}
           onActiveTabChange={setDashboardTab}

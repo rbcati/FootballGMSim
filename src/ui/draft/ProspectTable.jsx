@@ -32,8 +32,9 @@ function DraftBoard({
   league,
   actions,
   disabled = false,
+  automationPaused = false,
 }) {
-  const board = useDraftBoard({ draftState, onDraftPlayer, onSimToMyPick, league });
+  const board = useDraftBoard({ draftState, onDraftPlayer, onSimToMyPick, league, automationPaused });
 
   const userTeam = (league?.teams ?? []).find((t) => t.id === league?.userTeamId);
 

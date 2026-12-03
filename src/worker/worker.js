@@ -80,6 +80,7 @@ import {
   Saves, configureActiveLeague, deleteLeagueDB, openGlobalDB, getActiveLeagueId,
   setReloadRequiredCallback,
   beginDirectWriteStaging, endDirectWriteStaging, takeStagedDirectWrites,
+  markStagedDirectWrites, truncateStagedDirectWrites,
 } from '../db/index.js';
 import { reconcileLegacyTeamRosters } from '../db/teamPersistence.js';
 import { makeLeague }     from '../core/league.js';
@@ -5542,6 +5543,9 @@ async function handleSimToWeek({ targetWeek }, id) {
 async function handleSimToPhase({ targetPhase }, id) {
   const simulationScope = captureCurrentSimulationScope();
   const __simProfileToken = offseasonProfiler.start('lifecycle.SIM_TO_PHASE', { targetPhase });
+  // A Cancel sent while this request waited in the queue applies to it only.
+  const cancelledWhileQueued = queuedSimToPhaseCancel;
+  queuedSimToPhaseCancel = false;
   try {
   if (batchSimControl.running) {
     postScoped(toUI.SIM_BATCH_STATUS, {
@@ -5555,6 +5559,12 @@ async function handleSimToPhase({ targetPhase }, id) {
   }
   const meta = ensureDynastyMeta(cache.getMeta());
   if (!meta) { post(toUI.ERROR, { message: 'No league loaded' }, id); return; }
+  if (cancelledWhileQueued) {
+    // Cancelled before it started: nothing runs, nothing changes.
+    postScoped(toUI.SIM_BATCH_STATUS, { status: 'cancelled', targetPhase, stage: meta.phase }, simulationScope);
+    post(toUI.FULL_STATE, buildViewState(), id);
+    return;
+  }
   clearDraftPause();
 
   // Map target phases to stop conditions
@@ -5700,7 +5710,13 @@ async function handleSimToPhase({ targetPhase }, id) {
           if (batchSimControl.cancelRequested) break;
           const draftMeta = cache.getMeta();
           const ds = draftMeta.draftState;
-          if (!ds || ds.currentPickIndex >= (ds.picks?.length ?? 0)) {
+          if (!ds) {
+            draftDone = true;
+          } else if (ds.currentPickIndex >= (ds.picks?.length ?? 0)) {
+            // Every pick is made but the rollover has not run (a Cancel
+            // stopped it): handleSimDraftPick runs just the rollover.
+            const rolloverResult = await handleSimDraftPick({ [SIM_TO_PHASE_DRAFT_CONTEXT]: targetPhase === 'preseason' }, null);
+            if (rolloverResult?.cancelled) break;
             draftDone = true;
           } else {
             const beforeDraftStep = captureDraftProgressState(cache.getMeta());
@@ -5714,7 +5730,11 @@ async function handleSimToPhase({ targetPhase }, id) {
           draftGuard++;
           await yieldFrame();
         }
-        if (batchSimControl.cancelRequested) {
+        if (batchSimControl.cancelRequested && cache.getMeta()?.phase !== 'draft') {
+          // The Cancel came after the new season was saved: too late to stop.
+          post(toUI.NOTIFICATION, { level: 'info', message: 'Cancel came too late: the new season had already been saved.' });
+        }
+        if (batchSimControl.cancelRequested && cache.getMeta()?.phase === 'draft') {
           // Cancel is a user abort ("stop here"), not a failure: KEEP the picks
           // already made, as before atomic transitions existed. End the stage
           // and commit everything (the cache's deferred draft progress plus
@@ -11261,9 +11281,14 @@ function clearDraftPause() {
   if (ds?.pausedByCancel) cache.setMeta({ draftState: { ...ds, pausedByCancel: false } });
 }
 
-async function handleMakeDraftPick({ playerId }, id) {
-  clearDraftPause();
+async function handleMakeDraftPick({ playerId, auto = false } = {}, id) {
   const meta       = cache.getMeta();
+  // The draft room's pick clock / auto-pick does not resume a draft the user
+  // paused by cancelling Sim to Season; only the user's own pick does.
+  if (auto === true && meta?.draftState?.pausedByCancel) {
+    post(toUI.DRAFT_STATE, buildDraftStateView(), id);
+    return;
+  }
   const draftState = meta?.draftState;
   if (!draftState) { post(toUI.ERROR, { message: 'No active draft' }, id); return; }
 
@@ -11291,6 +11316,8 @@ async function handleMakeDraftPick({ playerId }, id) {
     return;
   }
 
+  // Only a pick that is actually made resumes a paused draft.
+  clearDraftPause();
   _executeDraftPick(currentPickIndex, player.id, currentPick.teamId);
   await logDraftPickTransaction(ensureDynastyMeta(cache.getMeta()), currentPick, player.id);
 
@@ -11593,9 +11620,25 @@ async function handleSimDraftPick(payload = {}, id) {
     postSimMeta.draftState &&
     postSimMeta.draftState.currentPickIndex >= postSimMeta.draftState.picks.length
   ) {
+    // Sim to Season: the draft itself takes about a second, the rollover after
+    // it several more, so a user's Cancel nearly always lands here. Honour it
+    // up to the rollover's commit: undo minicamp + rollover and stop in the
+    // draft phase with every pick kept (the batch's cancel path commits them).
+    if (allowUserAutoPick && batchSimControl.cancelRequested) {
+      return { status: 'cancelled', cancelled: true, pickIndex: currentPickIndex };
+    }
+    const beforeRollover = allowUserAutoPick
+      ? { snapshot: snapshotLifecyclePersistenceState(), staged: markStagedDirectWrites() }
+      : null;
     await runPostDraftMinicamp(postSimMeta);
     runLegalityValidation({ stage: 'post-draft', notify: true });
-    return await handleStartNewSeason({}, id);
+    const rollover = await handleStartNewSeason({}, id);
+    if (rollover?.cancelled && beforeRollover) {
+      restoreLifecyclePersistenceState(beforeRollover.snapshot);
+      truncateStagedDirectWrites(beforeRollover.staged);
+      return { status: 'cancelled', cancelled: true, pickIndex: currentPickIndex };
+    }
+    return rollover;
   }
 
   post(toUI.DRAFT_STATE, buildDraftStateView(), id);
@@ -14381,6 +14424,9 @@ async function handleStartNewSeason(payload, id) {
   const nextEconomy = projectNextSeasonEconomy(meta?.economy ?? {}, newYear);
   const rolloverBatchSim = typeof globalThis !== 'undefined' && !!globalThis.__FOOTBALL_GM_LITE_BATCH_SIM__;
   const rolloverSnapshot = snapshotLifecyclePersistenceState();
+  // Only Sim to Season reaches this while a batch runs (the worker handles one
+  // message at a time). Its Cancel undoes the rollover until the commit below.
+  const rolloverCancelled = () => batchSimControl.running && batchSimControl.cancelRequested;
   try {
   releaseUndraftedProspects(meta);
   const preflight = await preflightStartNewSeasonRosters({
@@ -14405,6 +14451,10 @@ async function handleStartNewSeason(payload, id) {
     restoreLifecyclePersistenceState(rolloverSnapshot);
     post(toUI.ERROR, { message: rolloverCapRefusalMessage(detail), rosterCapFailure: detail }, id);
     return;
+  }
+  if (rolloverCancelled()) {
+    restoreLifecyclePersistenceState(rolloverSnapshot);
+    return { cancelled: true };
   }
 
   // Schedule construction is also a fatal gate, so complete it before archive,
@@ -14666,6 +14716,10 @@ async function handleStartNewSeason(payload, id) {
   // A failed commit therefore leaves neither half-advanced state nor orphan
   // transaction rows, and the in-memory snapshot remains safe to retry.
   if (isNflStructure(teamDefs)) assertNflSchedule(cache.getMeta().schedule, teamDefs, scheduleInputs);
+  if (rolloverCancelled()) {
+    restoreLifecyclePersistenceState(rolloverSnapshot);
+    return { cancelled: true };
+  }
   // Rows held during an atomic transition (auto-draft picks, draft news)
   // commit in this same league transaction as the rollover itself.
   const heldDirectWrites = takeStagedDirectWrites();
@@ -15457,6 +15511,10 @@ commandRegistry.registerAll({
  */
 let messageQueue = Promise.resolve();
 let _queueProcessing = false;
+/** SIM_TO_PHASE messages waiting in the worker queue, and a Cancel for them. */
+let queuedSimToPhaseCount = 0;
+let queuedSimToPhaseCancel = false;
+
 let batchSimControl = {
   running: false,
   cancelRequested: false,
@@ -15469,6 +15527,16 @@ self.onmessage = (event) => {
   const { type } = event?.data ?? {};
   // High-priority cancellation path: do not queue behind long-running sim loops.
   if (type === toWorker.CANCEL_SIM_TO_PHASE) {
+    if (!batchSimControl.running && queuedSimToPhaseCount > 0) {
+      // The UI shows the batch overlay as soon as Sim to Season is clicked,
+      // but the worker runs one message at a time: SIM_TO_PHASE may still be
+      // queued behind earlier work (e.g. a draft-room pick run). A Cancel in
+      // that window used to be dropped here and the queued run then went all
+      // the way to preseason. Remember it; handleSimToPhase honours it.
+      queuedSimToPhaseCancel = true;
+      postScoped(toUI.SIM_BATCH_STATUS, { status: 'cancelling', targetPhase: null, stage: null }, captureCurrentSimulationScope());
+      return;
+    }
     if (batchSimControl.running) {
       batchSimControl.cancelRequested = true;
       postScoped(toUI.SIM_BATCH_STATUS, {
@@ -15484,7 +15552,10 @@ self.onmessage = (event) => {
   }
   // v2: Chain with guaranteed recovery — catch inside the .then so the
   // resolved chain is never broken by an unhandled rejection.
+  const isSimToPhase = type === toWorker.SIM_TO_PHASE;
+  if (isSimToPhase) queuedSimToPhaseCount += 1;
   messageQueue = messageQueue.then(async () => {
+    if (isSimToPhase) queuedSimToPhaseCount = Math.max(0, queuedSimToPhaseCount - 1);
     _queueProcessing = true;
     try {
       await handleMessage(event);
