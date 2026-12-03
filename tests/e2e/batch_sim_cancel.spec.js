@@ -94,8 +94,10 @@ test('Cancel stops "Simulating to next season…" mid-draft; kept picks survive 
   expect((await league()).phase).toBe('draft');
 
   await page.reload();
-  await expect(page.getByTestId('franchise-hq')).toBeVisible({ timeout: 90_000 });
-  await expect.poll(async () => (await league())?.phase, { timeout: 60_000 }).toBe('draft');
+  // A save in the draft phase reopens on the draft room, not Franchise HQ.
+  await expect.poll(async () => (await league())?.phase, { timeout: 90_000 }).toBe('draft');
+  await expect(page.getByTestId('draft-paused-banner')).toBeVisible({ timeout: 30_000 });
+  await page.waitForTimeout(4_000);
   expect(await pickIndex()).toBe(keptIndex);
 
   await page.evaluate(() => window.gameController.simToPhase('preseason'));
