@@ -20,6 +20,7 @@ import { isSignableFreeAgent } from './freeAgency/membership.js';
 import { evaluateReSigningPriority } from './retention/reSigning.js';
 import { buildFreeAgencyMarketAnalysis } from './freeAgency/freeAgencyMarketAnalysis.js';
 import { buildContractFromMarket, evaluateContractMarket } from './contractModel.js';
+import { repairLegacyPlayerContract } from './contracts/realisticContracts.js';
 import { evaluatePendingOfferCapReservation } from './pendingOfferCapModel.js';
 import { evaluatePlayerMarketRealism, normalizePositionGroup } from './marketRealismModel.js';
 import { executeAIOffseasonCuts } from './roster/aiRosterCuts.js';
@@ -181,13 +182,42 @@ function buildActualCompletionProjection({ players, team, roster, meta, slots, e
     return cheapestActualCompletion(actualCompletionOffers(offers), slots);
 }
 
-function minimumRosterSigningPatch(contract) {
+/**
+ * The signed player's contract in the canonical form a save reload produces:
+ * the nested contract is the authority and the legacy flat mirrors
+ * (baseAnnual, signingBonus, years, yearsTotal, guaranteedPct) match it.
+ * Writing only the nested contract left the free agent's old asking terms in
+ * the flat fields, so views showed one contract this session and the load
+ * repair rebuilt another after reload.
+ */
+function canonicalSignedContract(player = {}, contract = {}) {
+    const repaired = repairLegacyPlayerContract({
+        ...player,
+        contract,
+        baseAnnual: contract.baseAnnual,
+        signingBonus: contract.signingBonus,
+        years: contract.yearsRemaining ?? contract.years,
+        yearsTotal: contract.yearsTotal ?? contract.years,
+        guaranteedPct: contract.guaranteedPct,
+    });
+    return {
+        contract: repaired.contract,
+        baseAnnual: repaired.baseAnnual,
+        signingBonus: repaired.signingBonus,
+        years: repaired.years,
+        yearsTotal: repaired.yearsTotal,
+        guaranteedPct: repaired.guaranteedPct,
+    };
+}
+
+function minimumRosterSigningPatch(contract, player = {}) {
+    const canonical = canonicalSignedContract(player, contract);
     return {
         teamId: undefined,
         status: 'active',
         offers: [],
-        contract,
-        contractYearsLeft: contract.yearsRemaining ?? contract.years,
+        ...canonical,
+        contractYearsLeft: canonical.contract.yearsRemaining ?? canonical.contract.years,
         tag: null,
         tender: null,
         franchiseTag: null,
@@ -204,6 +234,7 @@ function minimumRosterSigningPatch(contract) {
 
 const MINIMUM_ROSTER_SIGNING_KEYS = Object.freeze([
     'teamId', 'status', 'offers', 'contract', 'contractYearsLeft', 'tag',
+    'baseAnnual', 'signingBonus', 'years', 'yearsTotal', 'guaranteedPct',
     'tender', 'franchiseTag', 'rfaTender', 'restructureCount',
     'restructureHistory', 'restructured', 'restructureSavings',
     'restructureOriginalBase', 'restructureOriginalBonus', 'restructureYear',
@@ -804,7 +835,7 @@ class AiLogic {
             const beforePlayer = JSON.parse(JSON.stringify(candidate));
             const beforeTeam = JSON.parse(JSON.stringify(freshTeam));
             appliedSnapshots.push({ playerId: candidate.id, teamId: step.teamId, beforePlayer, beforeTeam });
-            cache.updatePlayer(candidate.id, { ...minimumRosterSigningPatch(step.contract), teamId: step.teamId });
+            cache.updatePlayer(candidate.id, { ...minimumRosterSigningPatch(step.contract, candidate), teamId: step.teamId });
             const capResult = AiLogic.updateTeamCap(step.teamId);
             if (capResult?.ok === false) {
                 for (const snapshot of appliedSnapshots.reverse()) {
@@ -1059,7 +1090,7 @@ class AiLogic {
             tried.add(String(pick.player.id));
             const beforePlayer = JSON.parse(JSON.stringify(pick.player));
             const beforeTeam = JSON.parse(JSON.stringify(team));
-            cache.updatePlayer(pick.player.id, { ...minimumRosterSigningPatch(pick.contract), teamId });
+            cache.updatePlayer(pick.player.id, { ...minimumRosterSigningPatch(pick.contract, pick.player), teamId });
             const capResult = AiLogic.updateTeamCap(teamId);
             // The team's own recalculated cap is the authority: a projection
             // that disagrees must never take the team over its real cap.

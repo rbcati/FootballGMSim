@@ -14,6 +14,9 @@
  *      KEEPS the picks already made, closes direct-write staging (later
  *      transaction/news writes persist), the draft stays paused (the draft
  *      room's CPU auto-advance makes no pick), and it can be resumed.
+ *   5. A refused short-roster Start Season writes nothing, and the
+ *      minimum-contract fill changes no existing player record (also after
+ *      reload).
  */
 import 'fake-indexeddb/auto';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -324,6 +327,48 @@ describe.sequential('offseason execution', () => {
     for (const pick of buffaloPicks) expect(pick).toMatchObject({ draftTeamId: USER, currentTeamId: USER, currentTeamAbbr: 'BUF' });
     console.log(`[cancel-regression] resumed: classRows=${classRows.length} uniqueSlots=${new Set(classRows.map((t) => t.details?.overall)).size} buffaloRounds=${buffaloRows.map((t) => t.details?.round).sort().join(',')} dashPicks=${model.picks.filter((p) => !p.draftTeamAbbr).length}`);
   }, 900000);
+
+  it('a refused short-roster Start Season and the minimum-contract fill leave every existing player record untouched, across reload', async () => {
+    // PR #1809 browser audit: veterans were reported with a different
+    // position/OVR/contract after Start Season at 51/53 plus the fill.
+    const id = await bootBuffalo('save_slot_7', 5151);
+    cache.setMeta({ phase: 'preseason' });
+    while (cache.getPlayersByTeam(USER).length > 51) {
+      const cheapest = cache.getPlayersByTeam(USER).slice().sort((a, b) => getPlayerCapHit(a) - getPlayerCapHit(b))[0];
+      await dispatchWorker(toWorker.RELEASE_PLAYER, { playerId: cheapest.id, teamId: USER });
+    }
+    expect(cache.getPlayersByTeam(USER)).toHaveLength(51);
+    await dispatchWorker(toWorker.SAVE_NOW);
+    const before = await dumpLeagueDb();
+    const recordsOf = () => new Map(cache.getAllPlayers().map((p) => [String(p.id), JSON.stringify(p)]));
+    const playersBefore = recordsOf();
+    const veterans = cache.getPlayersByTeam(USER).map((p) => String(p.id));
+
+    // Refused Start Season: nothing in the save changes.
+    await expect(dispatchWorker(toWorker.ADVANCE_WEEK, {})).rejects.toThrow(/Roster minimum not met! You have 51\/53/);
+    expect(cache.getMeta().phase).toBe('preseason');
+    expect(diffStores(before, await dumpLeagueDb()), 'a refused Start Season writes nothing').toEqual([]);
+    const changedRecords = (map) => [...playersBefore].filter(([pid, json]) => map.get(pid) !== json).map(([pid]) => pid);
+    expect(changedRecords(recordsOf()), 'no player record changes on a refused Start Season').toEqual([]);
+
+    // The fill only adds minimum-contract signings: every player who was
+    // already in the league keeps an identical record (position, ratings,
+    // contract, team), and the 51 veterans stay on Buffalo.
+    await dispatchWorker(toWorker.FILL_ROSTER_TO_MINIMUM, { teamId: USER }, { timeoutMs: 120000 });
+    const signed = cache.getPlayersByTeam(USER).filter((p) => !veterans.includes(String(p.id)));
+    expect(cache.getPlayersByTeam(USER).length).toBe(51 + signed.length);
+    const pickedUp = new Set(signed.map((p) => String(p.id)));
+    expect(changedRecords(recordsOf()).filter((pid) => !pickedUp.has(pid)), 'fill changes only the players it signs').toEqual([]);
+
+    // And all of it survives a reload.
+    await dispatchWorker(toWorker.SAVE_NOW);
+    const afterFill = recordsOf();
+    await dispatchWorker(toWorker.LOAD_SAVE, { leagueId: id });
+    const reloaded = recordsOf();
+    expect([...afterFill].filter(([pid, json]) => reloaded.get(pid) !== json).map(([pid]) => pid)).toEqual([]);
+    for (const pid of veterans) expect(Number(cache.getPlayer(pid)?.teamId)).toBe(USER);
+    console.log(`[refused-start] veterans=${veterans.length} signed=${signed.length} roster=${cache.getPlayersByTeam(USER).length}`);
+  }, 600000);
 
   it('Sim to Season from the draft completes with every AI team at 53, and the user can fill to 53 in one action', async () => {
     const id = await bootBuffalo('save_slot_4', 2027);
