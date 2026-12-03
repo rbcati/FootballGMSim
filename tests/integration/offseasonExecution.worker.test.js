@@ -12,7 +12,8 @@
  *      53-player failure) leaves every league IndexedDB store byte-identical.
  *   4. Cancel is not failure: cancelling "Sim to Season" during the auto-draft
  *      KEEPS the picks already made, closes direct-write staging (later
- *      transaction/news writes persist), and the draft can be resumed.
+ *      transaction/news writes persist), the draft stays paused (the draft
+ *      room's CPU auto-advance makes no pick), and it can be resumed.
  */
 import 'fake-indexeddb/auto';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -279,11 +280,22 @@ describe.sequential('offseason execution', () => {
     expect(txAfter.some((t) => t.type === 'TEST_MARKER' && t.details?.marker === marker)).toBe(true);
     expect((await News.getRecent(100000)).some((n) => n.headline === marker)).toBe(true);
 
+    // The draft stays paused after the cancel (and across reload): the draft
+    // room's CPU auto-advance (SIM_DRAFT_PICK { auto: true }) makes no pick,
+    // so the run really stops where the user cancelled it.
+    const pausedView = payloadOf(await dispatchWorker(toWorker.GET_DRAFT_STATE));
+    expect(pausedView.pausedByCancel).toBe(true);
+    expect(pausedView.currentPickIndex).toBe(cancelledIndex);
+    await dispatchWorker(toWorker.SIM_DRAFT_PICK, { auto: true });
+    expect(cache.getMeta().draftState.currentPickIndex, 'auto-advance ignored while paused').toBe(cancelledIndex);
+    expect(cache.getMeta().draftState.pausedByCancel).toBe(true);
+
     // Resume: re-running Sim to Season finishes the remaining picks and the
     // rollover, and the picks kept at cancel stay with their teams.
     const resumed = await dispatchWorker(toWorker.SIM_TO_PHASE, { targetPhase: 'preseason' }, { timeoutMs: 600000 });
     expect(resumed.type).toBe(toUI.FULL_STATE);
     expect(cache.getMeta()).toMatchObject({ phase: 'preseason', year: 2027 });
+    expect(cache.getMeta().draftState?.pausedByCancel ?? false, 'resume clears the pause').toBe(false);
     expect(isDirectWriteStagingActive()).toBe(false);
     for (const row of kept) expect(String(cache.getPlayer(row.playerId)?.teamId)).toBe(String(row.teamId));
 

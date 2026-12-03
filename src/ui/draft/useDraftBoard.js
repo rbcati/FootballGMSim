@@ -36,6 +36,9 @@ export function useDraftBoard({ draftState, onDraftPlayer, onSimToMyPick, league
     recommendedPick = null,
     userBigBoard = [],
     lastTradeUpTicker = null,
+    // Set when the user cancelled Sim to Season mid-draft: nothing runs on its
+    // own until the user sims or picks again.
+    pausedByCancel = false,
   } = draftState ?? {};
 
   useEffect(() => {
@@ -91,15 +94,15 @@ export function useDraftBoard({ draftState, onDraftPlayer, onSimToMyPick, league
   );
 
   useEffect(() => {
-    if (draftPhase !== DRAFT_ROOM_PHASES.ON_THE_CLOCK || !isUserPick || isDraftComplete) return undefined;
+    if (pausedByCancel || draftPhase !== DRAFT_ROOM_PHASES.ON_THE_CLOCK || !isUserPick || isDraftComplete) return undefined;
     if (!userAutoPick) return undefined;
     const bestProspect = sortedByOvr[0];
     if (bestProspect) onDraftPlayer(bestProspect.id);
     return undefined;
-  }, [draftPhase, isUserPick, isDraftComplete, userAutoPick, sortedByOvr, onDraftPlayer]);
+  }, [pausedByCancel, draftPhase, isUserPick, isDraftComplete, userAutoPick, sortedByOvr, onDraftPlayer]);
 
   useEffect(() => {
-    if (draftPhase !== DRAFT_ROOM_PHASES.ON_THE_CLOCK || !isUserPick || userAutoPick || isDraftComplete) return undefined;
+    if (pausedByCancel || draftPhase !== DRAFT_ROOM_PHASES.ON_THE_CLOCK || !isUserPick || userAutoPick || isDraftComplete) return undefined;
     const timer = setInterval(() => {
       setPickClock((prev) => {
         if (prev <= 1) {
@@ -111,7 +114,7 @@ export function useDraftBoard({ draftState, onDraftPlayer, onSimToMyPick, league
       });
     }, 1000);
     return () => clearInterval(timer);
-  }, [draftPhase, isUserPick, isDraftComplete, userAutoPick, sortedByOvr, onDraftPlayer]);
+  }, [pausedByCancel, draftPhase, isUserPick, isDraftComplete, userAutoPick, sortedByOvr, onDraftPlayer]);
 
   // CPU picks on the clock. Same stale-effect trap as the pick flash: with
   // `cpuPending` in the deps, setting it re-ran the effect and the cleanup
@@ -122,19 +125,19 @@ export function useDraftBoard({ draftState, onDraftPlayer, onSimToMyPick, league
   simToMyPickRef.current = onSimToMyPick;
   useEffect(() => () => { if (cpuTimerRef.current) clearTimeout(cpuTimerRef.current); }, []);
   useEffect(() => {
-    if (draftPhase !== DRAFT_ROOM_PHASES.CPU_PICKING || isUserPick || isDraftComplete) return;
+    if (pausedByCancel || draftPhase !== DRAFT_ROOM_PHASES.CPU_PICKING || isUserPick || isDraftComplete) return;
     if (cpuInFlightRef.current || cpuTimerRef.current) return;
     setCpuPending(true);
     const delay = 400 + Math.random() * 800;
     cpuTimerRef.current = setTimeout(async () => {
       cpuTimerRef.current = null;
       cpuInFlightRef.current = true;
-      try { await simToMyPickRef.current?.(); } finally {
+      try { await simToMyPickRef.current?.({ auto: true }); } finally {
         cpuInFlightRef.current = false;
         setCpuPending(false);
       }
     }, delay);
-  }, [draftPhase, isUserPick, isDraftComplete, cpuPending]);
+  }, [draftPhase, isUserPick, isDraftComplete, cpuPending, pausedByCancel]);
 
   const toggleSort = useCallback((key) => {
     if (sortKey === key) setSortDir((d) => -d);

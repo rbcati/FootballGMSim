@@ -902,8 +902,8 @@ export function useWorker() {
       request(toWorker.MAKE_DRAFT_PICK, { playerId }, { silent: true }),
 
     /** AI auto-picks until the user's next turn (or draft ends). Returns a Promise. */
-    simDraftPick: () =>
-      request(toWorker.SIM_DRAFT_PICK, {}, { silent: true }),
+    simDraftPick: (opts = {}) =>
+      request(toWorker.SIM_DRAFT_PICK, opts?.auto ? { auto: true } : {}, { silent: true }),
 
     /** Accept an AI draft trade-up proposal. */
     acceptDraftTrade: (proposal) =>

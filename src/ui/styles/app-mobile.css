@@ -290,13 +290,20 @@
   background: rgba(0, 0, 0, 0.75);
   position: fixed;
   top: 0; left: 0; right: 0; bottom: 0;
-  z-index: 9999;
+  /* Above every other modal (they top out at 10000/10001): a milestone modal
+     opened during the run, e.g. the Playoff Bracket, otherwise sits over the
+     Cancel button for the rest of the run. */
+  z-index: 10100;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: var(--space-4);
-  pointer-events: none;
+  /* The overlay is modal while a batch sim runs: it must take clicks so its
+     Retry/Cancel buttons work (pointer-events: none was inherited by the
+     buttons and every click fell through to the page underneath). It is
+     removed as soon as the worker's FULL_STATE clears batchSim. */
+  pointer-events: auto;
   padding: var(--space-4);
 }
 

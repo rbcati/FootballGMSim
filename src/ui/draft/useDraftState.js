@@ -82,11 +82,13 @@ export function useDraftState({ league, actions }) {
       setDraftState(normalizeDraftState(state));
   }, [normalizeDraftState]);
 
-  const handleSimToMyPick = useCallback(async () => {
+  const handleSimToMyPick = useCallback(async (opts) => {
     setSimming(true);
     setDraftError(null);
     try {
-      const res = await actions.simDraftPick();
+      // `opts.auto` marks the draft room's own CPU auto-advance: the worker
+      // ignores it while the draft is paused by a cancelled Sim to Season.
+      const res = await actions.simDraftPick(opts?.auto ? { auto: true } : undefined);
       if (res?.payload) setDraftState(normalizeDraftState(res.payload));
     } catch (err) {
       setDraftError(err.message);

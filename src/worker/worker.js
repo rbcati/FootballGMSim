@@ -5555,6 +5555,7 @@ async function handleSimToPhase({ targetPhase }, id) {
   }
   const meta = ensureDynastyMeta(cache.getMeta());
   if (!meta) { post(toUI.ERROR, { message: 'No league loaded' }, id); return; }
+  clearDraftPause();
 
   // Map target phases to stop conditions
   const PHASE_TARGETS = {
@@ -5721,6 +5722,10 @@ async function handleSimToPhase({ targetPhase }, id) {
           // rollover commit uses. atomicDraftSnapshot is deliberately not
           // restored and is discarded with this scope. The league stays in
           // the draft phase so the user can resume the remaining picks.
+          // The draft stays paused where the user stopped it: the draft room
+          // does not resume CPU picks until the user sims or picks again.
+          const cancelledDraft = cache.getMeta()?.draftState;
+          if (cancelledDraft) cache.setMeta({ draftState: { ...cancelledDraft, pausedByCancel: true } });
           const held = endDirectWriteStaging();
           await flushDirty(true, { transactions: held.transactions, news: held.news });
           postScoped(toUI.SIM_BATCH_STATUS, {
@@ -10410,6 +10415,7 @@ function buildDraftStateView() {
     prospects,
     isUserPick:       currentPick ? currentPick.teamId === userTeamId : false,
     isDraftComplete:  currentPickIndex >= picks.length,
+    pausedByCancel:   !!draftState.pausedByCancel,
     totalPicks:       picks.length,
     currentPickIndex,
     userBigBoard,
@@ -11249,7 +11255,14 @@ async function handleStartDraft(payload, id) {
 
 // ── Handler: MAKE_DRAFT_PICK ──────────────────────────────────────────────────
 
+/** A sim or pick by the user resumes a draft paused by a cancelled Sim to Season. */
+function clearDraftPause() {
+  const ds = cache.getMeta()?.draftState;
+  if (ds?.pausedByCancel) cache.setMeta({ draftState: { ...ds, pausedByCancel: false } });
+}
+
 async function handleMakeDraftPick({ playerId }, id) {
+  clearDraftPause();
   const meta       = cache.getMeta();
   const draftState = meta?.draftState;
   if (!draftState) { post(toUI.ERROR, { message: 'No active draft' }, id); return; }
@@ -11448,6 +11461,13 @@ function selectCanonicalDraftProspectForTeam({ teamId, pick, draftPool, sessionP
  * Each AI pick uses the canonical weighted draft-board selector.
  */
 async function handleSimDraftPick(payload = {}, id) {
+  // The draft room's CPU auto-advance does not resume a draft the user paused
+  // by cancelling Sim to Season; only an explicit sim or pick does.
+  if (payload?.auto === true && cache.getMeta()?.draftState?.pausedByCancel) {
+    post(toUI.DRAFT_STATE, buildDraftStateView(), id);
+    return;
+  }
+  clearDraftPause();
   return offseasonProfiler.measure('draft.sim-batch', {}, async () => {
   const allowUserAutoPick = payload?.[SIM_TO_PHASE_DRAFT_CONTEXT] === true;
   const meta = ensureDynastyMeta(cache.getMeta());

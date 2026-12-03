@@ -94,6 +94,12 @@ export default function Draft({ league, actions, onNavigate = null, busy = false
         </Card>
       )}
 
+      {!isLoading && draftState?.pausedByCancel && !draftState.isDraftComplete && (
+        <div className="card" role="status" data-testid="draft-paused-banner" style={{ padding: "var(--space-3)", marginBottom: "var(--space-3)" }}>
+          Draft paused where you cancelled the sim. Use “Sim to my pick” or make a pick to continue.
+        </div>
+      )}
+
       {/* Draft board: draft in progress */}
       {!isLoading && draftState && !draftState.isDraftComplete && (
         <ProspectTable
