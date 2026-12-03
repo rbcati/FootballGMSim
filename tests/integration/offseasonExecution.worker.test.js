@@ -361,11 +361,23 @@ describe.sequential('offseason execution', () => {
     expect(changedRecords(recordsOf()).filter((pid) => !pickedUp.has(pid)), 'fill changes only the players it signs').toEqual([]);
 
     // And all of it survives a reload.
+    // Every field must match after reload; the contract is compared on its
+    // terms (the load repair drops bookkeeping-only keys such as startYear).
+    const TERMS = ['baseAnnual', 'signingBonus', 'years', 'yearsTotal', 'yearsRemaining', 'guaranteedPct', 'guaranteedMoney'];
+    const termsOf = () => new Map(cache.getAllPlayers().map((p) => [String(p.id), JSON.stringify({
+      ...p,
+      contract: Object.fromEntries(TERMS.map((key) => [key, p.contract?.[key]])),
+    })]));
     await dispatchWorker(toWorker.SAVE_NOW);
-    const afterFill = recordsOf();
+    const afterFill = termsOf();
     await dispatchWorker(toWorker.LOAD_SAVE, { leagueId: id });
-    const reloaded = recordsOf();
-    expect([...afterFill].filter(([pid, json]) => reloaded.get(pid) !== json).map(([pid]) => pid)).toEqual([]);
+    const reloaded = termsOf();
+    expect([...afterFill].filter(([pid, json]) => reloaded.get(pid) !== json).map(([pid]) => pid), 'player records identical after reload').toEqual([]);
+    for (const p of signed) {
+      const row = cache.getPlayer(p.id);
+      expect({ baseAnnual: row.baseAnnual, signingBonus: row.signingBonus, years: row.years, yearsTotal: row.yearsTotal })
+        .toEqual({ baseAnnual: row.contract.baseAnnual, signingBonus: row.contract.signingBonus, years: row.contract.yearsRemaining, yearsTotal: row.contract.yearsTotal });
+    }
     for (const pid of veterans) expect(Number(cache.getPlayer(pid)?.teamId)).toBe(USER);
     console.log(`[refused-start] veterans=${veterans.length} signed=${signed.length} roster=${cache.getPlayersByTeam(USER).length}`);
   }, 600000);

@@ -201,7 +201,9 @@ function canonicalSignedContract(player = {}, contract = {}) {
         guaranteedPct: contract.guaranteedPct,
     });
     return {
-        contract: repaired.contract,
+        // Keep the contract's own metadata (startYear, signedYear, restructure
+        // and tag fields); only the core terms take the normalized values.
+        contract: { ...contract, ...repaired.contract },
         baseAnnual: repaired.baseAnnual,
         signingBonus: repaired.signingBonus,
         years: repaired.years,
