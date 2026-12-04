@@ -10,7 +10,9 @@ on:
 jobs:
   parity:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # Unit + required durability + deploy checks take ~13-14 min on a healthy
+    # runner; 25 leaves room for normal GitHub runner variance.
+    timeout-minutes: 25
     steps:
       - name: Checkout
         uses: actions/checkout@v5
