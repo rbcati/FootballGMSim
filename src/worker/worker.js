@@ -362,6 +362,7 @@ import {
 } from '../core/trades/tradePositionalNeeds.js';
 import { applyContractCapBurdenModifiers } from '../core/trades/tradeFinancialModifiers.js';
 import { signedContractWithLength } from '../core/contracts/contractYears.js';
+import { captureRosterIdentity, buildDepartureLedger, formatDispositionNotice, playerRemainingYears } from '../core/roster/rosterDispositions.js';
 import {
   serializeLeagueDelta,
   recordSentObjectFingerprints,
@@ -10336,7 +10337,61 @@ function getTeamDraftBoard(teamId, prospects = []) {
   return ranked;
 }
 
+/**
+ * A newly generated player must never reuse a live player's id: setPlayer()
+ * would silently replace that player's record, so a drafted rookie (or any
+ * rostered player) would "become" someone else under the same id (D10).
+ */
+function ensureUnusedPlayerId(player) {
+  if (!player) return player;
+  let guard = 0;
+  while (player.id == null || cache.getPlayer(player.id)) {
+    player.id = Utils.id();
+    if (++guard > 50) break;
+  }
+  return player;
+}
+
+/**
+ * 1:1 pick → selected prospect → roster reconciliation (D10). Run when every
+ * pick is made, before minicamp/rollover changes anything: each made pick's
+ * player id must resolve to the same name/position recorded at pick time, on
+ * the drafting team, under a slotted rookie contract with the pick's
+ * provenance. Violations are logged and kept on meta for diagnostics.
+ */
+function reconcileCompletedDraft(meta) {
+  const draftState = meta?.draftState;
+  if (!draftState || !Array.isArray(draftState.picks)) return { checked: 0, violations: [] };
+  const violations = [];
+  const seen = new Map();
+  let checked = 0;
+  for (const pk of draftState.picks) {
+    if (pk?.playerId == null) continue;
+    checked += 1;
+    const key = String(pk.playerId);
+    const problems = [];
+    if (seen.has(key)) problems.push(`player id also used by pick #${seen.get(key)}`);
+    seen.set(key, pk.overall);
+    const player = cache.getPlayer(pk.playerId);
+    if (!player) problems.push('player record missing');
+    else {
+      if (pk.playerName != null && player.name !== pk.playerName) problems.push(`name ${player.name} != picked ${pk.playerName}`);
+      if (pk.playerPos != null && player.pos !== pk.playerPos) problems.push(`pos ${player.pos} != picked ${pk.playerPos}`);
+      if (String(player.teamId) !== String(pk.teamId)) problems.push(`on team ${player.teamId}, drafted by ${pk.teamId}`);
+      if (Number(player.draftOverall) !== Number(pk.overall)) problems.push(`draftOverall ${player.draftOverall} != ${pk.overall}`);
+    }
+    if (problems.length) violations.push({ overall: pk.overall, teamId: pk.teamId, playerId: pk.playerId, playerName: pk.playerName, problems });
+  }
+  const summary = { year: Number(meta?.year ?? 0) || null, seasonId: meta?.currentSeasonId ?? null, checked, violations };
+  cache.setMeta({ lastDraftReconciliation: summary });
+  if (violations.length) {
+    console.error('[Worker] Draft pick/roster reconciliation failed:', violations.slice(0, 10));
+  }
+  return summary;
+}
+
 async function runPostDraftMinicamp(meta) {
+  reconcileCompletedDraft(cache.getMeta() ?? meta);
   const rookies = cache.getAllPlayers().filter((p) => Number(p?.year ?? 0) === Number(meta?.year ?? 0) && Number(p?.yearsWithTeam ?? 0) <= 0 && p?.status !== 'draft_eligible');
   if (!rookies.length) return [];
   const surprises = [];
@@ -10557,6 +10612,17 @@ function _executeDraftPick(pickIndex, playerId, teamId) {
     status: 'active',
     contract: generateSlottedRookieContract(overallPick, draftYear),
     ...(assignedNum != null ? { jerseyNumber: assignedNum } : {}),
+    // Canonical draft provenance on the record itself (D10): the selection is
+    // tied to this player id, so Draft History, the roster and the pick slot
+    // can be reconciled by id without trusting any later lookup.
+    draftYear,
+    draftRound: pk.round ?? null,
+    draftPick: pk.pickInRound ?? null,
+    draftOverall: overallPick,
+    draftTeamId: teamId,
+    draftTeamAbbr: draftTeam?.abbr ?? null,
+    draftSeasonId: meta?.currentSeasonId ?? null,
+    draftPickId: pk.id ?? null,
   });
 
   recalculateTeamCap(teamId);
@@ -10596,18 +10662,26 @@ async function logDraftPickTransaction(meta, pickSlot, playerIdResolved) {
       ? numericPid
       : String(playerIdResolved);
     if (pid === '') return;
+    // Pick-time identity (D10): Draft History must show who was SELECTED, not
+    // whoever a later lookup of the id returns.
+    const drafted = cache.getPlayer(playerIdResolved);
     await Transactions.add({
       type: 'DRAFT',
       seasonId: meta.currentSeasonId,
       week: meta.currentWeek ?? 1,
       teamId: Number(pickSlot.teamId),
       playerId: pid,
+      playerName: pickSlot.playerName ?? drafted?.name ?? null,
+      playerPos: pickSlot.playerPos ?? drafted?.pos ?? null,
       details: {
         playerId: pid,
         overall: pickSlot.overall ?? null,
         round: pickSlot.round ?? null,
         pickInRound: pickSlot.pickInRound ?? null,
         isCompensatory: !!pickSlot.isCompensatory,
+        draftYear: Number(meta?.year ?? 0) || null,
+        contractYears: drafted?.contract?.years ?? null,
+        baseAnnual: drafted?.contract?.baseAnnual ?? null,
       },
     });
   } catch (err) {
@@ -11265,6 +11339,7 @@ async function handleStartDraft(payload, id) {
   });
   if (!meta.scoutingWeeksRemaining) cache.setMeta({ scoutingWeeksRemaining: 8 });
   prospects.forEach(p => {
+    ensureUnusedPlayerId(p);
     // Assign region deterministically
     const regionIdx = (Number(p.id) || 0) % SCOUTING_REGIONS.length;
     const region = SCOUTING_REGIONS[regionIdx];
@@ -12383,17 +12458,52 @@ async function executeContractExpiry(meta) {
     ensureTeamDepthChart(teamId, { phase: cache.getPhase() });
   }
   if (transactionRows.length > 0) await Transactions.addBulk(transactionRows);
-  const userTeamId = meta?.userTeamId;
-  const userReleases = plan.releases.filter((r) => String(r.teamId) === String(userTeamId));
-  if (userReleases.length > 0) {
-    const names = userReleases.slice(0, 6).map((r) => r.name).filter(Boolean).join(', ');
-    const more = userReleases.length > 6 ? ` and ${userReleases.length - 6} more` : '';
-    post(toUI.NOTIFICATION, {
-      level: 'info',
-      message: `${userReleases.length} expiring contract${userReleases.length === 1 ? '' : 's'} ran out and entered free agency: ${names}${more}.`,
-    });
-  }
+  // The user-facing notice is posted by handleAdvanceOffseason from the full
+  // departure ledger (expirations AND retirements), not from expirations only:
+  // reporting only expirations left retired players — multi-year contracts
+  // included — vanishing from the roster without any notice (D9).
   return plan;
+}
+
+const ROSTER_DISPOSITION_HISTORY_LIMIT = 12;
+
+/**
+ * Build, persist and announce the user team's departure ledger for one
+ * offseason transition (D9). Returns the ledger.
+ */
+async function recordUserRosterDispositions(meta, rosterAtStart, { retirements = [], expirations = [] } = {}) {
+  const userTeamId = meta?.userTeamId;
+  const seasonTxs = await Transactions.bySeason(meta?.currentSeasonId).catch(() => []);
+  const ledger = buildDepartureLedger({
+    before: rosterAtStart,
+    afterRosterIds: cache.getPlayersByTeam(userTeamId).map((p) => p.id),
+    getPlayer: (pid) => cache.getPlayer(pid),
+    retirements,
+    expirations,
+    transactions: seasonTxs,
+    teamId: userTeamId,
+  });
+  const entry = {
+    year: Number(meta?.year ?? 0) || null,
+    seasonId: meta?.currentSeasonId ?? null,
+    transition: 'offseason_resign_to_free_agency',
+    ...ledger,
+  };
+  const latest = cache.getMeta();
+  const history = Array.isArray(latest?.rosterDispositionHistory) ? latest.rosterDispositionHistory : [];
+  cache.setMeta({
+    lastOffseasonDispositions: entry,
+    rosterDispositionHistory: [...history.filter((h) => !(h?.seasonId === entry.seasonId && h?.transition === entry.transition)), entry]
+      .slice(-ROSTER_DISPOSITION_HISTORY_LIMIT),
+  });
+  if (ledger.unaccounted.length > 0) {
+    console.error('[Worker] Roster departures without a disposition:', ledger.unaccounted.map((r) => `${r.name} (${r.playerId})`));
+  }
+  const message = formatDispositionNotice(ledger);
+  if (message) {
+    post(toUI.NOTIFICATION, { level: ledger.unaccounted.length > 0 ? 'warn' : 'info', message });
+  }
+  return entry;
 }
 
 async function handleAdvanceOffseason(payload, id) {
@@ -12403,6 +12513,10 @@ async function handleAdvanceOffseason(payload, id) {
     post(toUI.ERROR, { message: 'Not in offseason phase' }, id);
     return;
   }
+
+  // D9: identity + contract snapshot of the user roster before anything in
+  // this transition can move a player, so every departure gets a disposition.
+  const userRosterAtStart = captureRosterIdentity(cache.getPlayersByTeam(meta.userTeamId));
 
   // ── Step 1: AI processes contract extensions ──────────────────────────────
   const allTeams = cache.getAllTeams().slice().sort((a, b) => stableIdCompare(a?.id, b?.id));
@@ -12769,6 +12883,13 @@ async function handleAdvanceOffseason(payload, id) {
         playerId: player.id,
         details: {
           playerId: player.id,
+          // Identity at retirement: the record is evicted from the hot cache
+          // after this offseason step, so the log row must carry it (D9).
+          name: player.name ?? null,
+          pos: player.pos ?? null,
+          age: player.age ?? null,
+          ovr: player.ovr ?? null,
+          yearsRemaining: playerRemainingYears(player),
           hof: Boolean(isHof),
           reason: ret.reason ?? null,
         },
@@ -12903,13 +13024,23 @@ async function handleAdvanceOffseason(payload, id) {
   // enters the free-agent pool (Let Walk, Decide Later and unresolved alike);
   // every other contract that was not re-written this window ticks down one
   // season. See src/core/contracts/contractExpiry.js for the contract.
-  await executeContractExpiry(meta);
+  const expiryPlan = await executeContractExpiry(meta);
 
   // ── Step 4b: AI Offseason Roster Cuts ────────────────────────────────────
   // AI teams with projected cap room below $15M evaluate releasing veterans
   // whose dead-cap penalty is less than their active cap hit.  Only runs for
   // AI-controlled teams; human roster is never touched.
   await AiLogic.executeOffseasonRosterCuts();
+
+  // ── Step 4c: User roster departure ledger (D9) ───────────────────────────
+  // Every player who left the user roster in this transition gets exactly one
+  // logged disposition (retired / expired_to_fa / released / traded), keyed by
+  // canonical id, persisted on meta and reported in ONE notice that accounts
+  // for the whole roster delta.
+  const userDispositions = await recordUserRosterDispositions(meta, userRosterAtStart, {
+    retirements: retired,
+    expirations: (expiryPlan?.releases ?? []).filter((r) => String(r.teamId) === String(meta.userTeamId)),
+  });
 
   // These cuts mutate rosters directly without touching team.depthChart —
   // repair immediately so a cut veteran doesn't stay a dangling depth-chart
@@ -12940,6 +13071,7 @@ async function handleAdvanceOffseason(payload, id) {
     gainers:    topGainers,
     regressors: topRegressors,
     message:    `Offseason: ${retired.length} player(s) retired. Free Agency Begins!`,
+    userDispositions,
   }, id);
   post(toUI.STATE_UPDATE, buildViewState());
 }
@@ -13325,6 +13457,7 @@ function generateUndraftedFreeAgents(count, meta) {
     .sort((a, b) => (Number(a?.ovr ?? 0) - Number(b?.ovr ?? 0)) || stableIdCompare(a?.id, b?.id))
     .slice(0, needed);
   for (const p of pool) {
+    ensureUnusedPlayerId(p);
     cache.setPlayer({ ...p, teamId: null, status: 'free_agent', offers: [], undraftedFreeAgent: true, trueOvr: p.ovr });
   }
   return pool.length;
