@@ -89,7 +89,7 @@ export default function DraftControls({
                 color: "var(--text-muted)",
               }}
             >
-              {draftState.currentPickIndex ?? 0} / {draftState.totalPicks ?? 0}{" "}
+              <span data-testid="draft-pick-counter">{draftState.currentPickIndex ?? 0} / {draftState.totalPicks ?? 0}</span>{" "}
               picks made
             </div>
           )}

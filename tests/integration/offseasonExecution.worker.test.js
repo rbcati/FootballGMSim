@@ -438,6 +438,48 @@ describe.sequential('offseason execution', () => {
     expect(cache.getMeta().phase).toBe('preseason');
   }, 900000);
 
+  it('opening the Sim to Season confirm stops a draft-room CPU run already under way within one pick', async () => {
+    // PR #1809 audit on f92250aa: "+31 picks under the open confirm" (64->95,
+    // 96->127, 128->159). Each jump is one draft-room CPU run (one
+    // SIM_DRAFT_PICK { auto } that picks until Buffalo's next pick). A run that
+    // had already started when the confirm opened could not be stopped by the
+    // UI's timer pause; the worker hold (handled ahead of the queue) stops it.
+    await bootBuffalo('save_slot_11', 1111);
+    cache.setMeta({ phase: 'draft', draftState: null });
+    await dispatchWorker(toWorker.START_DRAFT, {}, { timeoutMs: 180000 });
+    await dispatchWorker(toWorker.SIM_DRAFT_PICK, {}, { timeoutMs: 120000 }); // Buffalo on the clock
+    const best = cache.getAllPlayers().filter((p) => p.status === 'draft_eligible').sort((a, b) => b.ovr - a.ovr)[0];
+    await dispatchWorker(toWorker.MAKE_DRAFT_PICK, { playerId: best.id }, { timeoutMs: 120000 });
+    const runStart = cache.getMeta().draftState.currentPickIndex;
+    const nextUser = cache.getMeta().draftState.picks.findIndex((pick, i) => i >= runStart && Number(pick.teamId) === USER);
+    expect(nextUser - runStart, 'a long CPU run is ahead').toBeGreaterThan(20);
+
+    const hold = (on) => globalThis.self.onmessage({ data: { type: toWorker.SET_DRAFT_AUTOMATION_HOLD, payload: { hold: on } } });
+    let heldAt = null;
+    const watcher = setInterval(() => {
+      const idx = cache.getMeta()?.draftState?.currentPickIndex ?? 0;
+      if (heldAt == null && idx >= runStart + 2) { heldAt = idx; hold(true); }
+    }, 0);
+    try {
+      const reply = await dispatchWorker(toWorker.SIM_DRAFT_PICK, { auto: true }, { timeoutMs: 120000 });
+      expect(reply.type).toBe(toUI.DRAFT_STATE);
+    } finally {
+      clearInterval(watcher);
+    }
+    expect(heldAt).not.toBeNull();
+    const stoppedAt = cache.getMeta().draftState.currentPickIndex;
+    expect(stoppedAt - heldAt, 'stops within one pick of the hold').toBeLessThanOrEqual(1);
+    expect(stoppedAt).toBeLessThan(nextUser);
+
+    // While held, the draft room's CPU run and its clock pick do nothing.
+    await dispatchWorker(toWorker.SIM_DRAFT_PICK, { auto: true });
+    expect(cache.getMeta().draftState.currentPickIndex).toBe(stoppedAt);
+    hold(false);
+    await dispatchWorker(toWorker.SIM_DRAFT_PICK, { auto: true });
+    expect(cache.getMeta().draftState.currentPickIndex, 'released: the CPU run resumes at the same pick').toBe(nextUser);
+    console.log(`[draft-hold] runStart=${runStart} heldAt=${heldAt} stoppedAt=${stoppedAt} nextUser=${nextUser}`);
+  }, 900000);
+
   it('a refused short-roster Start Season and the minimum-contract fill leave every existing player record untouched, across reload', async () => {
     // PR #1809 browser audit: veterans were reported with a different
     // position/OVR/contract after Start Season at 51/53 plus the fill.

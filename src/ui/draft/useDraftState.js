@@ -20,14 +20,16 @@ export function useDraftState({ league, actions }) {
 
   const normalizeDraftState = useCallback((incoming) => normalizeIncomingDraftState(incoming), []);
 
-  const loadDraftState = useCallback(async () => {
+  // `silent` refreshes in place (no loading state), so the board, its sort,
+  // filters and pick clock stay mounted.
+  const loadDraftState = useCallback(async ({ silent = false } = {}) => {
     if (!actions?.getDraftState) {
       setIsLoading(false);
       setDraftError("Draft service unavailable for this save.");
       setDraftState(null);
       return;
     }
-    setIsLoading(true);
+    if (!silent) setIsLoading(true);
     setDraftError(null);
     try {
       // A START_DRAFT timeout is not proof the draft failed: the worker may

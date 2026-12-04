@@ -52,7 +52,7 @@ export default function Draft({ league, actions, onNavigate = null, busy = false
   useEffect(() => {
     const wasPaused = wasAutomationPausedRef.current;
     wasAutomationPausedRef.current = automationPaused;
-    if (wasPaused && !automationPaused) loadDraftState();
+    if (wasPaused && !automationPaused) loadDraftState({ silent: true });
   }, [automationPaused, loadDraftState]);
 
   // prepareDraftView is expensive — memoized to prevent re-running on unrelated re-renders

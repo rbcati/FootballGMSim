@@ -103,61 +103,157 @@ test('Cancel stops "Simulating to next season…" mid-draft; kept picks survive 
 });
 
 /*
- * PR #1809 re-audit on c35b7675 (Muse): from the draft room with Buffalo on
- * the clock, "Sim to Season" → confirm → "Sim anyway", then a 300 ms hold on
- * Cancel. The run went on to Preseason Week 1, and while the confirm sat open
- * the draft room kept auto-picking (54 → 85).
+ * PR #1809 audits on c35b7675 and f92250aa (Muse), from the draft room:
+ *  2a. With the "Sim to Season" confirm open, picks advanced underneath it in
+ *      jumps of +31 (64 -> 95, 96 -> 127, 128 -> 159). Each jump is one
+ *      draft-room CPU run: a single worker call that picks until Buffalo's next
+ *      pick. A run that had already started when the confirm opened could not be
+ *      stopped by pausing the room's timers.
+ *  2b. "Sim anyway", then Cancel (click or 300 ms hold): the run reached 2027
+ *      Preseason Week 1. The remaining picks took well under a second and the
+ *      rollover a few more, so Cancel never landed mid-draft.
  *
- * Cause: from the draft room the batch finishes the remaining picks in about
- * a second, then spends several seconds in the season rollover, which ignored
- * Cancel and then reported "cancelled" from preseason. A user's Cancel almost
- * always lands in that rollover. The draft room also kept its CPU picks and
- * pick clock running while the (non-modal) confirm was open.
+ * The draft room now also holds the worker (stopping a run under way within a
+ * pick), and Sim to Season's draft runs at a pace a person can follow, with
+ * "Draft · Pick N of 224" on the overlay.
  */
-test('Sim to Season from the draft room: no picks while confirming; a Cancel hold stops the run in the draft', async () => {
-  const draftSeasonId = (await league()).seasonId;
-  const yearBefore = (await league()).year;
-  // Resume the draft room the way a user does; it runs to Buffalo's clock.
+const counter = () => page.getByTestId('draft-pick-counter');
+const userOnClock = () => page.evaluate(async () => {
+  const res = await window.gameController.getDraftState();
+  return !!(res?.payload ?? res)?.isUserPick;
+});
+// Buffalo's pick by clicking Draft on the top prospect; it must register.
+// Buffalo sometimes holds back-to-back picks: keep picking until a CPU team
+// is on the clock, so a CPU run is due.
+async function makeBuffaloPick() {
+  do {
+    const before = await pickIndex();
+    await expect(page.getByRole('row').getByRole('button', { name: 'Draft', exact: true }).first()).toBeEnabled({ timeout: 10_000 });
+    await page.getByRole('row').getByRole('button', { name: 'Draft', exact: true }).first().click({ timeout: 10_000 });
+    await expect.poll(pickIndex, { timeout: 10_000, message: 'the Draft click made the pick' }).toBe(before + 1);
+  } while (await userOnClock() && (await dismissPickGrade(), true));
+}
+// "Sim to my pick" (shown while a CPU team is on the clock) resumes a paused
+// draft and runs it to Buffalo's clock.
+async function simToMyPick() {
+  if (await userOnClock()) return;
   await page.getByRole('button', { name: /Sim to my pick/i }).first().click({ timeout: 10_000 });
   await expect(page.getByTestId('draft-paused-banner')).toHaveCount(0, { timeout: 30_000 });
-  await page.waitForTimeout(3_000);
+  await expect.poll(userOnClock, { timeout: 60_000 }).toBe(true);
+}
+// The pick-grade card after a pick covers the page; a user clicks it away.
+async function dismissPickGrade() {
+  const card = page.getByTestId('pick-grade-modal');
+  await card.waitFor({ state: 'visible', timeout: 2_000 }).catch(() => {});
+  if (await card.isVisible().catch(() => false)) await card.click({ position: { x: 5, y: 5 } });
+  await expect(card).toHaveCount(0);
+}
+const uiPickIndex = async () => Number(((await counter().innerText()).split('/')[0] || '').trim());
+const userPicks = () => page.evaluate(async () => {
+  const res = await window.gameController.getDraftState();
+  const ds = res?.payload ?? res;
+  return (ds?.completedPicks ?? []).filter((pk) => Number(pk.teamId) === 0).map((pk) => ({ overall: pk.overall, playerId: String(pk.playerId) }));
+});
 
-  // Header "Sim to Season", then Buffalo makes its pick with the (inline)
-  // confirm still open. CPU picks are due next, but the draft room waits
-  // while the confirm is open: only Buffalo's own pick is made.
+test('Draft room + Sim to Season: confirm holds the draft (also a CPU run under way); Cancel stops mid-draft; reload, a manual pick and resume all hold', async () => {
+  const draftSeasonId = (await league()).seasonId;
+  const yearBefore = (await league()).year;
+  // Resume the draft the way a user does; it runs to Buffalo's clock.
+  await simToMyPick();
+  await expect(page.getByTestId('draft-pick-clock')).toBeVisible({ timeout: 30_000 });
+  // Room for two more Buffalo picks, the confirm checks and a mid-draft cancel.
+  expect(await pickIndex(), 'test 2 cancelled early enough in the draft').toBeLessThan(140);
+
+  // 2a: Buffalo picks, so a CPU run is due. Open the confirm right away and
+  // also once the run has had time to start: either way nothing moves while
+  // the confirm is open.
+  for (const delayMs of [0, 1_300]) {
+    await expect(page.getByTestId('draft-pick-clock')).toBeVisible({ timeout: 60_000 });
+    await makeBuffaloPick();
+    if (delayMs) await page.waitForTimeout(delayMs);
+    await dismissPickGrade();
+    await page.getByRole('button', { name: 'Sim to Season' }).first().click({ timeout: 10_000 });
+    await expect(page.getByTestId('sim-confirm-dialog')).toBeVisible();
+    await page.waitForTimeout(500); // a CPU run under way stops within a pick
+    const held = await pickIndex();
+    await expect.poll(uiPickIndex, { timeout: 10_000 }).toBe(held);
+    await page.waitForTimeout(3_500);
+    expect(await pickIndex(), `no pick while the confirm is open (opened ${delayMs} ms after Buffalo's pick)`).toBe(held);
+    expect(await uiPickIndex()).toBe(held);
+    // The confirm's own Cancel resumes the draft at the same pick: the CPU
+    // picks continue to Buffalo's next pick and the Draft buttons work.
+    const heldOnUserClock = await userOnClock();
+    const clockWhileHeld = heldOnUserClock ? await page.getByTestId('draft-pick-clock').innerText() : null;
+    await page.getByTestId('sim-confirm-cancel').click();
+    await expect(page.getByTestId('sim-confirm-dialog')).toHaveCount(0);
+    expect(await pickIndex()).toBe(held);
+    if (heldOnUserClock) {
+      // The CPU run had finished before the confirm opened (Buffalo on the
+      // clock): the pick clock, frozen while the confirm was open, runs again.
+      await expect.poll(() => page.getByTestId('draft-pick-clock').innerText(), { timeout: 5_000 }).not.toBe(clockWhileHeld);
+    } else {
+      await expect.poll(pickIndex, { timeout: 60_000 }).toBeGreaterThan(held);
+    }
+    test.info().annotations.push({ type: 'confirm', description: `opened ${delayMs} ms after Buffalo's pick: held at ${held} (${heldOnUserClock ? "Buffalo's clock" : 'CPU pick'})` });
+    await expect(page.getByTestId('draft-pick-clock')).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByRole('row').getByRole('button', { name: 'Draft', exact: true }).first()).toBeEnabled();
+  }
+
+  // On Buffalo's clock: the confirm freezes the pick clock too.
   await page.getByRole('button', { name: 'Sim to Season' }).first().click({ timeout: 10_000 });
   await expect(page.getByTestId('sim-confirm-dialog')).toBeVisible();
   const atConfirm = await pickIndex();
-  await page.getByRole('row').getByRole('button', { name: 'Draft', exact: true }).first().click({ timeout: 10_000 });
-  await expect.poll(pickIndex, { timeout: 10_000 }).toBe(atConfirm + 1);
-  await page.waitForTimeout(6_000); // the pick-grade card closes itself after 3.5 s
-  expect(await pickIndex(), 'no CPU pick while the confirm is open').toBe(atConfirm + 1);
+  const clockAtConfirm = await page.getByTestId('draft-pick-clock').innerText();
+  await page.waitForTimeout(3_500);
+  expect(await pickIndex()).toBe(atConfirm);
+  expect(await page.getByTestId('draft-pick-clock').innerText(), 'pick clock frozen').toBe(clockAtConfirm);
 
+  // 2b: "Sim anyway", then the real Cancel button, mid-draft.
   await page.getByTestId('sim-confirm-proceed').click();
   await expect(overlay()).toContainText('Simulating to next season', { timeout: 20_000 });
-  await page.waitForTimeout(1_500);
-  // A real 300 ms press-and-hold on the overlay's Cancel.
+  await expect(page.getByTestId('batch-sim-progress')).toContainText(/Draft · Pick \d+ of 224/, { timeout: 20_000 });
+  await page.waitForTimeout(1_000);
   const cancel = overlay().getByTestId('batch-sim-cancel');
   await expect(cancel).toBeEnabled();
   const box = await cancel.boundingBox();
   const hit = await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.getAttribute('data-testid'), { x: box.x + box.width / 2, y: box.y + box.height / 2 });
   expect(hit, 'Cancel is the hit target').toBe('batch-sim-cancel');
-  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-  await page.mouse.down();
-  await page.waitForTimeout(300);
-  await page.mouse.up();
-  await expect(overlay()).toHaveCount(0, { timeout: 120_000 });
-
-  // Stopped in the draft: no new season, and nothing moves afterwards.
+  await cancel.click();
+  await expect(overlay()).toHaveCount(0, { timeout: 60_000 });
   expect(await league()).toMatchObject({ phase: 'draft', year: yearBefore });
   const stoppedAt = await pickIndex();
+  expect(stoppedAt, 'stopped mid-draft').toBeLessThan(224);
+  expect(stoppedAt).toBeGreaterThan(atConfirm);
   await expect(page.getByTestId('draft-paused-banner')).toBeVisible({ timeout: 30_000 });
-  await page.waitForTimeout(5_000);
-  expect(await pickIndex()).toBe(stoppedAt);
-  expect(await league()).toMatchObject({ phase: 'draft', year: yearBefore });
-  test.info().annotations.push({ type: 'cancel', description: `stopped at pick index ${stoppedAt} of 224` });
+  await page.waitForTimeout(4_000);
+  expect(await pickIndex(), 'nothing moves after the cancel').toBe(stoppedAt);
+  const buffaloAtCancel = await userPicks();
+  test.info().annotations.push({ type: 'cancel', description: `Cancel stopped the draft at pick index ${stoppedAt} of 224` });
 
-  // Resume finishes the draft and the rollover; the class is whole.
+  // Reload: the interrupted pick and Buffalo's picks are exactly as they were.
+  await page.reload();
+  await expect.poll(async () => (await league())?.phase, { timeout: 90_000 }).toBe('draft');
+  await expect(page.getByTestId('draft-paused-banner')).toBeVisible({ timeout: 30_000 });
+  expect(await pickIndex()).toBe(stoppedAt);
+  expect(await userPicks()).toEqual(buffaloAtCancel);
+
+  // A manual pick after the cancel persists across reload.
+  await simToMyPick();
+  await expect(page.getByTestId('draft-pick-clock')).toBeVisible({ timeout: 60_000 });
+  const beforeManual = await pickIndex();
+  await page.getByRole('row').getByRole('button', { name: 'Draft', exact: true }).first().click({ timeout: 10_000 });
+  await expect.poll(pickIndex, { timeout: 10_000 }).toBe(beforeManual + 1);
+  await dismissPickGrade();
+  const buffaloAfterManual = await userPicks();
+  expect(buffaloAfterManual.length).toBe(buffaloAtCancel.length + 1);
+  const manual = buffaloAfterManual.at(-1);
+  await page.reload();
+  await expect.poll(async () => (await league())?.phase, { timeout: 90_000 }).toBe('draft');
+  await expect.poll(async () => (await userPicks()).length, { timeout: 30_000 }).toBe(buffaloAfterManual.length);
+  expect(await userPicks()).toEqual(expect.arrayContaining([manual]));
+
+  // Resume and finish: 224/224, no duplicates or orphans, 7 Buffalo rookies
+  // on the active roster.
   await page.evaluate(() => window.gameController.simToPhase('preseason'));
   await expect.poll(async () => (await league())?.phase, { timeout: 600_000 }).toBe('preseason');
   const model = await page.evaluate(async (seasonId) => {
@@ -167,5 +263,18 @@ test('Sim to Season from the draft room: no picks while confirming; a Cancel hol
   expect(model.picks).toHaveLength(224);
   expect(model.picks.filter((p) => !p.draftTeamAbbr), 'no "—" picks').toEqual([]);
   expect(new Set(model.picks.map((p) => String(p.playerId ?? p.id))).size, 'no player drafted twice').toBe(224);
-  expect(model.picks.filter((p) => p.draftTeamAbbr === 'BUF')).toHaveLength(7);
+  const buffaloClass = model.picks.filter((p) => p.draftTeamAbbr === 'BUF');
+  expect(buffaloClass).toHaveLength(7);
+  for (const pk of buffaloAfterManual) {
+    expect(buffaloClass.map((p) => String(p.playerId ?? p.id)), 'picks made before/after the cancel kept').toContain(pk.playerId);
+  }
+  const roster = await page.evaluate(async () => {
+    const res = await window.gameController.getRoster(0);
+    const payload = res?.payload ?? res;
+    return (payload?.players ?? payload ?? []).map((p) => ({ id: String(p.id), status: p.status, teamId: Number(p.teamId) }));
+  });
+  for (const pk of buffaloClass) {
+    expect(roster.find((p) => p.id === String(pk.playerId ?? pk.id)), `BUF rookie ${pk.playerId} on the active roster`)
+      .toMatchObject({ status: 'active', teamId: 0 });
+  }
 });

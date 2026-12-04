@@ -234,7 +234,13 @@ export function workerReducer(state, action) {
     case 'BATCH_SIM_START':
       return { ...state, busy: true, batchSim: { currentWeek: 0, phase: '', targetPhase: action.targetPhase, status: 'running' } };
     case 'BATCH_SIM_PROGRESS':
-      return { ...state, batchSim: { ...state.batchSim, currentWeek: action.currentWeek, phase: action.phase } };
+      return {
+        ...state,
+        batchSim: {
+          ...state.batchSim, currentWeek: action.currentWeek, phase: action.phase,
+          draftPick: action.draftPick ?? null, draftTotal: action.draftTotal ?? null, stage: action.stage ?? null,
+        },
+      };
     case 'BATCH_SIM_STATUS':
       return {
         ...state,
@@ -668,6 +674,14 @@ export function useWorker() {
       send(toWorker.SIM_TO_PHASE, { targetPhase });
     },
     cancelSimToPhase: ()       => send(toWorker.CANCEL_SIM_TO_PHASE),
+    /**
+     * Hold / release the draft room's own CPU picks and pick clock in the
+     * worker. Not a request: it is handled ahead of the worker's queue (so it
+     * also stops a draft-room CPU run already under way) and does not set busy.
+     */
+    setDraftAutomationHold: (hold) => {
+      workerRef.current?.postMessage(buildMsg(toWorker.SET_DRAFT_AUTOMATION_HOLD, { hold: !!hold }));
+    },
     retrySimToPhase: (targetPhase) => {
       dispatch({ type: 'BATCH_SIM_START', targetPhase });
       send(toWorker.SIM_TO_PHASE, { targetPhase });

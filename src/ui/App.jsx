@@ -606,6 +606,14 @@ function AppContent() {
     setSimConfirmTarget(targetPhase);
   }, [busy, simulating, isBatchSimBlocking]);
 
+  // The draft room picks on its own (CPU picks, pick clock). It must not while
+  // a Sim to Season is being confirmed or is running: the UI pauses its timers,
+  // and the worker hold also stops a draft-room CPU run already under way.
+  const draftAutomationPaused = Boolean(simConfirmTarget) || Boolean(batchSim);
+  useEffect(() => {
+    actions?.setDraftAutomationHold?.(draftAutomationPaused);
+  }, [actions, draftAutomationPaused]);
+
   const handleCancelBatchSim = useCallback(() => {
     actions.cancelSimToPhase();
   }, [actions]);
@@ -858,11 +866,15 @@ function AppContent() {
   }, [activeLeagueIdentity, league?.seasonId, league?.year, league?.week, league?.userTeamId]);
 
   useEffect(() => {
-    console.info('[BuildMarker]', {
+    const marker = {
       appVersion: APP_VERSION,
       buildTime: import.meta.env.VITE_BUILD_TIME ?? 'unknown',
       commitSha: import.meta.env.VITE_GIT_SHA ?? 'unknown',
-    });
+    };
+    console.info('[BuildMarker]', marker);
+    // Lets a browser audit confirm which deploy it is running (also shown on
+    // the Sim to Season overlay as "build <sha>").
+    window.__FGM_BUILD__ = marker;
   }, []);
 
   useEffect(() => {
@@ -1463,8 +1475,10 @@ function AppContent() {
               ? 'Simulating to next season…'
               : `Simulating to ${batchSim.targetPhase}…`}
           </div>
-          <div className="app-batch-detail">
-            {batchSim.phase === 'regular' ? `Regular Season · Week ${batchSim.currentWeek}` :
+          <div className="app-batch-detail" data-testid="batch-sim-progress">
+            {batchSim.phase === 'draft' && batchSim.stage === 'season_rollover' ? 'Draft complete · setting up the new season' :
+             batchSim.phase === 'draft' && batchSim.draftTotal ? `Draft · Pick ${batchSim.draftPick} of ${batchSim.draftTotal}` :
+             batchSim.phase === 'regular' ? `Regular Season · Week ${batchSim.currentWeek}` :
              batchSim.phase === 'playoffs' ? `Playoffs · Week ${batchSim.currentWeek}` :
              batchSim.phase || 'Starting up…'}
           </div>
@@ -1498,6 +1512,9 @@ function AppContent() {
             >
               Cancel
             </button>
+          </div>
+          <div style={{ marginTop: 8, fontSize: 10, opacity: 0.5, color: '#fff' }} data-testid="build-ref">
+            build {String(import.meta.env.VITE_GIT_SHA ?? 'local').slice(0, 8)}
           </div>
           <style>{`
             @keyframes batchSimPulse {
@@ -1727,7 +1744,7 @@ function AppContent() {
           /* The draft room's automatic picks and pick clock wait while a Sim
              to Season is being confirmed or is running: the batch owns the
              draft then, and a draft-room pick loop could not be cancelled. */
-          draftAutomationPaused={Boolean(simConfirmTarget) || Boolean(batchSim)}
+          draftAutomationPaused={draftAutomationPaused}
           actions={actions}
           onAdvanceWeek={handleAdvanceWeek}
           onActiveTabChange={setDashboardTab}

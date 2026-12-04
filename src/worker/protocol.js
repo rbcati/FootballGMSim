@@ -36,6 +36,8 @@ export const toWorker = Object.freeze({
   /** Batch simulation to a target phase */
   SIM_TO_PHASE:       'SIM_TO_PHASE',      // { targetPhase: 'playoffs'|'offseason'|'preseason' }
   CANCEL_SIM_TO_PHASE:'CANCEL_SIM_TO_PHASE', // { }
+  /** Draft room: hold its own CPU picks / pick clock (Sim to Season confirm open or running). */
+  SET_DRAFT_AUTOMATION_HOLD: 'SET_DRAFT_AUTOMATION_HOLD', // { hold: boolean }
 
   /** Playoffs */
   ADVANCE_PLAYOFFS:   'ADVANCE_PLAYOFFS',  // simulate the next playoff round
@@ -218,7 +220,7 @@ export const toUI = Object.freeze({
   SIM_PROGRESS:       'SIM_PROGRESS',         // { done, total, currentGame }
 
   /** Batch sim progress (Sim to... operations) */
-  SIM_BATCH_PROGRESS: 'SIM_BATCH_PROGRESS',   // { currentWeek, targetPhase, phase }
+  SIM_BATCH_PROGRESS: 'SIM_BATCH_PROGRESS',   // { currentWeek, targetPhase, phase, draftPick?, draftTotal?, stage? }
   SIM_BATCH_STATUS:   'SIM_BATCH_STATUS',     // { status: 'running'|'cancelled'|'completed', targetPhase, stage }
 
   /** A single game result (live ticker feed) */

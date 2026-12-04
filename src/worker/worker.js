@@ -566,6 +566,19 @@ function yieldFrame() {
 }
 
 /**
+ * Sim to Season's auto-draft runs at a pace a person can follow and cancel:
+ * at full speed the remaining picks took well under a second, so Cancel could
+ * never land mid-draft (it landed in the rollover, or after it). Only in a real
+ * browser worker; Node tests and soak runs keep full speed.
+ */
+const BATCH_DRAFT_PICK_PACE_MS = 60;
+const IS_BROWSER_WORKER = typeof WorkerGlobalScope !== 'undefined'
+  && typeof self !== 'undefined' && self instanceof WorkerGlobalScope; // eslint-disable-line no-undef
+function batchDraftPace() {
+  return new Promise(resolve => setTimeout(resolve, IS_BROWSER_WORKER ? BATCH_DRAFT_PICK_PACE_MS : 0));
+}
+
+/**
  * Single safe metadata accessor used by worker handlers.
  * Always returns an object so call sites never crash on missing cache meta.
  */
@@ -11285,7 +11298,7 @@ async function handleMakeDraftPick({ playerId, auto = false } = {}, id) {
   const meta       = cache.getMeta();
   // The draft room's pick clock / auto-pick does not resume a draft the user
   // paused by cancelling Sim to Season; only the user's own pick does.
-  if (auto === true && meta?.draftState?.pausedByCancel) {
+  if (auto === true && (draftAutomationHold || meta?.draftState?.pausedByCancel)) {
     post(toUI.DRAFT_STATE, buildDraftStateView(), id);
     return;
   }
@@ -11490,7 +11503,7 @@ function selectCanonicalDraftProspectForTeam({ teamId, pick, draftPool, sessionP
 async function handleSimDraftPick(payload = {}, id) {
   // The draft room's CPU auto-advance does not resume a draft the user paused
   // by cancelling Sim to Season; only an explicit sim or pick does.
-  if (payload?.auto === true && cache.getMeta()?.draftState?.pausedByCancel) {
+  if (payload?.auto === true && (draftAutomationHold || cache.getMeta()?.draftState?.pausedByCancel)) {
     post(toUI.DRAFT_STATE, buildDraftStateView(), id);
     return;
   }
@@ -11514,6 +11527,13 @@ async function handleSimDraftPick(payload = {}, id) {
     // already made are kept by the batch's cancel path (handleSimToPhase).
     if (allowUserAutoPick && batchSimControl.cancelRequested) {
       return { status: 'cancelled', cancelled: true, pickIndex: currentPickIndex };
+    }
+    // The draft room's own CPU run stops between picks once the UI holds it
+    // (the Sim to Season confirm opened while the run was under way).
+    if (payload?.auto === true && draftAutomationHold) {
+      await flushDirty();
+      post(toUI.DRAFT_STATE, buildDraftStateView(), id);
+      return { status: 'held', blocked: true, reason: 'draft_automation_hold', pickIndex: currentPickIndex };
     }
     const pick = picks[currentPickIndex];
 
@@ -11608,7 +11628,17 @@ async function handleSimDraftPick(payload = {}, id) {
         draftPool.splice(bestIdx, 1);
     }
 
-    await yieldFrame();
+    if (allowUserAutoPick && batchSimControl.running) {
+      // Sim to Season: show each pick on the overlay and keep a pace a person
+      // can follow, so Cancel can land mid-draft (see BATCH_DRAFT_PICK_PACE_MS).
+      postScoped(toUI.SIM_BATCH_PROGRESS, {
+        currentWeek: 0, phase: 'draft', targetPhase: batchSimControl.targetPhase,
+        draftPick: currentPickIndex, draftTotal: picks.length,
+      }, batchSimControl.simulationScope);
+      await batchDraftPace();
+    } else {
+      await yieldFrame();
+    }
   }
 
   await flushDirty();
@@ -11630,6 +11660,12 @@ async function handleSimDraftPick(payload = {}, id) {
     const beforeRollover = allowUserAutoPick
       ? { snapshot: snapshotLifecyclePersistenceState(), staged: markStagedDirectWrites() }
       : null;
+    if (allowUserAutoPick && batchSimControl.running) {
+      postScoped(toUI.SIM_BATCH_PROGRESS, {
+        currentWeek: 0, phase: 'draft', targetPhase: batchSimControl.targetPhase,
+        draftPick: picks.length, draftTotal: picks.length, stage: 'season_rollover',
+      }, batchSimControl.simulationScope);
+    }
     await runPostDraftMinicamp(postSimMeta);
     runLegalityValidation({ stage: 'post-draft', notify: true });
     const rollover = await handleStartNewSeason({}, id);
@@ -15511,6 +15547,12 @@ commandRegistry.registerAll({
  */
 let messageQueue = Promise.resolve();
 let _queueProcessing = false;
+/**
+ * Set by the UI while the draft room must not pick on its own (a Sim to Season
+ * is being confirmed or is running). Handled ahead of the message queue, so it
+ * also stops a draft-room CPU run that is already under way, between picks.
+ */
+let draftAutomationHold = false;
 /** SIM_TO_PHASE messages waiting in the worker queue, and a Cancel for them. */
 let queuedSimToPhaseCount = 0;
 let queuedSimToPhaseCancel = false;
@@ -15525,6 +15567,10 @@ let batchSimControl = {
 
 self.onmessage = (event) => {
   const { type } = event?.data ?? {};
+  if (type === toWorker.SET_DRAFT_AUTOMATION_HOLD) {
+    draftAutomationHold = event?.data?.payload?.hold === true;
+    return;
+  }
   // High-priority cancellation path: do not queue behind long-running sim loops.
   if (type === toWorker.CANCEL_SIM_TO_PHASE) {
     if (!batchSimControl.running && queuedSimToPhaseCount > 0) {
