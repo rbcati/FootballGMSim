@@ -16,7 +16,7 @@
  * view-model slices the worker sends back (buildViewState shape).
  */
 
-import { useEffect, useRef, useCallback, useReducer, useMemo } from 'react';
+import { useEffect, useRef, useCallback, useReducer, useMemo, useSyncExternalStore } from 'react';
 import { __invalidateStableRouteRequestCache } from "./useStableRouteRequest.js";
 import { buildLeagueCacheScopeKey } from "../utils/requestLoopGuard.js";
 import {
@@ -58,6 +58,61 @@ export function clearResolvedDraftTimeout(error, league) {
 }
 
 // ── State shape ───────────────────────────────────────────────────────────────
+
+/**
+ * Sim to Season's per-pick draft progress ("Draft · Pick N of 224").
+ *
+ * Kept outside the reducer on purpose: a reducer update re-renders the whole
+ * App, including the draft room under the overlay, once per pick. On a slow
+ * browser that work saturated the main thread (PR #1809 round 5): the overlay
+ * fell many picks behind the worker and a Cancel click waited seconds to run,
+ * reaching the worker only after the new season had been saved. Only the
+ * overlay's progress line subscribes to this store.
+ */
+const batchDraftProgressStore = (() => {
+  let value = null;
+  const listeners = new Set();
+  return {
+    get: () => value,
+    set(next) {
+      if (value === next) return;
+      if (value && next && value.draftPick === next.draftPick && value.draftTotal === next.draftTotal && value.stage === next.stage) return;
+      value = next;
+      listeners.forEach((listener) => listener());
+    },
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+  };
+})();
+
+/** `{ draftPick, draftTotal, stage }` of the running Sim to Season draft, or null. */
+export function useBatchDraftProgress() {
+  return useSyncExternalStore(batchDraftProgressStore.subscribe, batchDraftProgressStore.get, batchDraftProgressStore.get);
+}
+
+/** Test hook: the store's current value. */
+export const __getBatchDraftProgress = () => batchDraftProgressStore.get();
+
+/**
+ * Routes SIM_BATCH_PROGRESS. Draft-pick progress goes to the progress store;
+ * the reducer is only updated when the phase, week, stage or target changes.
+ * Returns the reducer action to dispatch, or null.
+ */
+export function routeBatchSimProgress(payload = {}, lastRef = { current: null }) {
+  const draftPick = payload?.draftPick ?? null;
+  if (draftPick != null || payload?.stage === 'season_rollover' || payload?.stage === 'season_commit') {
+    batchDraftProgressStore.set({ draftPick, draftTotal: payload?.draftTotal ?? null, stage: payload?.stage ?? null });
+  }
+  const key = `${payload?.phase ?? ''}|${payload?.currentWeek ?? ''}|${payload?.stage ?? ''}|${payload?.targetPhase ?? ''}`;
+  if (lastRef.current === key) return null;
+  lastRef.current = key;
+  return {
+    type: 'BATCH_SIM_PROGRESS', currentWeek: payload?.currentWeek, phase: payload?.phase,
+    stage: payload?.stage ?? null,
+  };
+}
 
 export const INITIAL_WORKER_STATE = {
   /** true while the worker is handling a command */
@@ -238,9 +293,14 @@ export function workerReducer(state, action) {
         ...state,
         batchSim: {
           ...state.batchSim, currentWeek: action.currentWeek, phase: action.phase,
-          draftPick: action.draftPick ?? null, draftTotal: action.draftTotal ?? null, stage: action.stage ?? null,
+          stage: action.stage ?? null,
         },
       };
+    case 'BATCH_SIM_CANCEL_REQUESTED':
+      // Immediate feedback on Cancel: the overlay says "Cancelling" and the
+      // button disables before the worker's reply arrives.
+      if (!state.batchSim || !['running', undefined, null].includes(state.batchSim.status)) return state;
+      return { ...state, batchSim: { ...state.batchSim, status: 'cancelling' } };
     case 'BATCH_SIM_STATUS':
       return {
         ...state,
@@ -353,6 +413,7 @@ export function useWorker() {
    */
   const lastAcceptedEpochRef = useRef(0);
   const acceptedSimulationLeagueIdRef = useRef(null);
+  const lastBatchProgressKeyRef = useRef(null);
   const acceptedFranchiseGenerationIdRef = useRef(null);
 
   // ── Spawn worker once ──────────────────────────────────────────────────────
@@ -411,6 +472,16 @@ export function useWorker() {
         }
         else resolve({ type, payload });
         dispatch({ type: silent ? 'CLEAR_BUSY' : 'IDLE' });
+      }
+
+      // Per-pick Sim to Season messages must not re-render the App (see
+      // batchDraftProgressStore): DRAFT_PICK_MADE has no UI consumer, and
+      // draft progress only updates the overlay's progress line.
+      if (type === toUI.DRAFT_PICK_MADE) return;
+      if (type === toUI.SIM_BATCH_PROGRESS) {
+        const progressAction = routeBatchSimProgress(payload, lastBatchProgressKeyRef);
+        if (progressAction) dispatch(progressAction);
+        return;
       }
 
       dispatch({ type: 'WORKER_MESSAGE', messageType: type });
@@ -670,10 +741,24 @@ export function useWorker() {
 
     /** Batch sim to a target phase (playoffs, offseason, preseason/regular). */
     simToPhase: (targetPhase)  => {
+      batchDraftProgressStore.set(null);
+      lastBatchProgressKeyRef.current = null;
       dispatch({ type: 'BATCH_SIM_START', targetPhase });
       send(toWorker.SIM_TO_PHASE, { targetPhase });
     },
-    cancelSimToPhase: ()       => send(toWorker.CANCEL_SIM_TO_PHASE),
+    cancelSimToPhase: ()       => {
+      // Post first: the worker handles Cancel ahead of its queue.
+      send(toWorker.CANCEL_SIM_TO_PHASE);
+      dispatch({ type: 'BATCH_SIM_CANCEL_REQUESTED' });
+    },
+    /**
+     * Tell the worker the overlay has shown Sim to Season draft pick N. The
+     * worker does not make pick N+1 until then (bounded), so it cannot run
+     * ahead of what the user sees. Not a request; does not set busy.
+     */
+    reportBatchProgressShown: (draftPick) => {
+      workerRef.current?.postMessage(buildMsg(toWorker.SIM_BATCH_PROGRESS_SHOWN, { draftPick }));
+    },
     /**
      * Hold / release the draft room's own CPU picks and pick clock in the
      * worker. Not a request: it is handled ahead of the worker's queue (so it
@@ -683,6 +768,8 @@ export function useWorker() {
       workerRef.current?.postMessage(buildMsg(toWorker.SET_DRAFT_AUTOMATION_HOLD, { hold: !!hold }));
     },
     retrySimToPhase: (targetPhase) => {
+      batchDraftProgressStore.set(null);
+      lastBatchProgressKeyRef.current = null;
       dispatch({ type: 'BATCH_SIM_START', targetPhase });
       send(toWorker.SIM_TO_PHASE, { targetPhase });
     },

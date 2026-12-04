@@ -116,6 +116,14 @@ test('Cancel stops "Simulating to next season…" mid-draft; kept picks survive 
  * The draft room now also holds the worker (stopping a run under way within a
  * pick), and Sim to Season's draft runs at a pace a person can follow, with
  * "Draft · Pick N of 224" on the overlay.
+ *
+ * Round 5 (ae58d909), on a slower browser: Cancel clicked at "Pick 51" never
+ * stopped the draft and the run ended with "Cancel came too late". Every pick
+ * re-rendered the whole App (and the draft room under the overlay) twice, the
+ * main thread fell behind, and the worker, at a fixed pace, ran far ahead of
+ * the screen. The overlay's pick line now re-renders on its own, Cancel shows
+ * "Cancelling…" at once, and the worker never runs more than a pick ahead of
+ * what the page has shown. Checked here with the page's CPU throttled 4x.
  */
 const counter = () => page.getByTestId('draft-pick-counter');
 const userOnClock = () => page.evaluate(async () => {
@@ -208,27 +216,56 @@ test('Draft room + Sim to Season: confirm holds the draft (also a CPU run under 
   expect(await pickIndex()).toBe(atConfirm);
   expect(await page.getByTestId('draft-pick-clock').innerText(), 'pick clock frozen').toBe(clockAtConfirm);
 
-  // 2b: "Sim anyway", then the real Cancel button, mid-draft.
+  // 2b: "Sim anyway", then the real Cancel button, mid-draft, on a slow
+  // browser: the page's main thread runs 4x slower (Chromium CPU throttling),
+  // as on the audit machine where "Pick 51" was on screen while the worker
+  // was already saving the new season.
   await page.getByTestId('sim-confirm-proceed').click();
   await expect(overlay()).toContainText('Simulating to next season', { timeout: 20_000 });
-  await expect(page.getByTestId('batch-sim-progress')).toContainText(/Draft · Pick \d+ of 224/, { timeout: 20_000 });
-  await page.waitForTimeout(1_000);
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('Emulation.setCPUThrottlingRate', { rate: 4 });
+  const shownPick = async () => Number(((await page.getByTestId('batch-sim-progress').innerText()).match(/Draft · Pick (\d+) of 224/) || [])[1] || 0);
+  await expect.poll(shownPick, { timeout: 60_000, intervals: [50] }).toBeGreaterThanOrEqual(atConfirm + 20);
   const cancel = overlay().getByTestId('batch-sim-cancel');
   await expect(cancel).toBeEnabled();
   const box = await cancel.boundingBox();
   const hit = await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.getAttribute('data-testid'), { x: box.x + box.width / 2, y: box.y + box.height / 2 });
   expect(hit, 'Cancel is the hit target').toBe('batch-sim-cancel');
+  // What the user sees at the moment of the click, and what the page shows
+  // right after it (before any worker reply).
+  await page.evaluate(() => {
+    window.__cancelProbe = {};
+    window.addEventListener('pointerdown', () => {
+      window.__cancelProbe.shownAtClick = document.querySelector('[data-testid="batch-sim-progress"]')?.textContent ?? '';
+    }, { capture: true, once: true });
+    window.addEventListener('click', () => {
+      queueMicrotask(() => setTimeout(() => {
+        const btn = document.querySelector('[data-testid="batch-sim-cancel"]');
+        window.__cancelProbe.statusAfterClick = document.querySelector('[data-testid="batch-sim-status"]')?.textContent ?? '';
+        window.__cancelProbe.disabledAfterClick = btn ? btn.disabled : null;
+      }, 0));
+    }, { capture: true, once: true });
+  });
   await cancel.click();
+  await expect.poll(() => page.evaluate(() => window.__cancelProbe?.statusAfterClick ?? null), { timeout: 10_000 }).not.toBeNull();
+  const probe = await page.evaluate(() => window.__cancelProbe);
+  expect(probe.statusAfterClick, 'immediate "Cancelling…" feedback').toMatch(/^Cancelling/);
+  expect(probe.disabledAfterClick, 'Cancel disables at once').toBe(true);
+  const shownAtClick = Number((probe.shownAtClick.match(/Pick (\d+) of 224/) || [])[1]);
+  expect(shownAtClick, `clicked while "${probe.shownAtClick}" was shown`).toBeGreaterThan(atConfirm);
   await expect(overlay()).toHaveCount(0, { timeout: 60_000 });
+  await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 });
   expect(await league()).toMatchObject({ phase: 'draft', year: yearBefore });
   const stoppedAt = await pickIndex();
   expect(stoppedAt, 'stopped mid-draft').toBeLessThan(224);
-  expect(stoppedAt).toBeGreaterThan(atConfirm);
+  expect(stoppedAt - shownAtClick, `stopped at ${stoppedAt}, within 2 picks of the "Pick ${shownAtClick}" on screen at the click`).toBeLessThanOrEqual(2);
+  expect(stoppedAt).toBeGreaterThanOrEqual(shownAtClick);
   await expect(page.getByTestId('draft-paused-banner')).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId('draft-paused-banner')).toContainText('Draft paused');
   await page.waitForTimeout(4_000);
   expect(await pickIndex(), 'nothing moves after the cancel').toBe(stoppedAt);
   const buffaloAtCancel = await userPicks();
-  test.info().annotations.push({ type: 'cancel', description: `Cancel stopped the draft at pick index ${stoppedAt} of 224` });
+  test.info().annotations.push({ type: 'cancel', description: `Cancel clicked at "Pick ${shownAtClick} of 224" (page CPU 4x slower) stopped the draft at pick ${stoppedAt}` });
 
   // Reload: the interrupted pick and Buffalo's picks are exactly as they were.
   await page.reload();
@@ -271,10 +308,13 @@ test('Draft room + Sim to Season: confirm holds the draft (also a CPU run under 
   const roster = await page.evaluate(async () => {
     const res = await window.gameController.getRoster(0);
     const payload = res?.payload ?? res;
-    return (payload?.players ?? payload ?? []).map((p) => ({ id: String(p.id), status: p.status, teamId: Number(p.teamId) }));
+    return (payload?.players ?? payload ?? []).map((p) => ({ id: String(p.id), name: p.name, pos: p.pos, status: p.status, teamId: Number(p.teamId) }));
   });
+  // Every Buffalo rookie in Draft History is on Buffalo's active roster as
+  // the same player: same id, name and position (no shifted or swapped rookies).
   for (const pk of buffaloClass) {
-    expect(roster.find((p) => p.id === String(pk.playerId ?? pk.id)), `BUF rookie ${pk.playerId} on the active roster`)
-      .toMatchObject({ status: 'active', teamId: 0 });
+    expect(roster.find((p) => p.id === String(pk.playerId ?? pk.id)), `BUF #${pk.overall} ${pk.pos} ${pk.playerName} on the active roster`)
+      .toEqual({ id: String(pk.playerId ?? pk.id), name: pk.playerName, pos: pk.pos, status: 'active', teamId: 0 });
   }
+  test.info().annotations.push({ type: 'buffalo-class', description: buffaloClass.map((p) => `#${p.overall} ${p.pos} ${p.playerName}`).join(', ') });
 });

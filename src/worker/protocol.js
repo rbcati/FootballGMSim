@@ -38,6 +38,7 @@ export const toWorker = Object.freeze({
   CANCEL_SIM_TO_PHASE:'CANCEL_SIM_TO_PHASE', // { }
   /** Draft room: hold its own CPU picks / pick clock (Sim to Season confirm open or running). */
   SET_DRAFT_AUTOMATION_HOLD: 'SET_DRAFT_AUTOMATION_HOLD', // { hold: boolean }
+  SIM_BATCH_PROGRESS_SHOWN: 'SIM_BATCH_PROGRESS_SHOWN', // { draftPick } the page has shown this Sim to Season draft pick
 
   /** Playoffs */
   ADVANCE_PLAYOFFS:   'ADVANCE_PLAYOFFS',  // simulate the next playoff round

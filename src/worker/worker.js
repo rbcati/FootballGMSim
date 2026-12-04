@@ -568,14 +568,48 @@ function yieldFrame() {
 /**
  * Sim to Season's auto-draft runs at a pace a person can follow and cancel:
  * at full speed the remaining picks took well under a second, so Cancel could
- * never land mid-draft (it landed in the rollover, or after it). Only in a real
- * browser worker; Node tests and soak runs keep full speed.
+ * never land mid-draft (it landed in the rollover, or after it).
+ *
+ * A fixed pace is not enough on a slow browser: the page's main thread there
+ * fell many picks behind the worker (PR #1809 round 5: "Pick 51" on screen
+ * while the worker was already committing the new season), so a Cancel the
+ * user clicked at "Pick 51" reached the worker after the rollover had been
+ * saved. The worker therefore also waits until the page reports it has shown
+ * the pick just made (SIM_BATCH_PROGRESS_SHOWN) before making the next one,
+ * up to BATCH_DRAFT_SHOWN_WAIT_MS per pick. If the page stops reporting, the
+ * run carries on at the plain pace instead of stalling.
+ *
+ * Only in a real browser worker; Node tests and soak runs keep full speed
+ * unless a test sets globalThis.__FGM_BATCH_DRAFT_PACING__.
  */
-const BATCH_DRAFT_PICK_PACE_MS = 60;
+const BATCH_DRAFT_PICK_PACE_MS = 120;
+const BATCH_DRAFT_SHOWN_WAIT_MS = 2000;
+const BATCH_DRAFT_SHOWN_MAX_MISSES = 3;
 const IS_BROWSER_WORKER = typeof WorkerGlobalScope !== 'undefined'
   && typeof self !== 'undefined' && self instanceof WorkerGlobalScope; // eslint-disable-line no-undef
-function batchDraftPace() {
-  return new Promise(resolve => setTimeout(resolve, IS_BROWSER_WORKER ? BATCH_DRAFT_PICK_PACE_MS : 0));
+function batchDraftPacing() {
+  const override = globalThis.__FGM_BATCH_DRAFT_PACING__;
+  if (override) return { paceMs: Number(override.paceMs ?? 0), shownWaitMs: Number(override.shownWaitMs ?? 0) };
+  return IS_BROWSER_WORKER
+    ? { paceMs: BATCH_DRAFT_PICK_PACE_MS, shownWaitMs: BATCH_DRAFT_SHOWN_WAIT_MS }
+    : { paceMs: 0, shownWaitMs: 0 };
+}
+const sleepMs = (ms) => new Promise(resolve => setTimeout(resolve, Math.max(0, ms)));
+/** After Sim to Season's auto-draft made pick number `draftPick` (1-based count of picks made). */
+async function batchDraftPace(draftPick) {
+  const { paceMs, shownWaitMs } = batchDraftPacing();
+  await sleepMs(paceMs);
+  if (!(shownWaitMs > 0) || batchSimControl.shownMisses >= BATCH_DRAFT_SHOWN_MAX_MISSES) return;
+  const deadline = Date.now() + shownWaitMs;
+  while (batchSimControl.running && !batchSimControl.cancelRequested
+    && Number(batchSimControl.shownDraftPick ?? 0) < draftPick) {
+    if (Date.now() >= deadline) {
+      batchSimControl.shownMisses += 1;
+      return;
+    }
+    await sleepMs(15);
+  }
+  batchSimControl.shownMisses = 0;
 }
 
 /**
@@ -5632,6 +5666,8 @@ async function handleSimToPhase({ targetPhase }, id) {
     targetPhase,
     stage: meta.phase,
     simulationScope,
+    shownDraftPick: 0,
+    shownMisses: 0,
   };
   postScoped(toUI.SIM_BATCH_STATUS, { status: 'running', targetPhase, stage: meta.phase }, simulationScope);
   const simSessionBeforeBatch = Object.prototype.hasOwnProperty.call(meta, 'simSession')
@@ -5848,6 +5884,8 @@ async function handleSimToPhase({ targetPhase }, id) {
       targetPhase: null,
       stage: null,
       simulationScope: null,
+      shownDraftPick: 0,
+      shownMisses: 0,
     };
   }
   } finally {
@@ -10467,16 +10505,26 @@ function buildDraftStateView() {
 /**
  * Execute a single draft pick: sign the player to the team, update pick record.
  */
+/**
+ * Makes one draft pick. Returns `{ ok: true }`, or `{ ok: false, reason }` when
+ * the pick is refused; a refused pick changes nothing, and callers must not log
+ * a DRAFT transaction for it (Draft History is built from those rows, so a row
+ * for a pick that never happened names a rookie the team does not have).
+ * Only a prospect still in the draft pool can be picked: a pick can never take
+ * a player another team already drafted.
+ */
 function _executeDraftPick(pickIndex, playerId, teamId) {
   const meta = ensureDynastyMeta(cache.getMeta());
   const draftState = meta?.draftState;
-  if (!draftState) return;
+  if (!draftState) return { ok: false, reason: 'no_draft' };
 
   // Normalize the ID.
   let player = cache.getPlayer(playerId);
-  if (!player) return;
+  if (!player) return { ok: false, reason: 'player_missing' };
+  if (player.status !== 'draft_eligible') return { ok: false, reason: 'player_unavailable' };
   const rosterLimit = getRosterLimitForPhase(meta?.phase);
-  if (cache.getPlayersByTeam(teamId).length >= rosterLimit) return;
+  if (cache.getPlayersByTeam(teamId).length >= rosterLimit) return { ok: false, reason: 'roster_limit', rosterLimit };
+  if (!draftState.picks?.[pickIndex] || draftState.picks[pickIndex].playerId != null) return { ok: false, reason: 'pick_used' };
 
   const pk = draftState.picks[pickIndex];
   pk.playerId   = playerId;
@@ -10528,6 +10576,7 @@ function _executeDraftPick(pickIndex, playerId, teamId) {
 
   // Persist updated draftState into meta
   cache.setMeta({ draftState });
+  return { ok: true };
 }
 
 /**
@@ -11331,7 +11380,11 @@ async function handleMakeDraftPick({ playerId, auto = false } = {}, id) {
 
   // Only a pick that is actually made resumes a paused draft.
   clearDraftPause();
-  _executeDraftPick(currentPickIndex, player.id, currentPick.teamId);
+  const executed = _executeDraftPick(currentPickIndex, player.id, currentPick.teamId);
+  if (!executed.ok) {
+    post(toUI.ERROR, { message: executed.reason === 'roster_limit' ? `Roster limit (${executed.rosterLimit}) reached. Cannot draft.` : 'Player not available' }, id);
+    return;
+  }
   await logDraftPickTransaction(ensureDynastyMeta(cache.getMeta()), currentPick, player.id);
 
   // ── Scouting reveal ───────────────────────────────────────────────────────
@@ -11415,7 +11468,9 @@ function createDraftNoProgressError(before, after, result = {}) {
     teamId: before?.currentTeamId ?? null,
     resultStatus: result?.status ?? null,
   };
-  const err = new Error(`Draft batch made no progress at pick index ${detail.pickIndex} (pick ${detail.pickId ?? 'unknown'}, team ${detail.teamId ?? 'unknown'}, phase ${detail.phase ?? 'unknown'}, season ${detail.season ?? 'unknown'})`);
+  const err = new Error(result?.message
+    ? String(result.message)
+    : `Draft batch made no progress at pick index ${detail.pickIndex} (pick ${detail.pickId ?? 'unknown'}, team ${detail.teamId ?? 'unknown'}, phase ${detail.phase ?? 'unknown'}, season ${detail.season ?? 'unknown'})`);
   err.code = 'DRAFT_BATCH_NO_PROGRESS';
   err.detail = detail;
   return err;
@@ -11614,7 +11669,28 @@ async function handleSimDraftPick(payload = {}, id) {
     if (!bestProspect) break; // pool exhausted
 
     offseasonProfiler.addIteration({ kind: 'draft-pick', pickNumber: Number(pick?.overall ?? currentPickIndex + 1), round: Number(pick?.round ?? 0), teamId: pick.teamId, prospectsRemaining: draftPool.length });
-    _executeDraftPick(currentPickIndex, bestProspect.id, pick.teamId);
+    const executed = _executeDraftPick(currentPickIndex, bestProspect.id, pick.teamId);
+    // Remove from local pool (picked, or no longer available).
+    if (bestIdx > -1) {
+        draftPool.splice(bestIdx, 1);
+    }
+    if (!executed.ok) {
+      // That prospect is gone (already drafted or removed): choose again for
+      // the same pick. Nothing was changed or logged.
+      if (executed.reason === 'player_missing' || executed.reason === 'player_unavailable') continue;
+      // The pick cannot be made at all (e.g. the team on the clock is at the
+      // roster limit; only a user roster can be, AI rosters are kept below it
+      // before the draft). Stop here, with no DRAFT row and no prospect
+      // consumed, and say why.
+      await flushDirty();
+      const blockedTeam = cache.getTeam(pick.teamId);
+      const message = executed.reason === 'roster_limit'
+        ? `${blockedTeam?.abbr ?? `Team ${pick.teamId}`} is at the ${executed.rosterLimit}-player roster limit and cannot make pick #${pick.overall ?? currentPickIndex + 1}. Release a player to continue the draft.`
+        : `Pick #${pick.overall ?? currentPickIndex + 1} could not be made (${executed.reason}).`;
+      post(toUI.NOTIFICATION, { level: 'warn', message });
+      post(toUI.DRAFT_STATE, buildDraftStateView(), id);
+      return { status: 'blocked', blocked: true, reason: executed.reason, message, pickIndex: currentPickIndex, teamId: pick?.teamId ?? null };
+    }
     const pickedGroup = mapPlayerPosToNeedGroup(bestProspect?.pos) ?? String(bestProspect?.pos ?? '');
     const sgKey = `${pick.teamId}|${pickedGroup}`;
     sessionPicksByTeamNeedGroup.set(sgKey, Number(sessionPicksByTeamNeedGroup.get(sgKey) || 0) + 1);
@@ -11623,19 +11699,15 @@ async function handleSimDraftPick(payload = {}, id) {
     // read the updated value from the live meta reference
     currentPickIndex = cache.getMeta().draftState.currentPickIndex;
 
-    // Remove from local pool
-    if (bestIdx > -1) {
-        draftPool.splice(bestIdx, 1);
-    }
-
     if (allowUserAutoPick && batchSimControl.running) {
-      // Sim to Season: show each pick on the overlay and keep a pace a person
-      // can follow, so Cancel can land mid-draft (see BATCH_DRAFT_PICK_PACE_MS).
+      // Sim to Season: show each pick on the overlay, keep a pace a person can
+      // follow and do not run ahead of the page, so a Cancel clicked at
+      // "Pick N" stops the draft at about pick N (see batchDraftPace).
       postScoped(toUI.SIM_BATCH_PROGRESS, {
         currentWeek: 0, phase: 'draft', targetPhase: batchSimControl.targetPhase,
         draftPick: currentPickIndex, draftTotal: picks.length,
       }, batchSimControl.simulationScope);
-      await batchDraftPace();
+      await batchDraftPace(currentPickIndex);
     } else {
       await yieldFrame();
     }
@@ -14756,6 +14828,14 @@ async function handleStartNewSeason(payload, id) {
     restoreLifecyclePersistenceState(rolloverSnapshot);
     return { cancelled: true };
   }
+  // Past this point a Sim to Season Cancel no longer applies: the commit below
+  // is all-or-nothing and runs to the end. Tell the overlay, which disables
+  // its Cancel button ("Saving the new season…").
+  if (batchSimControl.running) {
+    postScoped(toUI.SIM_BATCH_PROGRESS, {
+      currentWeek: 0, phase: meta.phase, targetPhase: batchSimControl.targetPhase, stage: 'season_commit',
+    }, batchSimControl.simulationScope);
+  }
   // Rows held during an atomic transition (auto-draft picks, draft news)
   // commit in this same league transaction as the rollover itself.
   const heldDirectWrites = takeStagedDirectWrites();
@@ -15563,12 +15643,25 @@ let batchSimControl = {
   targetPhase: null,
   stage: null,
   simulationScope: null,
+  /** Highest Sim to Season draft pick the page reports it has shown. */
+  shownDraftPick: 0,
+  /** Consecutive picks the page did not report in time (see batchDraftPace). */
+  shownMisses: 0,
 };
 
 self.onmessage = (event) => {
   const { type } = event?.data ?? {};
   if (type === toWorker.SET_DRAFT_AUTOMATION_HOLD) {
     draftAutomationHold = event?.data?.payload?.hold === true;
+    return;
+  }
+  // The page has shown this Sim to Season draft pick (flow control, see
+  // batchDraftPace). Handled ahead of the queue: the run is in progress.
+  if (type === toWorker.SIM_BATCH_PROGRESS_SHOWN) {
+    const shown = Number(event?.data?.payload?.draftPick);
+    if (batchSimControl.running && Number.isFinite(shown)) {
+      batchSimControl.shownDraftPick = Math.max(Number(batchSimControl.shownDraftPick ?? 0), shown);
+    }
     return;
   }
   // High-priority cancellation path: do not queue behind long-running sim loops.

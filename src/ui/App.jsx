@@ -1,4 +1,5 @@
 import PregameChoices from './components/PregameChoices.jsx';
+import BatchSimProgressLine from './components/BatchSimProgressLine.jsx';
 /**
  * App.jsx  —  Root UI component
  *
@@ -1475,18 +1476,12 @@ function AppContent() {
               ? 'Simulating to next season…'
               : `Simulating to ${batchSim.targetPhase}…`}
           </div>
-          <div className="app-batch-detail" data-testid="batch-sim-progress">
-            {batchSim.phase === 'draft' && batchSim.stage === 'season_rollover' ? 'Draft complete · setting up the new season' :
-             batchSim.phase === 'draft' && batchSim.draftTotal ? `Draft · Pick ${batchSim.draftPick} of ${batchSim.draftTotal}` :
-             batchSim.phase === 'regular' ? `Regular Season · Week ${batchSim.currentWeek}` :
-             batchSim.phase === 'playoffs' ? `Playoffs · Week ${batchSim.currentWeek}` :
-             batchSim.phase || 'Starting up…'}
-          </div>
-          <div className="app-batch-detail" style={{ opacity: 0.85, fontSize: 12 }}>
+          <BatchSimProgressLine batchSim={batchSim} onDraftPickShown={actions?.reportBatchProgressShown} />
+          <div className="app-batch-detail" style={{ opacity: 0.85, fontSize: 12 }} data-testid="batch-sim-status">
             {batchSim.status === 'running' || !batchSim.status
               ? 'Simulating weeks — this may take a moment.'
               : batchSim.status === 'cancelling'
-              ? 'Cancelling — stopping before anything else is saved…'
+              ? 'Cancelling… stopping before anything else is saved.'
               : batchSim.status === 'cancelled'
               ? 'Simulation cancelled. You can retry or return to your franchise.'
               : batchSim.status === 'completed'
@@ -1508,7 +1503,8 @@ function AppContent() {
               className="btn btn-danger"
               onClick={handleCancelBatchSim}
               data-testid="batch-sim-cancel"
-              disabled={['cancelling', 'cancelled', 'completed'].includes(batchSim.status)}
+              disabled={['cancelling', 'cancelled', 'completed'].includes(batchSim.status) || batchSim.stage === 'season_commit'}
+              title={batchSim.stage === 'season_commit' ? 'The new season is being saved; it can no longer be cancelled.' : undefined}
             >
               Cancel
             </button>
