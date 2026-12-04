@@ -255,10 +255,21 @@ it('3 seasons: every departure has a disposition, FA is populated, contracts tic
     }
     check(`[D4] ${S} every retained contract decremented exactly once`, badTicks.length === 0, badTicks.slice(0, 10));
     if (prevDraft) {
+      const allTxsById = new Map();
+      for (const tx of await Transactions.loadRecent(6000).catch(() => [])) {
+        const pid = key(tx?.details?.playerId ?? tx?.playerId);
+        if (!allTxsById.has(pid)) allTxsById.set(pid, []);
+        allTxsById.get(pid).push(tx);
+      }
       const rookieTicks = [...prevDraft.picks.keys()].map((pid) => cache.getPlayer(pid)).filter((p) => p && Number(p.teamId) === USER)
         .filter((p) => yearsOf(p) !== 4 - (season - prevDraft.season));
       check(`[D4] ${S} rookies drafted in S${prevDraft.season} show ${4 - (season - prevDraft.season)} years`, rookieTicks.length === 0,
-        rookieTicks.map((p) => ({ id: p.id, name: p.name, years: yearsOf(p) })));
+        rookieTicks.map((p) => ({
+          id: p.id, name: p.name, years: yearsOf(p), contract: p.contract,
+          onRosterAtResign: before.has(key(p.id)), yearsAtResign: before.get(key(p.id))?.years ?? null,
+          txs: (txById.get(key(p.id)) ?? []).map((tx) => ({ type: tx.type, week: tx.week, teamId: tx.teamId, details: tx.details })),
+          history: (allTxsById.get(key(p.id)) ?? []).map((tx) => `${tx.seasonId}:${tx.type}:w${tx.week}:t${tx.teamId}`),
+        })));
     }
     if (traded && season === traded.season + 1) {
       const tp = cache.getPlayer(traded.id);
