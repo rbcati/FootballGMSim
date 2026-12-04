@@ -1,4 +1,5 @@
 import { formatMoneyM, toFiniteNumber } from './numberFormatting.js';
+import { contractRemainingYears } from '../../core/contracts/contractYears.js';
 
 function normalizeSalaryUnit(value) {
   const raw = toFiniteNumber(value, null);
@@ -7,17 +8,35 @@ function normalizeSalaryUnit(value) {
   return raw;
 }
 
+/**
+ * Canonical remaining contract years for DISPLAY (D4/D14).
+ *
+ * The worker keeps `contract.years` as the authority and mirrors it into
+ * `contract.yearsRemaining` and the legacy top-level `player.years` /
+ * `player.contractYearsLeft` (see core/contracts/contractYears.js).
+ * `contract.yearsTotal` is the ORIGINAL length of the deal — it never ticks
+ * down — so it must never be shown as "years left": doing so froze every
+ * contract at its signing length and showed a traded player with one year
+ * left on a three-year deal as "3 yrs".
+ */
+export function contractYearsRemainingOf(contract, player = null) {
+  const fromContract = contractRemainingYears(contract);
+  if (fromContract != null) return fromContract;
+  const legacy = toFiniteNumber(player?.contractYearsLeft ?? player?.yearsRemaining ?? player?.years, null);
+  if (legacy != null) return legacy;
+  return toFiniteNumber(contract?.yearsTotal ?? player?.yearsTotal, null);
+}
+
+export function contractYearsRemaining(player) {
+  return contractYearsRemainingOf(player?.contract ?? null, player);
+}
+
 export function derivePlayerContractFinancials(player = {}) {
   const contract = player?.contract ?? {};
-  const yearsTotal = Math.max(1, toFiniteNumber(
-    contract?.yearsTotal
-      ?? contract?.yearsRemaining
-      ?? contract?.years
-      ?? player?.yearsRemaining
-      ?? player?.yearsTotal
-      ?? player?.years,
-    1,
-  ));
+  const remaining = contractYearsRemaining(player);
+  const yearsRemaining = remaining != null ? Math.max(0, remaining) : 1;
+  // Original deal length, for signing-bonus proration only (never "years left").
+  const yearsTotal = Math.max(1, yearsRemaining, toFiniteNumber(contract?.yearsTotal ?? player?.yearsTotal, 0));
   const annualSalary = normalizeSalaryUnit(
     contract?.baseAnnual
       ?? contract?.salary
@@ -33,7 +52,7 @@ export function derivePlayerContractFinancials(player = {}) {
   const totalValue = annualSalary != null ? (annualSalary * yearsTotal) + signingBonus : null;
   return {
     yearsTotal,
-    yearsRemaining: yearsTotal,
+    yearsRemaining,
     annualSalary,
     signingBonus,
     capHit,

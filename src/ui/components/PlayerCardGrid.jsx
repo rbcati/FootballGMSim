@@ -147,7 +147,7 @@ function RosterCard({ player, onSelect }) {
 
   const contractFinancials = derivePlayerContractFinancials(player);
   const salary = contractFinancials.annualSalary ?? 0;
-  const years     = player.years ?? player.contract?.years ?? contractFinancials.yearsTotal ?? 0;
+  const years     = contractFinancials.yearsRemaining ?? 0;
   const isInjured = (player.injuryWeeksRemaining ?? 0) > 0 || !!player.injury;
   const isExpiring = years <= 1 && years > 0;
   const isElitePot = (player.potential ?? 0) >= 88 && (player.potential ?? 0) > ovr + 5;

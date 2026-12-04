@@ -8,6 +8,7 @@
  */
 
 import React from 'react';
+import { contractYearsRemainingOf } from '../utils/contractFormatting.js';
 
 function capHit(contract) {
   if (!contract) return 0;
@@ -20,7 +21,7 @@ function capHit(contract) {
 function formatContract(contract) {
   if (!contract) return 'No Contract';
   const hit = capHit(contract);
-  const years = contract.yearsTotal ?? contract.years ?? 1;
+  const years = contractYearsRemainingOf(contract) ?? 1;
   return `$${hit.toFixed(1)}M/yr (${years}yr)`;
 }
 
