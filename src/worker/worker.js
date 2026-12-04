@@ -5614,18 +5614,20 @@ async function handleSimToPhase({ targetPhase }, id) {
   }
   clearDraftPause();
 
-  // Map target phases to stop conditions
-  const PHASE_TARGETS = {
-    playoffs:   (m) => m.phase === 'playoffs',
-    offseason:  (m) => m.phase === 'offseason_resign' || m.phase === 'offseason',
-    preseason:  (m) => m.phase === 'preseason',
-    regular:    (m) => m.phase === 'regular',
+  // Map target phases to stop conditions: a fixed switch, not a lookup keyed
+  // by the caller-supplied name.
+  const resolveTarget = (phase) => {
+    switch (phase) {
+      case 'playoffs':  return (m) => m.phase === 'playoffs';
+      case 'offseason': return (m) => m.phase === 'offseason_resign' || m.phase === 'offseason';
+      case 'preseason': return (m) => m.phase === 'preseason';
+      case 'regular':   return (m) => m.phase === 'regular';
+      default:          return null;
+    }
   };
-
-  const hasTarget = Object.prototype.hasOwnProperty.call(PHASE_TARGETS, targetPhase);
-  const resolvedTarget = hasTarget ? PHASE_TARGETS[targetPhase] : null;
+  const resolvedTarget = resolveTarget(targetPhase);
   if (typeof resolvedTarget !== 'function') {
-    post(toUI.ERROR, { message: `Unknown target phase: ${targetPhase}` }, id);
+    post(toUI.ERROR, { message: `Unknown target phase: ${String(targetPhase)}` }, id);
     return;
   }
   const isTarget = resolvedTarget;
@@ -8570,7 +8572,7 @@ async function handleHireStaffMember({ teamId, roleKey, candidate }, id) {
   const team = cache.getTeam(Number.isFinite(numId) ? numId : Number(getSafeMeta()?.userTeamId));
   if (!team) return post(toUI.ERROR, { message: 'Team not found for staff hire' }, id);
   const staff = ensureTeamStaff(team, { year: Number(getSafeMeta()?.year ?? 2025) });
-  if (!roleKey || !(roleKey in staff)) return post(toUI.ERROR, { message: 'Invalid staff role' }, id);
+  if (typeof roleKey !== 'string' || !Object.prototype.hasOwnProperty.call(staff ?? {}, roleKey)) return post(toUI.ERROR, { message: 'Invalid staff role' }, id);
   const nextMember = candidate ? { ...candidate, roleKey, continuity: { teamId: team.id, sinceYear: Number(getSafeMeta()?.year ?? 2025), tenureYears: 0 } } : null;
   if (!nextMember) return post(toUI.ERROR, { message: 'Missing staff candidate' }, id);
   const hardCap = Number(getLeagueSetting('salaryCap', Constants.SALARY_CAP.HARD_CAP));
@@ -8602,7 +8604,7 @@ async function handleFireStaffMember({ teamId, roleKey }, id) {
   const team = cache.getTeam(Number.isFinite(numId) ? numId : Number(getSafeMeta()?.userTeamId));
   if (!team) return post(toUI.ERROR, { message: 'Team not found for staff fire' }, id);
   const staff = ensureTeamStaff(team, { year: Number(getSafeMeta()?.year ?? 2025) });
-  if (!roleKey || !(roleKey in staff)) return post(toUI.ERROR, { message: 'Invalid staff role' }, id);
+  if (typeof roleKey !== 'string' || !Object.prototype.hasOwnProperty.call(staff ?? {}, roleKey)) return post(toUI.ERROR, { message: 'Invalid staff role' }, id);
   const firedName = staff?.[roleKey]?.name ?? 'Staff member';
   staff[roleKey] = null;
   staff.marketHistory = [{ week: Number(getSafeMeta()?.currentWeek ?? 1), year: Number(getSafeMeta()?.year ?? 2025), action: 'fire', roleKey, name: firedName }, ...(staff.marketHistory ?? [])].slice(0, 30);
@@ -8617,8 +8619,9 @@ async function handleNegotiateStaffContract({ teamId, roleKey, ask }, id) {
   const team = cache.getTeam(Number.isFinite(numId) ? numId : Number(getSafeMeta()?.userTeamId));
   if (!team) return post(toUI.ERROR, { message: 'Team not found for staff negotiation' }, id);
   const staff = ensureTeamStaff(team, { year: Number(getSafeMeta()?.year ?? 2025) });
-  const member = staff?.[roleKey];
-  if (!member) return post(toUI.ERROR, { message: 'No staff member in selected role.' }, id);
+  // Only the team's own staff roles: never an inherited key like "__proto__".
+  const member = (typeof roleKey === 'string' && Object.prototype.hasOwnProperty.call(staff ?? {}, roleKey)) ? staff[roleKey] : null;
+  if (!member || typeof member !== 'object') return post(toUI.ERROR, { message: 'No staff member in selected role.' }, id);
   const hardCap = Number(getLeagueSetting('salaryCap', Constants.SALARY_CAP.HARD_CAP));
   const result = negotiateContract({
     member,
@@ -15870,7 +15873,7 @@ async function handleMessage(event) {
         post(toUI.ERROR, { message: `Unknown message type: ${type}` }, id);
     }
   } catch (err) {
-    console.error(`[Worker] Unhandled error in handler for "${type}":`, err);
+    console.error('[Worker] Unhandled error in handler for "%s":', String(type), err);
     post(toUI.ERROR, { message: err.message, stack: err.stack }, id);
   }
 }
