@@ -48,6 +48,8 @@ const decodeForUi = typeof serialization.decodeWorkerPayload === 'function'
   : (payload) => payload;
 const yearsOf = (p) => p?.contract?.years ?? null;
 const key = (id) => String(id);
+/** Number(null) === 0 === USER, so a null teamId must be ruled out first. */
+const onUserTeam = (p) => p?.teamId != null && Number(p.teamId) === USER;
 
 async function req(type, payload = {}, opts = {}) {
   return dispatchWorker(type, payload, { timeoutMs: 600_000, ...opts });
@@ -139,7 +141,7 @@ it('3 seasons: every departure has a disposition, FA is populated, contracts tic
         offering: { playerIds: [give.id], pickIds: [] },
         receiving: { playerIds: [target.id], pickIds: [] },
       }).catch((e) => ({ payload: { accepted: false, reason: e.message } }));
-      if (res.payload?.accepted && Number(cache.getPlayer(target.id)?.teamId) === USER) {
+      if (res.payload?.accepted && onUserTeam(cache.getPlayer(target.id))) {
         traded = { id: target.id, name: target.name, before, fromTeamId: target.teamId, season };
         break;
       }
@@ -255,26 +257,21 @@ it('3 seasons: every departure has a disposition, FA is populated, contracts tic
     }
     check(`[D4] ${S} every retained contract decremented exactly once`, badTicks.length === 0, badTicks.slice(0, 10));
     if (prevDraft) {
-      const allTxsById = new Map();
-      for (const tx of await Transactions.loadRecent(6000).catch(() => [])) {
-        const pid = key(tx?.details?.playerId ?? tx?.playerId);
-        if (!allTxsById.has(pid)) allTxsById.set(pid, []);
-        allTxsById.get(pid).push(tx);
-      }
-      const rookieTicks = [...prevDraft.picks.keys()].map((pid) => cache.getPlayer(pid)).filter((p) => p && Number(p.teamId) === USER)
+      // Rookies who left (retired / released / traded) are covered by the D9
+      // ledger checks; the tick check is for the ones still on the roster.
+      const rookieTicks = [...prevDraft.picks.keys()].map((pid) => cache.getPlayer(pid)).filter(onUserTeam)
         .filter((p) => yearsOf(p) !== 4 - (season - prevDraft.season));
       check(`[D4] ${S} rookies drafted in S${prevDraft.season} show ${4 - (season - prevDraft.season)} years`, rookieTicks.length === 0,
         rookieTicks.map((p) => ({
           id: p.id, name: p.name, years: yearsOf(p), contract: p.contract,
           onRosterAtResign: before.has(key(p.id)), yearsAtResign: before.get(key(p.id))?.years ?? null,
           txs: (txById.get(key(p.id)) ?? []).map((tx) => ({ type: tx.type, week: tx.week, teamId: tx.teamId, details: tx.details })),
-          history: (allTxsById.get(key(p.id)) ?? []).map((tx) => `${tx.seasonId}:${tx.type}:w${tx.week}:t${tx.teamId}`),
         })));
     }
     if (traded && season === traded.season + 1) {
       const tp = cache.getPlayer(traded.id);
       const expected = traded.before.years - 1;
-      check('[D14] traded player ticks from his pre-trade remaining years', !tp || tp.status !== 'active' || Number(tp.teamId) !== USER || yearsOf(tp) === expected,
+      check('[D14] traded player ticks from his pre-trade remaining years', !tp || tp.status !== 'active' || !onUserTeam(tp) || yearsOf(tp) === expected,
         { before: traded.before.years, after: yearsOf(tp), status: tp?.status });
     }
 
@@ -327,7 +324,7 @@ it('3 seasons: every departure has a disposition, FA is populated, contracts tic
     await reload(`${S} post-draft`);
     const afterReload = [...madePicks.values()].filter((m) => {
       const p = cache.getPlayer(m.id);
-      return !p || Number(p.teamId) !== USER || p.name !== m.name || p.pos !== m.pos || yearsOf(p) !== 4;
+      return !p || !onUserTeam(p) || p.name !== m.name || p.pos !== m.pos || yearsOf(p) !== 4;
     });
     check(`[D10] ${S} picks survive save/reload unchanged`, afterReload.length === 0, afterReload);
 
