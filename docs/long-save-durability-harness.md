@@ -259,6 +259,7 @@ counts) for commit-safe long-run artifacts.
 | `npm run durability:test` | **Required-tier** focused tests: all pure invariant unit tests + a **bounded real-lifecycle smoke** (real worker, init→regular→playoffs, ~18s). |
 | `npm run durability:smoke` | 1-season full lifecycle incl. rollover + save/reload. |
 | `npm run durability:5` | 5-season durability. |
+| `npm run durability:dynasty3` | 3-season dynasty identity checks by player id (FA pool, roster departure dispositions, contract ticks, draft pick → roster), ~18 min. Nightly/manual tier. |
 | `npm run durability:10` | 10-season durability (manual). |
 | `npm run durability:20` | 20-season durability (manual). |
 | `npm run durability:report` | Regenerate committed 1- and 5-season reports. |

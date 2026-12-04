@@ -58,6 +58,9 @@ jobs:
       - name: Run 5-season durability (collect-all, report)
         run: npm run durability:5 -- --collect-all --write-report --summary
 
+      - name: Run 3-season dynasty identity/disposition/contract checks
+        run: npm run durability:dynasty3
+
   first-session-smoke:
     needs: parity
     # Playwright 1.59 supports Ubuntu 24.04; ubuntu-latest now resolves to
