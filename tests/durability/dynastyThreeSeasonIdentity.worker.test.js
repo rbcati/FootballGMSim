@@ -126,7 +126,7 @@ it('3 seasons: every departure has a disposition, FA is populated, contracts tic
   let traded = null;
   async function acquireMidContractPlayer(season) {
     const candidates = cache.getAllPlayers()
-      .filter((p) => p.teamId != null && Number(p.teamId) !== USER && p.status === 'active'
+      .filter((p) => p.teamId != null && Number(p.teamId) !== USER && (p.status ?? 'active') === 'active'
         && Number(p.contract?.yearsTotal) > Number(p.contract?.years) && Number(p.contract?.years) >= 1 && p.ovr < 72)
       .sort((a, b) => (a.ovr - b.ovr) || String(a.id).localeCompare(String(b.id)))
       .slice(0, 25);
