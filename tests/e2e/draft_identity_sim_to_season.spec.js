@@ -22,6 +22,9 @@ test.use({ actionTimeout: 30_000 });
 
 const USER = 0;
 const MANUAL_PICKS = 4;
+// D10_CANCEL=1: also cancel the Sim to Season mid-draft, reload, and resume
+// (the PR #1809 Cancel → Reload → Resume path) before checking.
+const CANCEL_RESUME = process.env.D10_CANCEL === '1';
 
 async function closeOverlays(page) {
   for (const name of ["Let's Go!", 'Close changelog', 'Continue', 'Proceed to Offseason']) {
@@ -173,9 +176,27 @@ test('three drafts: manual early picks, then Sim to Season — Draft History mat
         await expect.poll(async () => (await draftState(page)).index, { timeout: 30_000 }).toBeGreaterThan(before);
         await dismissPickGrade(page);
       }
-      await page.getByRole('button', { name: 'Sim to Season' }).first().click({ timeout: 10_000 });
-      const confirm = page.getByTestId('sim-confirm-proceed');
-      if (await confirm.isVisible({ timeout: 5_000 }).catch(() => false)) await confirm.click();
+      const startSim = async () => {
+        await page.getByRole('button', { name: 'Sim to Season' }).first().click({ timeout: 10_000 });
+        const confirm = page.getByTestId('sim-confirm-proceed');
+        if (await confirm.isVisible({ timeout: 5_000 }).catch(() => false)) await confirm.click();
+      };
+      const afterManual = (await draftState(page)).index;
+      await startSim();
+      if (CANCEL_RESUME) {
+        // Cancel a few picks into the auto-draft, reload, resume.
+        const shownPick = async () => Number(((await page.getByTestId('batch-sim-progress').innerText().catch(() => '')).match(/Pick (\d+) of/) || [])[1] || 0);
+        await expect.poll(shownPick, { timeout: 120_000, intervals: [50] }).toBeGreaterThanOrEqual(afterManual + 25);
+        await page.locator('.app-batch-overlay').getByTestId('batch-sim-cancel').click();
+        await expect(page.locator('.app-batch-overlay')).toHaveCount(0, { timeout: 60_000 });
+        console.log(`[D10] ${D}: cancelled at pick ${(await draftState(page)).index} (phase ${await phase(page)})`);
+        await reloadApp(page);
+        if ((await phase(page)) === 'draft') {
+          await page.locator('[data-testid="nav-league"], [data-testid="primary-nav-league"]').first().click().catch(() => {});
+          await page.getByTestId('section-tab-draft').click().catch(() => {});
+          await startSim();
+        }
+      }
       await expect.poll(async () => { await closeOverlays(page); return phase(page); }, { timeout: 900_000, intervals: [3_000] }).toBe('preseason');
     });
 
@@ -184,6 +205,7 @@ test('three drafts: manual early picks, then Sim to Season — Draft History mat
         if (label === 'after reload') await reloadApp(page);
         const snap = await snapshot(page, draftYear);
         const { mismatches, unlisted } = compare(snap);
+        console.log(`[D10] ${D} (${draftYear}) ${label}: history ${snap.history.length}, rookies ${snap.rookies.length}; mismatches ${JSON.stringify(mismatches)}; unlisted ${JSON.stringify(unlisted)}`);
         test.info().annotations.push({ type: `${D} ${label}`, description: `history ${snap.history.length}, roster rookies ${snap.rookies.length}; ${mismatches.length} mismatches, ${unlisted.length} unlisted` });
         expect.soft(snap.history.length, `[D10] ${D} (${draftYear}) ${label}: Buffalo has 7 Draft History rows`).toBe(7);
         expect.soft(mismatches, `[D10] ${D} (${draftYear}) ${label}: Draft History row ≠ rostered player (by id)`).toEqual([]);
