@@ -630,16 +630,83 @@ export const PlayerStats = {
 
 const TRANSACTIONS_RECENT_CAP = 4000;
 
+// ── Direct-write staging (atomic lifecycle transitions) ──────────────────────
+// While a multi-step transition that must be all-or-nothing is running (e.g.
+// "Sim to Season": auto-draft → season rollover), rows that would normally be
+// written straight to the transactions/news stores are held here instead and
+// committed inside the rollover's single league-database transaction. If the
+// transition fails, the caller discards the stage and nothing was written.
+let directWriteStage = null;
+
+export function beginDirectWriteStaging() {
+  directWriteStage = { transactions: [], news: [] };
+  return directWriteStage;
+}
+
+/** Ends staging and returns the held rows (empty arrays when none). */
+export function endDirectWriteStaging() {
+  const stage = directWriteStage ?? { transactions: [], news: [] };
+  directWriteStage = null;
+  return stage;
+}
+
+/** Removes and returns the held rows while keeping staging active. */
+export function takeStagedDirectWrites() {
+  if (!directWriteStage) return { transactions: [], news: [] };
+  const taken = directWriteStage;
+  directWriteStage = { transactions: [], news: [] };
+  return taken;
+}
+
+/** Where the held rows end now; truncateStagedDirectWrites(mark) drops later ones. */
+export function markStagedDirectWrites() {
+  return directWriteStage
+    ? { transactions: directWriteStage.transactions.length, news: directWriteStage.news.length }
+    : null;
+}
+
+/** Drops the rows held after `mark` (rows of a step that was rolled back). */
+export function truncateStagedDirectWrites(mark) {
+  if (!directWriteStage || !mark) return;
+  directWriteStage.transactions.length = Math.min(directWriteStage.transactions.length, mark.transactions);
+  directWriteStage.news.length = Math.min(directWriteStage.news.length, mark.news);
+}
+
+export function isDirectWriteStagingActive() {
+  return directWriteStage != null;
+}
+
+/**
+ * Reads made while staging is active also see the rows held in the stage, so
+ * code later in the same transition (the completed-season archive reads the
+ * season's transactions after the auto-draft) sees its own writes.
+ */
+function withStagedRows(kind, rows, matches) {
+  const staged = directWriteStage?.[kind];
+  if (!staged?.length) return rows;
+  const extra = staged.filter(matches);
+  if (!extra.length) return rows;
+  const stagedIds = new Set(extra.map((r) => r?.id).filter((id) => id != null));
+  return [...(rows || []).filter((r) => r?.id == null || !stagedIds.has(r.id)), ...extra];
+}
+
 export const Transactions = {
-  addBulk:   (txs)      => dbPutBulk(STORES.TRANSACTIONS, txs),
-  add:      (tx)       => dbPut(STORES.TRANSACTIONS, tx),
-  addBulk:  (txs)      => dbPutBulk(STORES.TRANSACTIONS, txs),
-  bySeason: (seasonId) => dbGetAllByIndex(STORES.TRANSACTIONS, 'seasonId', seasonId),
-  byTeam:   (teamId)   => dbGetAllByIndex(STORES.TRANSACTIONS, 'teamId',   teamId),
+  add:      (tx)       => {
+    if (directWriteStage) { directWriteStage.transactions.push(tx); return Promise.resolve(); }
+    return dbPut(STORES.TRANSACTIONS, tx);
+  },
+  addBulk:  (txs)      => {
+    if (directWriteStage) { directWriteStage.transactions.push(...(Array.isArray(txs) ? txs : [])); return Promise.resolve(); }
+    return dbPutBulk(STORES.TRANSACTIONS, txs);
+  },
+  bySeason: (seasonId) => dbGetAllByIndex(STORES.TRANSACTIONS, 'seasonId', seasonId)
+    .then((rows) => withStagedRows('transactions', rows, (tx) => tx?.seasonId === seasonId)),
+  byTeam:   (teamId)   => dbGetAllByIndex(STORES.TRANSACTIONS, 'teamId',   teamId)
+    .then((rows) => withStagedRows('transactions', rows, (tx) => tx?.teamId === teamId)),
   /** Full scan — only for filtered activity views; hard-capped for mobile safety. */
   loadRecent: (limit = 500) =>
     dbGetAll(STORES.TRANSACTIONS).then((all) => {
-      const sorted = [...(all || [])].sort((a, b) => num(b?.id) - num(a?.id));
+      const sorted = [...withStagedRows('transactions', all || [], () => true)].sort((a, b) => num(b?.id) - num(a?.id));
       const cap = Math.min(TRANSACTIONS_RECENT_CAP, Math.max(1, Number(limit) || 500));
       return sorted.slice(0, cap);
     }),
@@ -664,7 +731,10 @@ export const DraftPicks = {
 // --- News ---
 
 export const News = {
-  add:      (item)   => dbPut(STORES.NEWS, item),
+  add:      (item)   => {
+    if (directWriteStage) { directWriteStage.news.push(item); return Promise.resolve(); }
+    return dbPut(STORES.NEWS, item);
+  },
   getRecent:(limit)  => dbGetAll(STORES.NEWS).then(all =>
     all.sort((a, b) => b.timestamp - a.timestamp).slice(0, limit || 50)
   ),

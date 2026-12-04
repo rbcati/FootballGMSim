@@ -161,6 +161,14 @@ export function repairLegacyPlayerContract(player = {}) {
   const useNested = nestedHasCore ? nestedScore >= (flatScore - 1) : nestedScore >= flatScore;
   const source = useNested ? nestedForScore : flat;
   const normalized = normalizeContractDetails(source, player);
+  // Repair may fill in a missing length but never lengthens a contract: when
+  // the nested contract records its remaining years, that is the authority,
+  // whatever stale legacy mirror (player.years) the scoring preferred.
+  const nestedRemaining = Number(nested?.years ?? nested?.yearsRemaining);
+  if (Number.isFinite(nestedRemaining) && nestedRemaining >= 1 && normalized.yearsRemaining > nestedRemaining) {
+    normalized.yearsRemaining = nestedRemaining;
+    normalized.years = nestedRemaining;
+  }
 
   return {
     ...player,

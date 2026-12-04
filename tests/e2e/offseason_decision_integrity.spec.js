@@ -95,14 +95,25 @@ for (const team of ['Buffalo', 'Miami']) test(`${team}: manual decisions persist
   expect(await page.evaluate(() => window.state.league.phase)).toBe('offseason_resign');
   if (team === 'Miami') {
     await openCenter(page, false);
+    // Each Let Walk is a worker round trip ("Processing Re-signing updates…").
+    // Wait for the previous one to finish before the next click, and give the
+    // row flip time to land on slower machines. What is asserted is unchanged.
+    const processing = page.getByRole('status').filter({ hasText: /Processing .* updates/ });
+    const waitForWorker = async () => {
+      await expect(processing).toHaveCount(0, { timeout: 60000 });
+      await expect.poll(() => page.evaluate(() => Boolean(window.state.busy)), { timeout: 60000 }).toBe(false);
+    };
     for (const p of targets) {
       const decisionRow = page.locator('tr').filter({ hasText: p.name });
       if (await decisionRow.count()) {
+        await waitForWorker();
         await decisionRow.getByRole('button', { name: 'Let Walk', exact: true }).click();
-        await expect(decisionRow.locator('td').nth(10)).toHaveText('Let Walk');
+        await expect(decisionRow.locator('td').nth(10)).toHaveText('Let Walk', { timeout: 60000 });
+        await expect.poll(async () => (await readPlayer(page, p.id))?.extensionDecision, { timeout: 60000 }).toBe('let_walk');
       }
     }
-    await expect(page.getByTestId('unresolved-key-expirings')).toHaveText('0');
+    await waitForWorker();
+    await expect(page.getByTestId('unresolved-key-expirings')).toHaveText('0', { timeout: 60000 });
   } else {
     page.once('dialog', dialog => dialog.accept());
   }

@@ -67,7 +67,9 @@ describe('handleSubmitOffer', () => {
     const offers = cache.getPlayer(101).offers ?? [];
     expect(offers).toHaveLength(1);
     expect(Number(offers[0].teamId)).toBe(USER_TEAM_ID);
-    expect(offers[0].contract).toEqual(CONTRACT);
+    // The stored offer carries the agreed term completely (years = yearsTotal):
+    // the commit point must not leave remaining years to a stale fallback.
+    expect(offers[0].contract).toEqual({ ...CONTRACT, years: CONTRACT.yearsTotal, yearsRemaining: CONTRACT.yearsTotal });
 
     // Response contract: an FA broadcast (no id) then STATE_UPDATE echoing the
     // requestId with the submitted ledger row attached.
@@ -95,7 +97,7 @@ describe('handleSubmitOffer', () => {
 
     const userBids = (cache.getPlayer(101).offers ?? []).filter((o) => Number(o.teamId) === USER_TEAM_ID);
     expect(userBids).toHaveLength(1);
-    expect(userBids[0].contract).toEqual(replacement);
+    expect(userBids[0].contract).toEqual({ ...replacement, years: replacement.yearsTotal, yearsRemaining: replacement.yearsTotal });
   });
 
   it('rejects an offer that exceeds effective cap room with ERROR and no ledger change', async () => {

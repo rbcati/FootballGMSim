@@ -626,6 +626,7 @@ export default function LeagueDashboard({
   lastSimWeek = null,
   busy,
   simulating,
+  draftAutomationPaused = false,
   actions,
   onAdvanceWeek,
   notifications = [],
@@ -1408,6 +1409,7 @@ export default function LeagueDashboard({
               league={league}
               actions={actions}
               busy={busy}
+              automationPaused={draftAutomationPaused}
               onNavigate={setActiveTab}
               onPlayerSelect={handlePlayerSelect}
             />}

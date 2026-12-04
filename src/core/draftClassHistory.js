@@ -16,9 +16,20 @@ function str(v) {
   return String(v).trim();
 }
 
+/**
+ * Team ids are opaque: 0 is a real team (Buffalo in the default league).
+ * Missing, blank or non-numeric ids are null; num() would turn them into 0
+ * and make "no team" indistinguishable from team 0.
+ */
+function teamIdOrNull(v) {
+  if (v === null || v === undefined || v === '') return null;
+  const n = Number(v);
+  return Number.isFinite(n) && n >= 0 ? n : null;
+}
+
 function teamAbbrFromCtx(teamId, ctx = {}) {
-  const id = num(teamId);
-  if (!id) return '';
+  const id = teamIdOrNull(teamId);
+  if (id === null) return '';
   if (ctx.teamsById instanceof Map) {
     return str(ctx.teamsById.get(id)?.abbr);
   }
@@ -35,7 +46,7 @@ export function normalizeDraftPickRow(rawTx, ctx = {}) {
   const d = rawTx?.details && typeof rawTx.details === 'object' ? rawTx.details : {};
   const playerId = d.playerId ?? rawTx?.playerId;
   const pl = findEntityById(ctx.playersById ?? ctx.players, playerId);
-  const draftTeamId = num(rawTx?.teamId);
+  const draftTeamId = teamIdOrNull(rawTx?.teamId);
   const abbr = str(rawTx?.teamAbbr) || teamAbbrFromCtx(draftTeamId, ctx);
   const overall = d.overall != null ? num(d.overall) : null;
   const round = d.round != null ? num(d.round) : null;
@@ -48,7 +59,7 @@ export function normalizeDraftPickRow(rawTx, ctx = {}) {
     playerId: canonicalIdKey(playerId) !== null ? playerId : null,
     playerName: str(rawTx?.playerName) || str(pl?.name) || '',
     pos: str(rawTx?.playerPos) || str(pl?.pos) || '',
-    draftTeamId: draftTeamId > 0 ? draftTeamId : null,
+    draftTeamId,
     draftTeamAbbr: abbr || null,
     round: round > 0 ? round : null,
     pickInRound: pickInRound > 0 ? pickInRound : null,
@@ -182,8 +193,8 @@ export function mergePlayerFieldFallbackPicks(draftYear, players, existingPlayer
     if (canonicalIdKey(pid) === null || [...existingPlayerIds].some(id => sameEntityId(id, pid))) continue;
     const py = num(p?.draftYear);
     if (py !== draftYear) continue;
-    const tid = num(p?.draftTeamId);
-    if (!tid) continue;
+    const tid = teamIdOrNull(p?.draftTeamId);
+    if (tid === null) continue;
     out.push({
       playerId: pid,
       playerName: str(p?.name),
@@ -225,8 +236,8 @@ export function buildRedraftBoard(model) {
  * @param {number} teamId
  */
 export function gradeTeamDraftClass(model, teamId) {
-  const tid = num(teamId);
-  const picks = (model?.picks || []).filter((p) => num(p.draftTeamId) === tid);
+  const tid = teamIdOrNull(teamId);
+  const picks = tid === null ? [] : (model?.picks || []).filter((p) => teamIdOrNull(p.draftTeamId) === tid);
   const incomplete = model?.meta?.isDevelopingClass || picks.length === 0;
   if (incomplete || picks.length < 2) {
     return {
@@ -293,13 +304,13 @@ export function findPlayerDraftOrigin(player, draftTransactions = []) {
     }
   }
   const dy = num(player?.draftYear);
-  if (dy > 0 && num(player?.draftTeamId) > 0) {
+  if (dy > 0 && teamIdOrNull(player?.draftTeamId) !== null) {
     return {
       source: 'player',
       playerId: pid,
       playerName: str(player?.name),
       pos: str(player?.pos),
-      draftTeamId: num(player?.draftTeamId),
+      draftTeamId: teamIdOrNull(player?.draftTeamId),
       draftTeamAbbr: str(player?.draftTeamAbbr) || null,
       round: num(player?.draftRound) > 0 ? num(player?.draftRound) : null,
       pickInRound: num(player?.draftPick) > 0 ? num(player?.draftPick) : null,
@@ -363,10 +374,10 @@ export function buildDraftClassModel(input) {
     const report = pl ? buildLegacyScoreReport(pl, legacyCtx) : null;
     const outcome = assignOutcomeTier(pl || {}, report || {}, seasonsSinceDraft, { isDevelopingClass });
     const outcomeScore = pl && report ? computeOutcomeScore(pl, report) : 0;
-    const curTid = pl ? num(pl.teamId) : null;
+    const curTid = pl ? teamIdOrNull(pl.teamId) : null;
     return {
       ...pick,
-      currentTeamId: curTid > 0 ? curTid : null,
+      currentTeamId: curTid,
       currentTeamAbbr: teamAbbrFromCtx(curTid, ctx) || null,
       careerSummary: report?.careerSummary || '',
       legacyScore: report ? num(report.legacyScore) : null,
@@ -436,7 +447,7 @@ export function buildDraftClassModel(input) {
       }));
   }
 
-  const teamIds = [...new Set(withRedraft.map((p) => num(p.draftTeamId)).filter((x) => x > 0))];
+  const teamIds = [...new Set(withRedraft.map((p) => teamIdOrNull(p.draftTeamId)).filter((x) => x !== null))];
   const teamGrades = teamIds.map((tid) => gradeTeamDraftClass(
     { picks: withRedraft, meta: { isDevelopingClass, suppressStealsBusts } },
     tid,
@@ -522,8 +533,8 @@ export function indexDraftClassesFromTransactions(rawTransactions, seasonRows = 
     }
     const g = groups.get(sid);
     g.pickCount += 1;
-    const tid = num(tx?.teamId);
-    if (tid > 0) g.teamIds.add(tid);
+    const tid = teamIdOrNull(tx?.teamId);
+    if (tid !== null) g.teamIds.add(tid);
   }
   const list = [...groups.values()].map((g) => ({
     seasonId: g.seasonId,

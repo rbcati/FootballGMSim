@@ -10,6 +10,7 @@ export function PickGradeModal({ pick, grade, onDismiss }) {
 
   return (
     <div
+      data-testid="pick-grade-modal"
       onClick={onDismiss}
       style={{
         position: "fixed",

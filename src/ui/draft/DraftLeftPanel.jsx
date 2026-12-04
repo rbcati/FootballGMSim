@@ -57,7 +57,7 @@ export function DraftLeftPanel({
                 <span style={{ color: "var(--text-muted)" }}>Overall #{currentPick?.overall}</span>
               </div>
               {draftPhase === DRAFT_ROOM_PHASES.ON_THE_CLOCK && (
-                <div style={{ marginTop: 6, fontSize: "var(--text-xs)", color: "var(--warning, #FF9F0A)", fontWeight: 700 }}>
+                <div data-testid="draft-pick-clock" style={{ marginTop: 6, fontSize: "var(--text-xs)", color: "var(--warning, #FF9F0A)", fontWeight: 700 }}>
                   Clock: {formatClock(pickClock)}
                 </div>
               )}

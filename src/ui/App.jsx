@@ -1,4 +1,5 @@
 import PregameChoices from './components/PregameChoices.jsx';
+import BatchSimProgressLine from './components/BatchSimProgressLine.jsx';
 /**
  * App.jsx  —  Root UI component
  *
@@ -37,6 +38,7 @@ import PregameChoices from './components/PregameChoices.jsx';
  *  - Renders only from the view-model slices the worker sends.
  */
 
+import { resolveUserWeekMatchup } from './utils/userWeekMatchup.js';
 import React, { useEffect, useCallback, useRef, useState, Component, useMemo } from 'react';
 import { useWorker }       from './hooks/useWorker.js';
 import LeagueDashboard     from './components/LeagueDashboard.jsx';
@@ -55,7 +57,7 @@ import { SettingsProvider, useSettings } from './context/SettingsContext.jsx';
 import { ACTION_LABELS, formatRegularUnitLabel } from './constants/navigationCopy.js';
 import { buildCompletedGamePresentation, openResolvedBoxScore } from './utils/boxScoreAccess.js';
 import { capVisibleNotifications, getDisplayableNotifications } from './utils/notificationsDisplay.js';
-import { buildOffseasonActionCenter } from './utils/offseasonActionCenter.js';
+import { buildResignAdvanceGate } from './utils/offseasonActionCenter.js';
 import {
   hasMinimumPlayableLeague,
   shouldFinalizeNewSlotBootstrap,
@@ -249,9 +251,14 @@ function AppContent() {
   const { settings, updateSetting } = useSettings();
   const soundEnabled = settings?.soundEnabled ?? true;
   const isWeeklyResultPhase = league?.phase === 'preseason' || league?.phase === 'regular' || league?.phase === 'playoffs';
+  // The Super Bowl advance also flips the phase to offseason_resign; keep its
+  // final score visible in the results ticker during the re-signing window.
+  const seasonFinaleResults = league?.phase === 'offseason_resign' && Array.isArray(state.seasonFinale?.results)
+    ? state.seasonFinale.results
+    : null;
   const authoritativeResults = useMemo(
-    () => (isWeeklyResultPhase && Array.isArray(lastResults) ? lastResults : []),
-    [isWeeklyResultPhase, lastResults],
+    () => (isWeeklyResultPhase && Array.isArray(lastResults) ? lastResults : (seasonFinaleResults ?? [])),
+    [isWeeklyResultPhase, lastResults, seasonFinaleResults],
   );
   const unresolvedWeeklyEvent = useMemo(
     () => (league?.pendingWeeklyEvents ?? []).find((event) => event?.state !== 'resolved') ?? null,
@@ -491,30 +498,56 @@ function AppContent() {
   const isBatchSimBlocking = !!batchSim && !['cancelled', 'completed', 'idle'].includes(batchSim?.status);
 
   const [advanceError, setAdvanceError] = useState('');
+  // A refusal message describes the phase it was raised in; clear it once the
+  // league actually moves on.
+  useEffect(() => { setAdvanceError(''); }, [league?.phase]);
   const handleAdvanceWeek = useCallback(async () => {
-    if (busy || simulating || advancingRef.current) return;
-    if (!league?.phase) return;
+    // Every refusal below names its reason: a control that cannot act must
+    // explain why (a silent no-op is a defect by construction).
+    if (busy || simulating) {
+      setAdvanceError('Advance is unavailable while the league is processing. Wait for the current step to finish.');
+      return;
+    }
+    if (advancingRef.current) {
+      setAdvanceError('An advance is already in progress.');
+      return;
+    }
+    if (!league?.phase) {
+      setAdvanceError('The league is still loading. Advance will be available once it finishes.');
+      return;
+    }
     if (unresolvedWeeklyEvent) {
       setShowWeeklyEventModal(true);
       return;
     }
+    setAdvanceError('');
 
     if (['regular', 'playoffs', 'preseason'].includes(league.phase)) {
       advancingRef.current = true;
       actions.advanceWeek();
     } else if (['offseason_resign', 'offseason'].includes(league.phase)) {
       if (league.phase === 'offseason_resign') {
-        const actionCenter = buildOffseasonActionCenter(league);
-        const unresolvedKey = Number(actionCenter?.unresolved?.keyExpiringContracts ?? 0);
-        if (unresolvedKey > 0) {
-          const proceed = window.confirm(`You still have ${unresolvedKey} unresolved key re-signing decisions. Advance anyway?`);
-          if (!proceed) return;
+        // Documented gate: unresolved (Pending / Decide Later) expiring
+        // players may carry into Free Agency — they leave the roster and enter
+        // the free-agent pool. Advance asks once, naming every one of them.
+        const gate = buildResignAdvanceGate(league);
+        if (gate.total > 0) {
+          const lines = [];
+          if (gate.keyNames.length) lines.push(`Key (${gate.keyNames.length}): ${gate.keyNames.join(', ')}`);
+          if (gate.otherNames.length) lines.push(`Other (${gate.otherNames.length}): ${gate.otherNames.join(', ')}`);
+          const keyLead = gate.key.length ? `You still have ${gate.key.length} unresolved key re-signing decision${gate.key.length === 1 ? '' : 's'}. ` : '';
+          const message = `${keyLead}${gate.total} expiring player${gate.total === 1 ? '' : 's'} without an extension, tag or Let Walk will leave your roster and enter free agency:\n${lines.join('\n')}\n\nAdvance anyway?`;
+          const proceed = window.confirm(message);
+          if (!proceed) {
+            setAdvanceError(`Advance cancelled. Unresolved expiring contracts — ${lines.join(' · ')}. Decide them in the Re-signing Center (or use "Let all remaining walk"), then advance.`);
+            return;
+          }
         }
       }
       advancingRef.current = true;
-      setAdvanceError('');
       try {
-        await actions.advanceOffseason();
+        const response = await actions.advanceOffseason();
+        if (response?.type === 'ERROR') setAdvanceError(response?.payload?.message || 'Unable to advance offseason. Please retry.');
       } catch (err) {
         setAdvanceError(err?.message || 'Unable to advance offseason. Please retry.');
       } finally {
@@ -524,9 +557,25 @@ function AppContent() {
       advancingRef.current = true;
       actions.advanceFreeAgencyDay();
     } else if (league.phase === 'draft') {
-      // Refresh draft state so the LeagueDashboard auto-navigates to the Draft tab.
-      // Note: getDraftState is silent, so busy won't toggle. We don't lock for this.
+      const draftDone = ['draft_complete', 'complete', 'completed'].includes(String(league?.draftLifecycleStatus ?? ''));
+      if (draftDone && actions.startNewSeason) {
+        advancingRef.current = true;
+        try {
+          const response = await actions.startNewSeason();
+          if (response?.type === 'ERROR') setAdvanceError(response?.payload?.message || 'The new season could not start. Your save was not changed.');
+        } catch (err) {
+          setAdvanceError(`${err?.message || 'The new season could not start.'} Your save was not changed.`);
+        } finally {
+          advancingRef.current = false;
+        }
+        return;
+      }
+      // Draft still open: take the user to the Draft board and say so.
+      setAdvanceError('The draft is still in progress. Make or simulate the remaining picks on the Draft page, then start the new season.');
+      setExternalDashboardDestination?.('Draft');
       actions.getDraftState();
+    } else {
+      setAdvanceError(`Advance is not available in the "${league.phase}" phase.`);
     }
   }, [busy, simulating, actions, league, unresolvedWeeklyEvent]);
 
@@ -557,6 +606,14 @@ function AppContent() {
     if (busy || simulating || advancingRef.current || isBatchSimBlocking) return;
     setSimConfirmTarget(targetPhase);
   }, [busy, simulating, isBatchSimBlocking]);
+
+  // The draft room picks on its own (CPU picks, pick clock). It must not while
+  // a Sim to Season is being confirmed or is running: the UI pauses its timers,
+  // and the worker hold also stops a draft-room CPU run already under way.
+  const draftAutomationPaused = Boolean(simConfirmTarget) || Boolean(batchSim);
+  useEffect(() => {
+    actions?.setDraftAutomationHold?.(draftAutomationPaused);
+  }, [actions, draftAutomationPaused]);
 
   const handleCancelBatchSim = useCallback(() => {
     actions.cancelSimToPhase();
@@ -593,6 +650,16 @@ function AppContent() {
   // Show a PostGameSummary overlay so the user sees the final score.
   useEffect(() => {
     if (simulating) return;
+    // A weekly briefing belongs to a game week. Once the season has moved on
+    // (the Super Bowl advance flips straight to offseason_resign, whose final
+    // score the Season Complete splash shows), never open one or keep it open.
+    if (!isWeeklyResultPhase) {
+      // Also invalidate a briefing still loading its box score (showBriefing
+      // is async and would otherwise open it after the phase flip).
+      skipStoryRequestRef.current += 1;
+      setSkipGameSummary(null);
+      return;
+    }
     if (!Array.isArray(lastResults) || lastResults.length === 0) return;
     if (userGameLogs) return; // watch mode handles its own PostGameScreen
     if (postGameResult) return; // watch-mode overlay already up
@@ -691,7 +758,7 @@ function AppContent() {
       });
     };
     showBriefing();
-  }, [simulating, lastResults, lastSimWeek, userGameLogs, postGameResult, league, actions.getBoxScore]);
+  }, [simulating, isWeeklyResultPhase, lastResults, lastSimWeek, userGameLogs, postGameResult, league, actions.getBoxScore]);
 
   // ── Auto-dismiss routine info notices ─────────────────────────────────────
   // Post-sim info notices ("Weekly simulation ran…", "development updated…")
@@ -800,11 +867,15 @@ function AppContent() {
   }, [activeLeagueIdentity, league?.seasonId, league?.year, league?.week, league?.userTeamId]);
 
   useEffect(() => {
-    console.info('[BuildMarker]', {
+    const marker = {
       appVersion: APP_VERSION,
       buildTime: import.meta.env.VITE_BUILD_TIME ?? 'unknown',
       commitSha: import.meta.env.VITE_GIT_SHA ?? 'unknown',
-    });
+    };
+    console.info('[BuildMarker]', marker);
+    // Lets a browser audit confirm which deploy it is running (also shown on
+    // the Sim to Season overlay as "build <sha>").
+    window.__FGM_BUILD__ = marker;
   }, []);
 
   useEffect(() => {
@@ -1405,14 +1476,12 @@ function AppContent() {
               ? 'Simulating to next season…'
               : `Simulating to ${batchSim.targetPhase}…`}
           </div>
-          <div className="app-batch-detail">
-            {batchSim.phase === 'regular' ? `Regular Season · Week ${batchSim.currentWeek}` :
-             batchSim.phase === 'playoffs' ? `Playoffs · Week ${batchSim.currentWeek}` :
-             batchSim.phase || 'Starting up…'}
-          </div>
-          <div className="app-batch-detail" style={{ opacity: 0.85, fontSize: 12 }}>
+          <BatchSimProgressLine batchSim={batchSim} onDraftPickShown={actions?.reportBatchProgressShown} />
+          <div className="app-batch-detail" style={{ opacity: 0.85, fontSize: 12 }} data-testid="batch-sim-status">
             {batchSim.status === 'running' || !batchSim.status
               ? 'Simulating weeks — this may take a moment.'
+              : batchSim.status === 'cancelling'
+              ? 'Cancelling… stopping before anything else is saved.'
               : batchSim.status === 'cancelled'
               ? 'Simulation cancelled. You can retry or return to your franchise.'
               : batchSim.status === 'completed'
@@ -1433,10 +1502,15 @@ function AppContent() {
             <button
               className="btn btn-danger"
               onClick={handleCancelBatchSim}
-              disabled={batchSim.status === 'cancelled' || batchSim.status === 'completed'}
+              data-testid="batch-sim-cancel"
+              disabled={['cancelling', 'cancelled', 'completed'].includes(batchSim.status) || batchSim.stage === 'season_commit'}
+              title={batchSim.stage === 'season_commit' ? 'The new season is being saved; it can no longer be cancelled.' : undefined}
             >
               Cancel
             </button>
+          </div>
+          <div style={{ marginTop: 8, fontSize: 10, opacity: 0.5, color: '#fff' }} data-testid="build-ref">
+            build {String(import.meta.env.VITE_GIT_SHA ?? 'local').slice(0, 8)}
           </div>
           <style>{`
             @keyframes batchSimPulse {
@@ -1467,10 +1541,33 @@ function AppContent() {
       )}
 
       {/* ── Error banner ───────────────────────────────────────────────── */}
-      {advanceError && <div role="alert">{advanceError}</div>}
+      {advanceError && (
+        <div role="alert" data-testid="advance-blocked-message" className="app-banner app-banner-error">
+          <span style={{ whiteSpace: 'pre-line' }}>{advanceError}</span>
+          <button type="button" className="btn btn-sm" aria-label="Dismiss advance message" onClick={() => setAdvanceError('')}>×</button>
+        </div>
+      )}
       {error && (
         <div role="alert" className="app-banner app-banner-error">
           <span>{error}</span>
+          {/Roster minimum not met/.test(String(error)) && actions.fillRosterToMinimum ? (
+            <button
+              className="btn app-banner-btn"
+              data-testid="fill-roster-to-minimum"
+              disabled={busy || simulating}
+              onClick={async () => {
+                try {
+                  // The request's BUSY dispatch clears this banner; the
+                  // worker names every signing in a notification.
+                  await actions.fillRosterToMinimum(league?.userTeamId);
+                } catch (err) {
+                  setAdvanceError(err?.message || 'Could not sign minimum-contract players.');
+                }
+              }}
+            >
+              Sign minimum-contract players to reach 53
+            </button>
+          ) : null}
           <button className="btn app-banner-btn" onClick={handlePrimaryRetry} disabled={busy || simulating}>
             {retryLabel}
           </button>
@@ -1573,7 +1670,7 @@ function AppContent() {
             simProgress={simProgress}
             league={league}
             lastResults={authoritativeResults}
-            simulatedWeek={lastSimWeek}
+            simulatedWeek={lastSimWeek ?? (seasonFinaleResults ? state.seasonFinale?.week ?? null : null)}
             gameEvents={gameEvents}
             busy={busy}
             error={error}
@@ -1640,6 +1737,10 @@ function AppContent() {
           lastSimWeek={lastSimWeek}
           busy={busy}
           simulating={simulating}
+          /* The draft room's automatic picks and pick clock wait while a Sim
+             to Season is being confirmed or is running: the batch owns the
+             draft then, and a draft-room pick loop could not be cancelled. */
+          draftAutomationPaused={draftAutomationPaused}
           actions={actions}
           onAdvanceWeek={handleAdvanceWeek}
           onActiveTabChange={setDashboardTab}
@@ -1671,7 +1772,7 @@ function AppContent() {
 
       {/* ── Milestone modals (playoff bracket, season complete) ─────── */}
       {leagueReady && league && (
-        <MilestoneModal league={league} />
+        <MilestoneModal league={league} seasonFinale={state.seasonFinale} />
       )}
 
       {/* ── Simulation Progress Spinner (CSS-only, prevents frozen-UI appearance) ── */}
@@ -1703,12 +1804,7 @@ function AppContent() {
 
       {/* ── User Game Prompt Modal ── */}
       {promptUserGame && !userGameLogs && (() => {
-        const ut = league?.teams?.find(t => t.id === league.userTeamId);
-        const weekGames = league?.schedule?.weeks?.find(w => w.week === league.week)?.games ?? [];
-        const matchup = weekGames.find(g => Number(g.home) === league.userTeamId || Number(g.away) === league.userTeamId);
-        const isHome = matchup ? Number(matchup.home) === league.userTeamId : true;
-        const oppId = matchup ? (isHome ? Number(matchup.away) : Number(matchup.home)) : null;
-        const opp = oppId != null ? league?.teams?.find(t => t.id === oppId) : null;
+        const { userTeam: ut, isHome, opponent: opp } = resolveUserWeekMatchup(league);
         return (
           <div style={{
             position: 'fixed', inset: 0,

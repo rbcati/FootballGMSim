@@ -9,7 +9,7 @@
  * Receives { league, actions } from LeagueDashboard (same shape as other tabs).
  */
 
-import React, { useMemo } from "react";
+import React, { useEffect, useMemo, useRef } from "react";
 import PlayerProfile from "./PlayerProfile";
 import PlayerProfileModalBoundary from "./PlayerProfileModalBoundary.jsx";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
@@ -26,7 +26,7 @@ import { PickGradeModal } from "../draft/PickGradeModal.jsx";
 // Re-exported for tests and other modules that imported them from Draft.jsx.
 export { normalizeIncomingDraftState, filterDraftProspectsForView } from "../draft/draftShared.js";
 
-export default function Draft({ league, actions, onNavigate = null, busy = false }) {
+export default function Draft({ league, actions, onNavigate = null, busy = false, automationPaused = false }) {
   const {
     draftState,
     enrichedDraftState,
@@ -43,6 +43,17 @@ export default function Draft({ league, actions, onNavigate = null, busy = false
     handleSimToMyPick,
     handleDraftPlayer,
   } = useDraftState({ league, actions });
+
+  // The draft room reads its state once on mount. A Sim to Season run from
+  // here changes the draft under it (picks made, or a cancel that pauses it),
+  // so re-read it when the run ends; otherwise the room shows a stale pick and
+  // its pick clock resumes on a pick that is no longer current.
+  const wasAutomationPausedRef = useRef(automationPaused);
+  useEffect(() => {
+    const wasPaused = wasAutomationPausedRef.current;
+    wasAutomationPausedRef.current = automationPaused;
+    if (wasPaused && !automationPaused) loadDraftState({ silent: true });
+  }, [automationPaused, loadDraftState]);
 
   // prepareDraftView is expensive — memoized to prevent re-running on unrelated re-renders
   const draftView = useMemo(() => prepareDraftView(league), [league]);
@@ -94,6 +105,14 @@ export default function Draft({ league, actions, onNavigate = null, busy = false
         </Card>
       )}
 
+      {!isLoading && draftState?.pausedByCancel && (
+        <div className="card" role="status" data-testid="draft-paused-banner" style={{ padding: "var(--space-3)", marginBottom: "var(--space-3)" }}>
+          {draftState.isDraftComplete
+            ? "Sim cancelled before the new season started. Every pick is in; start the season when you're ready."
+            : "Draft paused where you cancelled the sim. Use “Sim to my pick” or make a pick to continue."}
+        </div>
+      )}
+
       {/* Draft board: draft in progress */}
       {!isLoading && draftState && !draftState.isDraftComplete && (
         <ProspectTable
@@ -106,6 +125,7 @@ export default function Draft({ league, actions, onNavigate = null, busy = false
           league={league}
           actions={actions}
           disabled={actionsDisabled}
+          automationPaused={automationPaused}
         />
       )}
 

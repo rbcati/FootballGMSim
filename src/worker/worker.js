@@ -79,6 +79,8 @@ import {
   clearAllData, openDB, bulkWrite,
   Saves, configureActiveLeague, deleteLeagueDB, openGlobalDB, getActiveLeagueId,
   setReloadRequiredCallback,
+  beginDirectWriteStaging, endDirectWriteStaging, takeStagedDirectWrites,
+  markStagedDirectWrites, truncateStagedDirectWrites,
 } from '../db/index.js';
 import { reconcileLegacyTeamRosters } from '../db/teamPersistence.js';
 import { makeLeague }     from '../core/league.js';
@@ -110,6 +112,8 @@ import {
 } from '../core/contract-market.js';
 import { getTeamContextForNegotiation } from '../core/teamContext/negotiationContext.js';
 import { evaluateContractOffer } from '../core/contracts/negotiation.js';
+import { planContractExpiry } from '../core/contracts/contractExpiry.js';
+import { buildNextPlayoffRound, resolveSuperBowlResult, PlayoffBracketError, PLAYOFF_WEEKS } from '../core/playoffs/playoffBracket.js';
 import {
   hydratePlayerAgent,
   evaluateAgentNegotiation,
@@ -195,7 +199,8 @@ import {
   computeTeamSchemeFits, schemeOvrBonus, recalcTeamSchemeFit,
   OFFENSIVE_SCHEMES, DEFENSIVE_SCHEMES,
 } from '../core/scheme-core.js';
-import AiLogic from '../core/ai-logic.js';
+import AiLogic, { buildMinimumRosterContract } from '../core/ai-logic.js';
+import { getActiveCapHit as getContractCapHit } from '../core/contracts/contractObligations.js';
 import NewsEngine, { createNewsItem, addNewsItem } from '../core/news-engine.js';
 import { parseWeeklyHeadlines } from '../core/history/NewsEngine.ts';
 import { calculateAwardRaces, selectProBowlers } from '../core/awards-logic.js';
@@ -356,8 +361,10 @@ import {
   applyPositionalNeedModifiers,
 } from '../core/trades/tradePositionalNeeds.js';
 import { applyContractCapBurdenModifiers } from '../core/trades/tradeFinancialModifiers.js';
+import { signedContractWithLength } from '../core/contracts/contractYears.js';
 import {
   serializeLeagueDelta,
+  recordSentObjectFingerprints,
   serializePayloadForPost,
   buildRatingMatrix,
   buildScheduleBuffer,
@@ -449,6 +456,10 @@ function shouldForceFreshBaseline(nextPayload, prevPayload) {
  * Telemetry: logs serialization + total postMessage latency in dev mode
  * or whenever a message takes longer than 5 ms.
  */
+function postMessageToUI(type, payload = {}, id = null) {
+  return post(type, payload, id);
+}
+
 function post(type, payload = {}, id = null) {
   const t0 = performance.now();
 
@@ -489,6 +500,7 @@ function post(type, payload = {}, id = null) {
     _stateEpoch += 1;
     // Record as delta baseline so the first STATE_UPDATE can diff against it.
     _lastSentViewState = payload;
+    recordSentObjectFingerprints(payload);
 
     const teamsArr = payload.teams ?? [];
     const allPlayers = teamsArr.flatMap(t => (Array.isArray(t.roster) ? t.roster : []));
@@ -551,6 +563,53 @@ function postScoped(type, payload, scope, id = null) {
 /** Yield to the event loop so the worker stays responsive during long batches. */
 function yieldFrame() {
   return new Promise(resolve => setTimeout(resolve, 0));
+}
+
+/**
+ * Sim to Season's auto-draft runs at a pace a person can follow and cancel:
+ * at full speed the remaining picks took well under a second, so Cancel could
+ * never land mid-draft (it landed in the rollover, or after it).
+ *
+ * A fixed pace is not enough on a slow browser: the page's main thread there
+ * fell many picks behind the worker (PR #1809 round 5: "Pick 51" on screen
+ * while the worker was already committing the new season), so a Cancel the
+ * user clicked at "Pick 51" reached the worker after the rollover had been
+ * saved. The worker therefore also waits until the page reports it has shown
+ * the pick just made (SIM_BATCH_PROGRESS_SHOWN) before making the next one,
+ * up to BATCH_DRAFT_SHOWN_WAIT_MS per pick. If the page stops reporting, the
+ * run carries on at the plain pace instead of stalling.
+ *
+ * Only in a real browser worker; Node tests and soak runs keep full speed
+ * unless a test sets globalThis.__FGM_BATCH_DRAFT_PACING__.
+ */
+const BATCH_DRAFT_PICK_PACE_MS = 120;
+const BATCH_DRAFT_SHOWN_WAIT_MS = 2000;
+const BATCH_DRAFT_SHOWN_MAX_MISSES = 3;
+const IS_BROWSER_WORKER = typeof WorkerGlobalScope !== 'undefined'
+  && typeof self !== 'undefined' && self instanceof WorkerGlobalScope; // eslint-disable-line no-undef
+function batchDraftPacing() {
+  const override = globalThis.__FGM_BATCH_DRAFT_PACING__;
+  if (override) return { paceMs: Number(override.paceMs ?? 0), shownWaitMs: Number(override.shownWaitMs ?? 0) };
+  return IS_BROWSER_WORKER
+    ? { paceMs: BATCH_DRAFT_PICK_PACE_MS, shownWaitMs: BATCH_DRAFT_SHOWN_WAIT_MS }
+    : { paceMs: 0, shownWaitMs: 0 };
+}
+const sleepMs = (ms) => new Promise(resolve => setTimeout(resolve, Math.max(0, ms)));
+/** After Sim to Season's auto-draft made pick number `draftPick` (1-based count of picks made). */
+async function batchDraftPace(draftPick) {
+  const { paceMs, shownWaitMs } = batchDraftPacing();
+  await sleepMs(paceMs);
+  if (!(shownWaitMs > 0) || batchSimControl.shownMisses >= BATCH_DRAFT_SHOWN_MAX_MISSES) return;
+  const deadline = Date.now() + shownWaitMs;
+  while (batchSimControl.running && !batchSimControl.cancelRequested
+    && Number(batchSimControl.shownDraftPick ?? 0) < draftPick) {
+    if (Date.now() >= deadline) {
+      batchSimControl.shownMisses += 1;
+      return;
+    }
+    await sleepMs(15);
+  }
+  batchSimControl.shownMisses = 0;
 }
 
 /**
@@ -1999,6 +2058,11 @@ async function createUniqueLeagueId() {
  *   "Failed to store record in an IDBObjectStore: Evaluating the object store's
  *    key path did not yield a value."
  */
+/** >0 while an all-or-nothing lifecycle transition is running. */
+let atomicTransitionDepth = 0;
+/** Message of the most recent START_NEW_SEASON refusal (null on success). */
+let lastStartNewSeasonError = null;
+
 export async function flushDirty(forceFlush = false, {
   transactions = [], seasons = [], archivedPlayerStats = [], news = [],
   deferManifestUntilAfterCommit = false,
@@ -2030,6 +2094,14 @@ export async function flushDirty(forceFlush = false, {
       pendingBatchDirty = queueDirtySnapshot(pendingBatchDirty, cache.drainDirty());
       globalThis.__DYNASTY_SOAK_PENDING_DIRTY__ = pendingBatchDirty;
     }
+    return;
+  }
+
+  // Atomic lifecycle transition (see runAtomicSeasonTransition): hold every
+  // write until the rollover commits, so a failure can roll back to a save
+  // that was never touched.
+  if (atomicTransitionDepth > 0 && !forceFlush) {
+    if (cache.isDirty()) pendingBatchDirty = queueDirtySnapshot(pendingBatchDirty, cache.drainDirty());
     return;
   }
 
@@ -2910,6 +2982,7 @@ function expandSchedule(slimSchedule) {
         home: cache.getTeam(g.home),
         away: cache.getTeam(g.away),
         played: g.played ?? false,
+        ...(g.neutralSite === true ? { neutralSite: true } : {}),
       })).filter(g => g.home && g.away),
     })),
   };
@@ -3152,108 +3225,111 @@ function generatePlayoffWeek19() {
 }
 
 /**
- * After a playoff week is simulated, determine winners and generate the next
- * round's slim schedule entry.  Returns null when the Super Bowl is over.
- *
- * Round map:
- *   Week 19 → Wildcard  → produces Week 20 (Divisional)
- *   Week 20 → Divisional → produces Week 21 (Conference)
- *   Week 21 → Conference → produces Week 22 (Super Bowl)
- *   Week 22 → Super Bowl → null (season over)
- *
- * Seeding mirrors legacy/playoffs.js:
- *   Divisional: seed[0] vs seed[3], seed[1] vs seed[2] per conf (incl. bye)
- *   Conference: lower seed hosts
- *   Super Bowl: AFC conf champ vs NFC conf champ
+ * After a playoff week completes, build the next round from the AUTHORITATIVE
+ * completed games of that week in the persisted schedule (meta.schedule), not
+ * from the results of one simulation call: a user's Quick-Simmed or watched
+ * game is simulated separately and is never part of ADVANCE_WEEK's results.
+ * See core/playoffs/playoffBracket.js. Returns null after the Super Bowl and
+ * throws PlayoffBracketError on inconsistent bracket data.
  */
-function advancePlayoffBracket(results, currentWeek) {
+function advancePlayoffBracket(currentWeek) {
   const meta = ensureDynastyMeta(cache.getMeta());
-  const seeds = meta.playoffSeeds ?? {};
+  const weekEntry = (meta.schedule?.weeks ?? []).find((w) => w.week === currentWeek);
+  return buildNextPlayoffRound({ week: currentWeek, weekEntry, playoffSeeds: meta.playoffSeeds });
+}
 
-  // Build a flat teamId → { teamId, seed, conf } lookup (Object.keys returns strings)
-  const seedMap = {};
-  for (const [confKey, confSeeds] of Object.entries(seeds)) {
-    for (const s of confSeeds) {
-      seedMap[s.teamId] = { ...s, conf: s.conf !== undefined ? s.conf : Number(confKey) };
-    }
-  }
-
-  // Resolve conf for a team (seedMap first, then live cache)
-  const getConf = (teamId) => {
-    if (seedMap[teamId] !== undefined) return seedMap[teamId].conf;
-    const t = cache.getTeam(teamId);
-    return t ? t.conf : 0;
-  };
-
-  const getSeed = (teamId) => seedMap[teamId]?.seed ?? 99;
-
-  // Extract winner from a single game result (home wins ties — no ties in playoffs)
-  const getWinner = (r) => {
-    const homeScore = r.scoreHome ?? r.homeScore ?? 0;
-    const awayScore = r.scoreAway ?? r.awayScore ?? 0;
-    const rawH = r.home      ?? r.homeTeamId;
-    const rawA = r.away      ?? r.awayTeamId;
-    const hId  = Number(typeof rawH === 'object' ? rawH?.id : rawH);
-    const aId  = Number(typeof rawA === 'object' ? rawA?.id : rawA);
-    return homeScore >= awayScore ? hId : aId;
-  };
-
-  const winners = results.map(r => getWinner(r));
-  // Unique conference ids from the seeds object (as numbers)
-  const confs = [...new Set(Object.keys(seeds).map(Number))].sort();
-
-  if (currentWeek === 19) {
-    // Wildcard → Divisional (Week 20)
-    // Per conf: add the #1-seed bye + 3 WC survivors, sort by seed, then
-    // lowest-seed (1) hosts vs highest-surviving-seed (slot 3) and so on.
-    const allGames = [];
-    for (const confId of confs) {
-      const confSeeds = seeds[confId] ?? [];
-      if (confSeeds.length === 0) continue;
-
-      const byeEntry = { teamId: confSeeds[0].teamId, seed: 1, conf: confId };
-      const wcSurvivors = winners
-        .filter(tid => getConf(tid) === confId)
-        .map(tid => ({ teamId: tid, seed: getSeed(tid), conf: confId }));
-
-      const divTeams = [byeEntry, ...wcSurvivors].sort((a, b) => a.seed - b.seed);
-
-      if (divTeams.length >= 4) {
-        allGames.push({ home: divTeams[0].teamId, away: divTeams[3].teamId, played: false, round: 'divisional', conf: confId });
-        allGames.push({ home: divTeams[1].teamId, away: divTeams[2].teamId, played: false, round: 'divisional', conf: confId });
+/**
+ * Close out a completed playoff week from the persisted schedule: either build
+ * the next round, or (week 22) record the champion and move to the offseason.
+ * Shared by the normal simulation path and by a week whose only remaining game
+ * the user already played (Quick Sim / Watch), which ADVANCE_WEEK has nothing
+ * left to simulate for.
+ *
+ * @returns {Promise<{ nextWeekNum: number, seasonEndFlag: boolean, superBowl: object|null, error: Error|null }>}
+ */
+async function completePlayoffWeek({ meta, week, id }) {
+  const isSuperbowl = week === PLAYOFF_WEEKS.SUPER_BOWL;
+  try {
+    if (isSuperbowl) {
+      // ── Super Bowl just played → notify winner, transition to offseason ──────
+      const weekEntry = (cache.getMeta().schedule?.weeks ?? []).find((w) => w.week === week);
+      const sb = resolveSuperBowlResult({ weekEntry, playoffSeeds: meta.playoffSeeds });
+      // Team ids are opaque: look the bracket's ids up as stored, then as the
+      // numeric form legacy schedules use, and keep the team record's own id.
+      const champ = playoffTeamFor(sb.championId);
+      const runnerUp = playoffTeamFor(sb.runnerUpId);
+      if (!champ || !runnerUp) {
+        throw new PlayoffBracketError('Super Bowl participants are not league teams.', { championId: sb.championId, runnerUpId: sb.runnerUpId });
       }
-    }
-    return { week: 20, playoffRound: 'divisional', games: allGames };
-
-  } else if (currentWeek === 20) {
-    // Divisional → Conference (Week 21)
-    const allGames = [];
-    for (const confId of confs) {
-      const confWinners = winners
-        .filter(tid => getConf(tid) === confId)
-        .map(tid => ({ teamId: tid, seed: getSeed(tid) }))
-        .sort((a, b) => a.seed - b.seed);
-
-      if (confWinners.length >= 2) {
-        allGames.push({ home: confWinners[0].teamId, away: confWinners[1].teamId, played: false, round: 'conference', conf: confId });
+      const wId = champ.id;
+      const lId = runnerUp.id;
+      post(toUI.NOTIFICATION, { level: 'info', message: `🏆 ${champ.name} win the Super Bowl! Season complete.` });
+      await NewsEngine.logAward('SUPER_BOWL', champ);
+      const titleNews = createNewsItem('championship_won', { teamName: champ?.name, season: meta?.season, teamId: champ?.id }, week, meta?.season);
+      // ── Championship Wall: record title year on the winning team ────────────
+      const champYear = Number(meta?.year ?? meta?.season ?? 0);
+      if (champYear > 0) {
+        const champUpdated = appendChampionshipYear(champ, champYear);
+        if (champUpdated !== champ) {
+          cache.updateTeam(wId, { championshipYears: champUpdated.championshipYears });
+        }
       }
+      cache.setMeta(addNewsItem(cache.getMeta(), titleNews));
+      // ── Phase transition: playoffs → offseason_resign ─────────────────────────
+      // offseason_resign is the contract-extension window (User + AI renew
+      // expiring deals before the FA bidding phase begins).
+      // Reset currentWeek so the UI no longer shows "Week 22".
+      cache.setMeta({
+        phase: 'offseason_resign',
+        currentWeek: 0,
+        championTeamId: wId,
+        runnerUpTeamId: lId,
+        offseasonProgressionDone: false,
+        draftState: null,
+        freeAgencyState: null,
+        contractMarketMemory: {},
+      });
+      return { nextWeekNum: week + 1, seasonEndFlag: true, superBowl: sb, error: null };
     }
-    return { week: 21, playoffRound: 'conference', games: allGames };
-
-  } else if (currentWeek === 21) {
-    // Conference → Super Bowl (Week 22)
-    // AFC (confs[0]) champ hosts by convention
-    const afcChamp = winners.find(tid => getConf(tid) === confs[0]) ?? winners[0];
-    const nfcChamp = winners.find(tid => getConf(tid) === (confs[1] ?? 1)) ?? winners[1];
-    if (afcChamp !== undefined && nfcChamp !== undefined) {
-      return { week: 22, playoffRound: 'superbowl', games: [
-        { home: afcChamp, away: nfcChamp, played: false, round: 'superbowl' },
-      ]};
-    }
+    // ── Regular playoff round → advance bracket to next round ───────────────
+    const nextRound = advancePlayoffBracket(week);
+    const sched = cache.getMeta().schedule ?? { weeks: [] };
+    // Idempotent: a round is generated once; re-processing never duplicates it.
+    if (!sched.weeks.find((w) => w.week === nextRound.week)) sched.weeks.push(nextRound);
+    cache.setMeta({ currentWeek: nextRound.week, schedule: sched });
+    return { nextWeekNum: nextRound.week, seasonEndFlag: false, superBowl: null, error: null };
+  } catch (error) {
+    if (!(error instanceof PlayoffBracketError)) throw error;
+    // Never guess a bracket: stop on this week with an explicit, diagnosable error.
+    console.error('[Worker] Playoff bracket error:', error.message, error.details);
+    post(toUI.ERROR, { message: `Playoff bracket error after week ${week}: ${error.message}`, details: error.details ?? null }, id);
+    return { nextWeekNum: week, seasonEndFlag: false, superBowl: null, error };
   }
+}
 
-  // currentWeek === 22 (Super Bowl just played) or unexpected state → season over
-  return null;
+/** WEEK_COMPLETE row for the authoritative Super Bowl result. */
+/** Team record for an opaque bracket id: as stored, then the legacy numeric form. */
+function playoffTeamFor(ref) {
+  return cache.getTeam(ref) ?? (Number.isFinite(Number(ref)) ? cache.getTeam(Number(ref)) : null);
+}
+
+function superBowlWeekCompleteRow(sb, seasonId) {
+  const home = playoffTeamFor(sb.homeId);
+  const away = playoffTeamFor(sb.awayId);
+  return {
+    gameId: sb.gameId ?? buildCanonicalGameId({ seasonId, week: PLAYOFF_WEEKS.SUPER_BOWL, homeId: sb.homeId, awayId: sb.awayId }),
+    seasonId,
+    week: PLAYOFF_WEEKS.SUPER_BOWL,
+    // Ids as the team records store them (opaque ids are never coerced).
+    homeId: home?.id ?? sb.homeId,
+    awayId: away?.id ?? sb.awayId,
+    homeName: home?.name ?? '?',
+    awayName: away?.name ?? '?',
+    homeScore: sb.homeScore,
+    awayScore: sb.awayScore,
+    recapText: null,
+    teamDriveStats: null,
+  };
 }
 
 // ── Handler: ADVANCE_WEEK ─────────────────────────────────────────────────────
@@ -3325,6 +3401,7 @@ async function handleAdvanceWeek(payload, id, operationScope = null) {
       includeUserTeam: batchSim,
       transactionSink: preseasonTransactions,
       releasedPlayerIdsByTeam: preseasonReleasedPlayerIds,
+      searchMaxStates: rolloverCompletionSearchBudget(batchSim),
     });
 
     // AI cap management: bring every AI team legally under the LIVE cap using the
@@ -3360,6 +3437,7 @@ async function handleAdvanceWeek(payload, id, operationScope = null) {
         includeUserTeam: batchSim,
         transactionSink: preseasonTransactions,
         releasedPlayerIdsByTeam: preseasonReleasedPlayerIds,
+        searchMaxStates: rolloverCompletionSearchBudget(batchSim),
       });
     }
     if (reconciliation.failures.length > 0) {
@@ -3603,6 +3681,25 @@ async function handleAdvanceWeek(payload, id, operationScope = null) {
 
   // ── DEFENSIVE: If no games found for this week, bail without marking played ──
   if (league._weekGames.length === 0) {
+    // A playoff week whose remaining game(s) the user already played (Quick
+    // Sim / Watch), e.g. a Super Bowl featuring the user's team: nothing is
+    // left to simulate, but the round must still be completed.
+    const playedWeek = (meta.schedule?.weeks ?? []).find((w) => w.week === week);
+    if (meta.phase === 'playoffs' && (playedWeek?.games?.length ?? 0) > 0 && playedWeek.games.every((g) => g.played === true)) {
+      const completion = await completePlayoffWeek({ meta, week, id });
+      const completedRows = completion.superBowl ? [superBowlWeekCompleteRow(completion.superBowl, seasonId)] : [];
+      await flushDirty();
+      postScoped(toUI.WEEK_COMPLETE, {
+        week,
+        results:    completedRows,
+        standings:  buildStandings(),
+        nextWeek:   completion.nextWeekNum,
+        phase:      cache.getPhase(),
+        isSeasonOver: completion.seasonEndFlag,
+      }, simulationScope, id);
+      post(toUI.STATE_UPDATE, buildViewState());
+      return;
+    }
     console.warn(`[Worker] ADVANCE_WEEK: No unplayed games found for week ${week}. Skipping.`);
     postScoped(toUI.WEEK_COMPLETE, {
       week,
@@ -3785,7 +3882,6 @@ async function handleAdvanceWeek(payload, id, operationScope = null) {
   const TOTAL_REG_WEEKS    = 18;
   const isRegSeasonEnd     = meta.phase === 'regular' && week >= TOTAL_REG_WEEKS;
   const isPlayoffWeek      = meta.phase === 'playoffs';
-  const isSuperbowl        = isPlayoffWeek && week === 22;
 
   // Mark all games in the just-simulated week as played
   // (scores were already written into the slim schedule by applyGameResultToCache)
@@ -3798,6 +3894,7 @@ async function handleAdvanceWeek(payload, id, operationScope = null) {
 
   let nextWeekNum   = week + 1;   // may be overridden below
   let seasonEndFlag = false;
+  let playoffCompletion = null;
 
   if (isRegSeasonEnd) {
     // ── Regular season complete → generate Wildcard bracket ─────────────────
@@ -3812,63 +3909,12 @@ async function handleAdvanceWeek(payload, id, operationScope = null) {
     });
     nextWeekNum = 19;
 
-  } else if (isSuperbowl) {
-    // ── Super Bowl just played → notify winner, transition to offseason ──────
-    seasonEndFlag = true;
-    // Find and announce the champion
-    let sbChampId = null;
-    let sbRunnerUpId = null;
-    if (results.length > 0) {
-      const sbR = results[0];
-      const hScore = sbR.scoreHome ?? sbR.homeScore ?? 0;
-      const aScore = sbR.scoreAway ?? sbR.awayScore ?? 0;
-      const rawW   = hScore >= aScore ? (sbR.home ?? sbR.homeTeamId) : (sbR.away ?? sbR.awayTeamId);
-      const rawL   = hScore >= aScore ? (sbR.away ?? sbR.awayTeamId) : (sbR.home ?? sbR.homeTeamId);
-      const wId    = Number(typeof rawW === 'object' ? rawW?.id : rawW);
-      const lId    = Number(typeof rawL === 'object' ? rawL?.id : rawL);
-      const champ  = cache.getTeam(wId);
-      const runner = cache.getTeam(lId);
-      if (champ) {
-        sbChampId = wId;
-        if (runner && Number.isFinite(lId)) sbRunnerUpId = lId;
-        post(toUI.NOTIFICATION, { level: 'info', message: `🏆 ${champ.name} win the Super Bowl! Season complete.` });
-        await NewsEngine.logAward('SUPER_BOWL', champ);
-        const titleNews = createNewsItem('championship_won', { teamName: champ?.name, season: meta?.season, teamId: champ?.id }, week, meta?.season);
-        // ── Championship Wall: record title year on the winning team ────────────
-        const champYear = Number(meta?.year ?? meta?.season ?? 0);
-        if (champYear > 0 && Number.isFinite(wId)) {
-          const champUpdated = appendChampionshipYear(champ, champYear);
-          if (champUpdated !== champ) {
-            cache.updateTeam(wId, { championshipYears: champUpdated.championshipYears });
-          }
-        }
-        cache.setMeta(addNewsItem(cache.getMeta(), titleNews));
-      }
-    }
-    // ── Phase transition: playoffs → offseason_resign ─────────────────────────
-    // offseason_resign is the contract-extension window (User + AI renew
-    // expiring deals before the FA bidding phase begins).
-    // Reset currentWeek so the UI no longer shows "Week 22".
-  cache.setMeta({
-      phase: 'offseason_resign',
-      currentWeek: 0,
-      championTeamId: sbChampId,
-      runnerUpTeamId: sbRunnerUpId,
-      offseasonProgressionDone: false,
-      draftState: null,
-      freeAgencyState: null,
-      contractMarketMemory: {},
-    });
-
   } else if (isPlayoffWeek) {
-    // ── Regular playoff round → advance bracket to next round ───────────────
-    const nextRound = advancePlayoffBracket(results, week);
-    if (nextRound) {
-      const sched = cache.getMeta().schedule ?? { weeks: [] };
-      if (!sched.weeks.find(w => w.week === nextRound.week)) sched.weeks.push(nextRound);
-      cache.setMeta({ currentWeek: nextRound.week, schedule: sched });
-      nextWeekNum = nextRound.week;
-    }
+    // Super Bowl (week 22) or another playoff round: derived from the persisted
+    // schedule, which includes the user's separately simulated game.
+    playoffCompletion = await completePlayoffWeek({ meta, week, id });
+    nextWeekNum = playoffCompletion.nextWeekNum;
+    seasonEndFlag = playoffCompletion.seasonEndFlag;
 
   } else {
     // ── Normal regular-season week ────────────────────────────────────────────
@@ -4740,6 +4786,13 @@ async function handleAdvanceWeek(payload, id, operationScope = null) {
     };
   });
 
+  // The Super Bowl may have been the user's game (simulated by WATCH_GAME),
+  // which this call's results do not contain: report the authoritative result.
+  const sbResult = playoffCompletion?.superBowl ?? null;
+  if (sbResult && !gameResults.some((r) => String(r.homeId) === String(sbResult.homeId) && String(r.awayId) === String(sbResult.awayId))) {
+    gameResults.push(superBowlWeekCompleteRow(sbResult, seasonId));
+  }
+
   postScoped(toUI.WEEK_COMPLETE, {
     week,
     results:    gameResults,
@@ -4780,7 +4833,8 @@ function buildLeagueForSim(schedule, week, seasonId) {
       const home = teamsWithRosters.find(t => t.id === g.home?.id || t.id === g.home);
       const away = teamsWithRosters.find(t => t.id === g.away?.id || t.id === g.away);
       if (!home || !away) return null;
-      return { home, away, week, year: meta.year };
+      // The Super Bowl is played at a neutral site: no home-field advantage.
+      return { home, away, week, year: meta.year, ...(g.neutralSite === true ? { neutralSite: true } : {}) };
     })
     .filter(Boolean);
 
@@ -4822,7 +4876,7 @@ function buildLeagueForSim(schedule, week, seasonId) {
   return leagueObj;
 }
 
-function buildWeekMatchupsFromLeague(league, meta, week, opts = {}) {
+export function buildWeekMatchupsFromLeague(league, meta, week, opts = {}) {
   const matchups = [];
   const migratedPlayers = [];
 
@@ -4877,6 +4931,8 @@ function buildWeekMatchupsFromLeague(league, meta, week, opts = {}) {
       }),
       homeTeamId: Number(game?.home?.id),
       awayTeamId: Number(game?.away?.id),
+      // Neutral-site games (the Super Bowl) carry no per-game home edge.
+      ...(game?.neutralSite === true ? { neutralSite: true } : {}),
       homeSchemeFit: homeUnits.schemeFit,
       homeOffense: homeUnits.offense,
       homeDefense: homeUnits.defense,
@@ -5534,6 +5590,9 @@ async function handleSimToWeek({ targetWeek }, id) {
 async function handleSimToPhase({ targetPhase }, id) {
   const simulationScope = captureCurrentSimulationScope();
   const __simProfileToken = offseasonProfiler.start('lifecycle.SIM_TO_PHASE', { targetPhase });
+  // A Cancel sent while this request waited in the queue applies to it only.
+  const cancelledWhileQueued = queuedSimToPhaseCancel;
+  queuedSimToPhaseCancel = false;
   try {
   if (batchSimControl.running) {
     postScoped(toUI.SIM_BATCH_STATUS, {
@@ -5547,19 +5606,28 @@ async function handleSimToPhase({ targetPhase }, id) {
   }
   const meta = ensureDynastyMeta(cache.getMeta());
   if (!meta) { post(toUI.ERROR, { message: 'No league loaded' }, id); return; }
+  if (cancelledWhileQueued) {
+    // Cancelled before it started: nothing runs, nothing changes.
+    postScoped(toUI.SIM_BATCH_STATUS, { status: 'cancelled', targetPhase, stage: meta.phase }, simulationScope);
+    post(toUI.FULL_STATE, buildViewState(), id);
+    return;
+  }
+  clearDraftPause();
 
-  // Map target phases to stop conditions
-  const PHASE_TARGETS = {
-    playoffs:   (m) => m.phase === 'playoffs',
-    offseason:  (m) => m.phase === 'offseason_resign' || m.phase === 'offseason',
-    preseason:  (m) => m.phase === 'preseason',
-    regular:    (m) => m.phase === 'regular',
+  // Map target phases to stop conditions: a fixed switch, not a lookup keyed
+  // by the caller-supplied name.
+  const resolveTarget = (phase) => {
+    switch (phase) {
+      case 'playoffs':  return (m) => m.phase === 'playoffs';
+      case 'offseason': return (m) => m.phase === 'offseason_resign' || m.phase === 'offseason';
+      case 'preseason': return (m) => m.phase === 'preseason';
+      case 'regular':   return (m) => m.phase === 'regular';
+      default:          return null;
+    }
   };
-
-  const hasTarget = Object.prototype.hasOwnProperty.call(PHASE_TARGETS, targetPhase);
-  const resolvedTarget = hasTarget ? PHASE_TARGETS[targetPhase] : null;
+  const resolvedTarget = resolveTarget(targetPhase);
   if (typeof resolvedTarget !== 'function') {
-    post(toUI.ERROR, { message: `Unknown target phase: ${targetPhase}` }, id);
+    post(toUI.ERROR, { message: `Unknown target phase: ${String(targetPhase)}` }, id);
     return;
   }
   const isTarget = resolvedTarget;
@@ -5600,8 +5668,13 @@ async function handleSimToPhase({ targetPhase }, id) {
     targetPhase,
     stage: meta.phase,
     simulationScope,
+    shownDraftPick: 0,
+    shownMisses: 0,
   };
   postScoped(toUI.SIM_BATCH_STATUS, { status: 'running', targetPhase, stage: meta.phase }, simulationScope);
+  const simSessionBeforeBatch = Object.prototype.hasOwnProperty.call(meta, 'simSession')
+    ? { present: true, value: JSON.parse(JSON.stringify(meta.simSession ?? null)) }
+    : { present: false, value: undefined };
   await persistSimSession({
     ...(buildSimSessionPatch({ targetPhase, stage: meta.phase, checkpoint: 'start' }).simSession),
   });
@@ -5667,6 +5740,14 @@ async function handleSimToPhase({ targetPhase }, id) {
           iterations,
           { force: true },
         );
+        // The draft stage ends with the season rollover. Run both as one
+        // all-or-nothing transition: if the rollover refuses (e.g. a team is
+        // below the 53-player minimum) nothing from the auto-draft is kept.
+        const atomicDraftSnapshot = snapshotLifecyclePersistenceState();
+        atomicTransitionDepth += 1;
+        beginDirectWriteStaging();
+        let atomicDraftCommitted = false;
+        try {
         await offseasonProfiler.measure('stage.draft.ensure-state', {}, () => handleStartDraft({}, null));
         validateLeagueFlowState({ stage: 'draft_setup', requireDraftState: true });
         await maybePersistSimSession(
@@ -5680,12 +5761,19 @@ async function handleSimToPhase({ targetPhase }, id) {
           if (batchSimControl.cancelRequested) break;
           const draftMeta = cache.getMeta();
           const ds = draftMeta.draftState;
-          if (!ds || ds.currentPickIndex >= (ds.picks?.length ?? 0)) {
+          if (!ds) {
+            draftDone = true;
+          } else if (ds.currentPickIndex >= (ds.picks?.length ?? 0)) {
+            // Every pick is made but the rollover has not run (a Cancel
+            // stopped it): handleSimDraftPick runs just the rollover.
+            const rolloverResult = await handleSimDraftPick({ [SIM_TO_PHASE_DRAFT_CONTEXT]: targetPhase === 'preseason' }, null);
+            if (rolloverResult?.cancelled) break;
             draftDone = true;
           } else {
             const beforeDraftStep = captureDraftProgressState(cache.getMeta());
             const draftStepResult = await offseasonProfiler.measure('stage.draft.pick-batch', { draftGuard }, () => handleSimDraftPick({ [SIM_TO_PHASE_DRAFT_CONTEXT]: targetPhase === 'preseason' }, null));
             const afterDraftStep = captureDraftProgressState(cache.getMeta());
+            if (draftStepResult?.cancelled) break;
             if (!draftBatchMadeProgress(beforeDraftStep, afterDraftStep, draftStepResult)) {
               throw createDraftNoProgressError(beforeDraftStep, afterDraftStep, draftStepResult);
             }
@@ -5693,20 +5781,50 @@ async function handleSimToPhase({ targetPhase }, id) {
           draftGuard++;
           await yieldFrame();
         }
-        if (batchSimControl.cancelRequested) {
+        if (batchSimControl.cancelRequested && cache.getMeta()?.phase !== 'draft') {
+          // The Cancel came after the new season was saved: too late to stop.
+          post(toUI.NOTIFICATION, { level: 'info', message: 'Cancel came too late: the new season had already been saved.' });
+        }
+        if (batchSimControl.cancelRequested && cache.getMeta()?.phase === 'draft') {
+          // Cancel is a user abort ("stop here"), not a failure: KEEP the picks
+          // already made, as before atomic transitions existed. End the stage
+          // and commit everything (the cache's deferred draft progress plus
+          // the held transaction/news rows) through the same forced flush the
+          // rollover commit uses. atomicDraftSnapshot is deliberately not
+          // restored and is discarded with this scope. The league stays in
+          // the draft phase so the user can resume the remaining picks.
+          // The draft stays paused where the user stopped it: the draft room
+          // does not resume CPU picks until the user sims or picks again.
+          const cancelledDraft = cache.getMeta()?.draftState;
+          if (cancelledDraft) cache.setMeta({ draftState: { ...cancelledDraft, pausedByCancel: true } });
+          const held = endDirectWriteStaging();
+          await flushDirty(true, { transactions: held.transactions, news: held.news });
           postScoped(toUI.SIM_BATCH_STATUS, {
             status: 'cancelled',
             targetPhase,
             stage: 'draft',
           }, simulationScope);
-          if (typeof globalThis !== 'undefined' && globalThis.__FOOTBALL_GM_LITE_BATCH_SIM__) {
-            await flushDirty(true);
-          }
           recordDynastySoakBatchProfile(iterations, isTarget(cache.getMeta()));
           post(toUI.FULL_STATE, buildViewState(), id);
           return;
         }
         validateLeagueFlowState({ stage: 'draft_execution', requireDraftState: false });
+        if (cache.getMeta()?.phase === 'draft') {
+          const reason = lastStartNewSeasonError ?? 'The season rollover did not complete.';
+          const rollbackError = new Error(`${reason} The draft and rollover were rolled back; your save is unchanged.`);
+          rollbackError.atomicRollback = true;
+          throw rollbackError;
+        }
+        atomicDraftCommitted = true;
+        } catch (atomicErr) {
+          restoreLifecyclePersistenceState(atomicDraftSnapshot);
+          endDirectWriteStaging();
+          if (!atomicErr?.atomicRollback) atomicErr.atomicRollback = true;
+          throw atomicErr;
+        } finally {
+          atomicTransitionDepth = Math.max(0, atomicTransitionDepth - 1);
+          if (atomicDraftCommitted) endDirectWriteStaging();
+        }
       } else {
         // Unknown phase — break to prevent infinite loop
         break;
@@ -5731,18 +5849,34 @@ async function handleSimToPhase({ targetPhase }, id) {
     recordDynastySoakBatchProfile(iterations, isTarget(cache.getMeta()));
     post(toUI.FULL_STATE, buildViewState(), id);
   } catch (error) {
-    await persistSimSession({
-      status: 'failed',
-      targetPhase,
-      stage: cache.getMeta()?.phase ?? null,
-      checkpoint: 'error',
-      lastError: error?.message ?? 'Unknown simulation error',
-    });
+    // A rolled-back atomic transition leaves the save exactly as it was, so
+    // it must not persist the sim-session failure marker either.
+    if (!error?.atomicRollback) {
+      await persistSimSession({
+        status: 'failed',
+        targetPhase,
+        stage: cache.getMeta()?.phase ?? null,
+        checkpoint: 'error',
+        lastError: error?.message ?? 'Unknown simulation error',
+      });
+    }
     if (typeof globalThis !== 'undefined' && globalThis.__FOOTBALL_GM_LITE_BATCH_SIM__) {
       await flushDirty(true);
     }
     postScoped(toUI.SIM_BATCH_STATUS, { status: 'failed', targetPhase, stage: cache.getMeta()?.phase ?? null }, simulationScope);
-    post(toUI.NOTIFICATION, { level: 'warn', message: `Simulation paused: ${error?.message ?? 'unknown error'}. You can retry or cancel.` });
+    post(toUI.NOTIFICATION, { level: 'warn', message: error?.atomicRollback
+      ? `Sim to Season stopped: ${error?.message ?? 'the rollover failed'}`
+      : `Simulation paused: ${error?.message ?? 'unknown error'}. You can retry or cancel.` });
+    // Surface the refusal as an explicit error banner; the FULL_STATE below
+    // resynchronises the UI with the restored (unchanged) save.
+    if (error?.atomicRollback) {
+      // The batch's own progress marker is not league state: put it back the
+      // way it was so the rolled-back save is identical to the pre-attempt one.
+      if (simSessionBeforeBatch.present) cache.setMeta({ simSession: simSessionBeforeBatch.value });
+      else cache.deleteMetaKey('simSession');
+      try { await flushDirty(true); } catch (restoreErr) { console.warn('[Worker] rollback marker restore failed:', restoreErr?.message); }
+      post(toUI.ERROR, { message: error.message, atomicRollback: true });
+    }
     recordDynastySoakBatchProfile(iterations, isTarget(cache.getMeta()));
     post(toUI.FULL_STATE, buildViewState(), id);
   } finally {
@@ -5752,6 +5886,8 @@ async function handleSimToPhase({ targetPhase }, id) {
       targetPhase: null,
       stage: null,
       simulationScope: null,
+      shownDraftPick: 0,
+      shownMisses: 0,
     };
   }
   } finally {
@@ -7325,7 +7461,8 @@ async function handleSetUserTeam({ teamId }, id) {
 
 // ── Handler: SIGN_PLAYER ──────────────────────────────────────────────────────
 
-async function handleSignPlayer({ playerId, teamId, contract }, id) {
+async function handleSignPlayer({ playerId, teamId, contract: rawContract }, id) {
+  const contract = signedContractWithLength(rawContract);
   const teamCtx = resolveTeamContext(teamId);
   if (!teamCtx.ok) { post(toUI.ERROR, { message: teamCtx.message }, id); return; }
   const { meta, teamId: resolvedTeamId, team } = teamCtx;
@@ -7550,8 +7687,10 @@ function syncPendingOfferLedger({ day = null, emitNotifications = false } = {}) 
   return { accepted, rejected, expired };
 }
 
-async function finalizeFreeAgencySigning(player, offer, liveMeta) {
-  if (!player || !offer) return null;
+async function finalizeFreeAgencySigning(player, rawOffer, liveMeta) {
+  if (!player || !rawOffer) return null;
+  // Commit the agreed term: a fresh deal's remaining length is its full term.
+  const offer = { ...rawOffer, contract: signedContractWithLength(rawOffer.contract) };
   const signingTeamId = Number(offer.teamId);
   const signingTeam = cache.getTeam(signingTeamId);
   if (!signingTeam) return null;
@@ -8433,7 +8572,7 @@ async function handleHireStaffMember({ teamId, roleKey, candidate }, id) {
   const team = cache.getTeam(Number.isFinite(numId) ? numId : Number(getSafeMeta()?.userTeamId));
   if (!team) return post(toUI.ERROR, { message: 'Team not found for staff hire' }, id);
   const staff = ensureTeamStaff(team, { year: Number(getSafeMeta()?.year ?? 2025) });
-  if (!roleKey || !(roleKey in staff)) return post(toUI.ERROR, { message: 'Invalid staff role' }, id);
+  if (typeof roleKey !== 'string' || !Object.prototype.hasOwnProperty.call(staff ?? {}, roleKey)) return post(toUI.ERROR, { message: 'Invalid staff role' }, id);
   const nextMember = candidate ? { ...candidate, roleKey, continuity: { teamId: team.id, sinceYear: Number(getSafeMeta()?.year ?? 2025), tenureYears: 0 } } : null;
   if (!nextMember) return post(toUI.ERROR, { message: 'Missing staff candidate' }, id);
   const hardCap = Number(getLeagueSetting('salaryCap', Constants.SALARY_CAP.HARD_CAP));
@@ -8465,7 +8604,7 @@ async function handleFireStaffMember({ teamId, roleKey }, id) {
   const team = cache.getTeam(Number.isFinite(numId) ? numId : Number(getSafeMeta()?.userTeamId));
   if (!team) return post(toUI.ERROR, { message: 'Team not found for staff fire' }, id);
   const staff = ensureTeamStaff(team, { year: Number(getSafeMeta()?.year ?? 2025) });
-  if (!roleKey || !(roleKey in staff)) return post(toUI.ERROR, { message: 'Invalid staff role' }, id);
+  if (typeof roleKey !== 'string' || !Object.prototype.hasOwnProperty.call(staff ?? {}, roleKey)) return post(toUI.ERROR, { message: 'Invalid staff role' }, id);
   const firedName = staff?.[roleKey]?.name ?? 'Staff member';
   staff[roleKey] = null;
   staff.marketHistory = [{ week: Number(getSafeMeta()?.currentWeek ?? 1), year: Number(getSafeMeta()?.year ?? 2025), action: 'fire', roleKey, name: firedName }, ...(staff.marketHistory ?? [])].slice(0, 30);
@@ -8480,8 +8619,9 @@ async function handleNegotiateStaffContract({ teamId, roleKey, ask }, id) {
   const team = cache.getTeam(Number.isFinite(numId) ? numId : Number(getSafeMeta()?.userTeamId));
   if (!team) return post(toUI.ERROR, { message: 'Team not found for staff negotiation' }, id);
   const staff = ensureTeamStaff(team, { year: Number(getSafeMeta()?.year ?? 2025) });
-  const member = staff?.[roleKey];
-  if (!member) return post(toUI.ERROR, { message: 'No staff member in selected role.' }, id);
+  // Only the team's own staff roles: never an inherited key like "__proto__".
+  const member = (typeof roleKey === 'string' && Object.prototype.hasOwnProperty.call(staff ?? {}, roleKey)) ? staff[roleKey] : null;
+  if (!member || typeof member !== 'object') return post(toUI.ERROR, { message: 'No staff member in selected role.' }, id);
   const hardCap = Number(getLeagueSetting('salaryCap', Constants.SALARY_CAP.HARD_CAP));
   const result = negotiateContract({
     member,
@@ -8717,17 +8857,34 @@ async function handleGetExtensionAsk({ playerId }, id) {
   post(toUI.EXTENSION_ASK, { ask }, id);
 }
 
-async function handleExtendContract({ playerId, teamId, contract }, id) {
-  const teamCtx = resolveTeamContext(teamId);
-  if (!teamCtx.ok) { post(toUI.ERROR, { message: teamCtx.message }, id); return; }
-  const { teamId: resolvedTeamId, team } = teamCtx;
-
-  const player = cache.getPlayer(playerId);
-  if (!player) { post(toUI.ERROR, { message: 'Player not found' }, id); return; }
-
-  const meta = ensureDynastyMeta(cache.getMeta());
+/**
+ * Single authority for whether the worker will accept a set of extension
+ * terms. Pure with respect to the cache (it never writes); both the preview
+ * quote (GET_EXTENSION_QUOTE) and the commit (EXTEND_CONTRACT) use it, so the
+ * terms the Re-signing Center shows are exactly the terms that will commit.
+ */
+// calculateExtensionDemand() draws its term length and market value from the
+// global RNG, so every call returned a different "requested" contract. The
+// Re-signing Center quote and the Confirm click therefore evaluated different
+// demands and identical terms could be accepted once and refused the next
+// time. One demand is now fixed per player for the current season and ratings
+// (the valuation itself is unchanged).
+const extensionDemandMemo = new Map();
+function getExtensionDemand(player, meta) {
   const inflationMult = getSalaryInflationMultiplier(meta?.economy ?? {});
-  const requested = inflateContract(calculateExtensionDemand(player, meta?.difficulty ?? 'Normal') ?? {}, inflationMult);
+  const key = [
+    String(player?.id), meta?.currentSeasonId ?? meta?.season ?? '', meta?.phase === 'offseason_resign' ? 'resign' : 'season',
+    player?.ovr ?? '', player?.age ?? '', player?.pos ?? '', meta?.difficulty ?? 'Normal', inflationMult,
+  ].join('|');
+  if (!extensionDemandMemo.has(key)) {
+    if (extensionDemandMemo.size > 5000) extensionDemandMemo.clear();
+    extensionDemandMemo.set(key, inflateContract(calculateExtensionDemand(player, meta?.difficulty ?? 'Normal') ?? {}, inflationMult));
+  }
+  return { ...extensionDemandMemo.get(key) };
+}
+
+function evaluateExtensionTerms({ player, team, resolvedTeamId, contract, meta }) {
+  const requested = getExtensionDemand(player, meta);
   const offeredAnnual = Number(contract?.baseAnnual ?? 0);
   const offeredYears = Number(contract?.yearsTotal ?? contract?.years ?? 0);
   const offeredGuarantee = Number(contract?.guaranteedPct ?? 0);
@@ -8740,52 +8897,140 @@ async function handleExtendContract({ playerId, teamId, contract }, id) {
   if ((team?.wins ?? 0) >= 10) reasons.push('contender status');
   if ((player.schemeFit ?? 60) < 55) reasons.push('scheme uncertainty');
 
-  const inSeason = ['regular', 'preseason', 'playoffs'].includes(ensureDynastyMeta(cache.getMeta())?.phase);
+  const base = { requested, reasons, offeredAnnual, offeredYears, offeredGuarantee, annualGap, agentResult: null };
+  const inSeason = ['regular', 'preseason', 'playoffs'].includes(meta?.phase);
   const contractPersonality = contractPersonalityModifier(player.personalityProfile ?? ensurePersonalityProfile(player));
   if (inSeason && ((player.personality?.moneyPriority ?? 0.6) > 0.75 || contractPersonality.inSeasonNegotiationPenalty > 0)) {
-    post(toUI.EXTENSION_RESPONSE, { status: 'declined', reason: 'Won\'t negotiate in-season', reasons }, id);
-    return;
+    return { ...base, status: 'declined', code: 'IN_SEASON', reason: 'Won\'t negotiate in-season' };
   }
 
   // ── Agent negotiation overlay ─────────────────────────────────────────────
-  {
-    const agentSeason   = Number(meta?.currentSeasonId ?? meta?.season ?? 0);
-    const allTeams      = cache.getAllTeams();
-    const sortedTeams   = [...allTeams].sort((a, b) => (b.wins ?? 0) - (a.wins ?? 0));
-    const rankIdx       = sortedTeams.findIndex(t => Number(t.id) === Number(resolvedTeamId));
-    const teamPowerRank = rankIdx >= 0 ? rankIdx + 1 : 16;
-    const agentResult   = evaluateAgentNegotiation({
-      player,
-      offer:              { salary: offeredAnnual },
-      baseFairMarketValue: Number(requested?.baseAnnual ?? 0),
-      teamContext:        { teamPowerRankPosition: teamPowerRank },
-      currentSeason:      agentSeason,
-    });
-    if (agentResult.updatedPlayer?.negotiationState !== player?.negotiationState) {
-      cache.updatePlayer(playerId, { negotiationState: agentResult.updatedPlayer.negotiationState });
-    }
-    if (!agentResult.accepted) {
-      post(toUI.EXTENSION_RESPONSE, {
-        status:       'declined',
-        reason:       agentResult.feedbackText ?? 'Agent rejected the offer',
-        reasons:      [agentResult.rationale ?? ''].filter(Boolean),
-        rejectionCode: agentResult.rejectionCode,
-        agentFeedback: agentResult.feedbackText,
-      }, id);
-      return;
-    }
+  const agentSeason   = Number(meta?.currentSeasonId ?? meta?.season ?? 0);
+  const sortedTeams   = [...cache.getAllTeams()].sort((a, b) => (b.wins ?? 0) - (a.wins ?? 0));
+  const rankIdx       = sortedTeams.findIndex(t => Number(t.id) === Number(resolvedTeamId));
+  const teamPowerRank = rankIdx >= 0 ? rankIdx + 1 : 16;
+  const agentResult   = evaluateAgentNegotiation({
+    player,
+    offer:              { salary: offeredAnnual },
+    baseFairMarketValue: Number(requested?.baseAnnual ?? 0),
+    teamContext:        { teamPowerRankPosition: teamPowerRank },
+    currentSeason:      agentSeason,
+  });
+  base.agentResult = agentResult;
+  if (!agentResult.accepted) {
+    return {
+      ...base,
+      status: 'declined',
+      code: agentResult.rejectionCode ?? 'AGENT_REJECTED',
+      reason: agentResult.feedbackText ?? 'Agent rejected the offer',
+      agentReasons: [agentResult.rationale ?? ''].filter(Boolean),
+    };
   }
-  // ── End agent overlay ─────────────────────────────────────────────────────
 
   if (annualGap >= -0.2 && yearsGap >= -1 && offeredGuarantee >= 0.45) {
     const newCapHit = (contract.baseAnnual || 0) + ((contract.signingBonus || 0) / (contract.yearsTotal || 1));
     const currentCapHit = player.contract ? ((player.contract.baseAnnual || 0) + ((player.contract.signingBonus || 0) / (player.contract.yearsTotal || 1))) : 0;
     const diff = newCapHit - currentCapHit;
     if (diff > (team.capRoom || 0)) {
-      post(toUI.EXTENSION_RESPONSE, { status: 'declined', reason: `Cap room short by $${diff.toFixed(1)}M`, reasons }, id);
-      return;
+      return {
+        ...base,
+        status: 'declined',
+        code: 'CAP_ROOM',
+        capHitDelta: diff,
+        reason: `Cap room short by $${(diff - (team.capRoom || 0)).toFixed(1)}M (extension adds $${diff.toFixed(1)}M, room is $${Number(team.capRoom || 0).toFixed(1)}M)`,
+      };
     }
+    return { ...base, status: 'accepted', capHitDelta: diff };
+  }
+  return { ...base, status: 'counter' };
+}
 
+// ── Handler: GET_EXTENSION_QUOTE ─────────────────────────────────────────────
+// Returns the cheapest terms (at or above the player's extension demand) that
+// evaluateExtensionTerms will accept right now, or the exact reason no terms
+// can be committed (cap room, frozen negotiations, ring-chaser refusal, …).
+async function handleGetExtensionQuote({ playerId, teamId }, id) {
+  const teamCtx = resolveTeamContext(teamId);
+  if (!teamCtx.ok) { post(toUI.ERROR, { message: teamCtx.message }, id); return; }
+  const { teamId: resolvedTeamId, team } = teamCtx;
+  const player = cache.getPlayer(playerId);
+  if (!player) { post(toUI.ERROR, { message: 'Player not found' }, id); return; }
+  if (String(player.teamId) !== String(resolvedTeamId)) {
+    post(toUI.EXTENSION_QUOTE, { playerId, canCommit: false, blockReason: `${player.name ?? 'This player'} is no longer on your roster.` }, id);
+    return;
+  }
+  const meta = ensureDynastyMeta(cache.getMeta());
+  const requested = getExtensionDemand(player, meta);
+  const years = Math.max(1, Math.round(Number(requested?.yearsTotal ?? requested?.years ?? 2)));
+  let terms = {
+    years,
+    yearsTotal: years,
+    baseAnnual: Math.ceil(Number(requested?.baseAnnual ?? 1) * 10) / 10,
+    signingBonus: Math.round(Number(requested?.signingBonus ?? 0) * 10) / 10,
+    guaranteedPct: Math.max(0.45, Number(requested?.guaranteedPct ?? 0.5)),
+  };
+  let evaluation = null;
+  for (let step = 0; step < 80; step += 1) {
+    evaluation = evaluateExtensionTerms({ player, team, resolvedTeamId, contract: terms, meta });
+    if (evaluation.status === 'accepted') break;
+    if (evaluation.status === 'declined' && evaluation.code === 'BELOW_EXPECTED') {
+      const nextAnnual = Math.max(terms.baseAnnual + 0.1, Number(evaluation.agentResult?.expectedSalary ?? 0), terms.baseAnnual * 1.03);
+      terms = { ...terms, baseAnnual: Math.ceil(nextAnnual * 10) / 10 };
+      continue;
+    }
+    if (evaluation.status === 'counter') {
+      terms = { ...terms, baseAnnual: Math.ceil((Math.max(terms.baseAnnual, Number(requested?.baseAnnual ?? 0)) + 0.1) * 10) / 10 };
+      continue;
+    }
+    break;
+  }
+  const canCommit = evaluation?.status === 'accepted';
+  post(toUI.EXTENSION_QUOTE, {
+    playerId,
+    canCommit,
+    terms,
+    capHitDelta: evaluation?.capHitDelta ?? null,
+    capRoom: Number(team.capRoom ?? 0),
+    blockReason: canCommit ? null : (evaluation?.reason ?? 'The player will not extend right now.'),
+    blockCode: canCommit ? null : (evaluation?.code ?? null),
+  }, id);
+}
+
+async function handleExtendContract({ playerId, teamId, contract }, id) {
+  const teamCtx = resolveTeamContext(teamId);
+  if (!teamCtx.ok) { post(toUI.ERROR, { message: teamCtx.message }, id); return; }
+  const { teamId: resolvedTeamId, team } = teamCtx;
+
+  const player = cache.getPlayer(playerId);
+  if (!player) { post(toUI.ERROR, { message: 'Player not found' }, id); return; }
+
+  const meta = ensureDynastyMeta(cache.getMeta());
+  // Idempotency: a repeated confirm for terms that already committed this
+  // window must not write a second EXTEND transaction.
+  if (player.extensionDecision === 'extended' && contract
+    && Number(player.contract?.baseAnnual) === Number(contract.baseAnnual)
+    && Number(player.contract?.yearsTotal ?? player.contract?.years) === Number(contract.yearsTotal ?? contract.years)) {
+    post(toUI.EXTENSION_RESPONSE, { status: 'accepted', reason: 'Extension already committed', reasons: [], alreadyCommitted: true }, id);
+    return;
+  }
+  const evaluation = evaluateExtensionTerms({ player, team, resolvedTeamId, contract, meta });
+  const { requested, reasons, offeredAnnual, offeredYears, offeredGuarantee, annualGap } = evaluation;
+  const agentResult = evaluation.agentResult;
+  if (agentResult && agentResult.updatedPlayer?.negotiationState !== player?.negotiationState) {
+    cache.updatePlayer(playerId, { negotiationState: agentResult.updatedPlayer.negotiationState });
+  }
+  if (evaluation.status === 'declined') {
+    post(toUI.EXTENSION_RESPONSE, {
+      status:       'declined',
+      reason:       evaluation.reason,
+      reasons:      evaluation.agentReasons ?? reasons,
+      rejectionCode: agentResult && !agentResult.accepted ? agentResult.rejectionCode : evaluation.code,
+      agentFeedback: agentResult && !agentResult.accepted ? agentResult.feedbackText : undefined,
+    }, id);
+    return;
+  }
+
+  if (evaluation.status === 'accepted') {
     cache.updatePlayer(playerId, { contract, negotiationStatus: 'SIGNED', extensionDecision: 'extended' });
     recalculateTeamCap(resolvedTeamId);
     await Transactions.add({
@@ -9779,17 +10024,23 @@ async function handleUpdateStrategy({ offPlanId, defPlanId, riskId, starTargetId
 
 // ── Cap helper ────────────────────────────────────────────────────────────────
 
+/** Staff salaries the team's cap carries (see recalculateTeamCap). */
+function teamStaffPayroll(team) {
+  if (!team) return 0;
+  const staff = ensureTeamStaff(team, { year: Number(getSafeMeta()?.year ?? 2025) });
+  return Object.keys(staff).reduce((sum, key) => {
+    const member = staff?.[key];
+    if (!member || typeof member !== 'object' || !member.roleKey) return sum;
+    return sum + Number(member?.contract?.annualSalary ?? member?.annualSalary ?? 0);
+  }, 0);
+}
+
 function recalculateTeamCap(teamId, { debugReason = '' } = {}) {
   const players = cache.getPlayersByTeam(teamId);
   const team = cache.getTeam(teamId);
   if (!team) return;
 
-  const staff = ensureTeamStaff(team, { year: Number(getSafeMeta()?.year ?? 2025) });
-  const staffCap = Object.keys(staff).reduce((sum, key) => {
-    const member = staff?.[key];
-    if (!member || typeof member !== 'object' || !member.roleKey) return sum;
-    return sum + Number(member?.contract?.annualSalary ?? member?.annualSalary ?? 0);
-  }, 0);
+  const staffCap = teamStaffPayroll(team);
 
   const deadCap = Number(team.deadCap || 0);
   const deadMoneyNextYear = Number(team.deadMoneyNextYear || 0);
@@ -10238,6 +10489,7 @@ function buildDraftStateView() {
     prospects,
     isUserPick:       currentPick ? currentPick.teamId === userTeamId : false,
     isDraftComplete:  currentPickIndex >= picks.length,
+    pausedByCancel:   !!draftState.pausedByCancel,
     totalPicks:       picks.length,
     currentPickIndex,
     userBigBoard,
@@ -10256,16 +10508,26 @@ function buildDraftStateView() {
 /**
  * Execute a single draft pick: sign the player to the team, update pick record.
  */
+/**
+ * Makes one draft pick. Returns `{ ok: true }`, or `{ ok: false, reason }` when
+ * the pick is refused; a refused pick changes nothing, and callers must not log
+ * a DRAFT transaction for it (Draft History is built from those rows, so a row
+ * for a pick that never happened names a rookie the team does not have).
+ * Only a prospect still in the draft pool can be picked: a pick can never take
+ * a player another team already drafted.
+ */
 function _executeDraftPick(pickIndex, playerId, teamId) {
   const meta = ensureDynastyMeta(cache.getMeta());
   const draftState = meta?.draftState;
-  if (!draftState) return;
+  if (!draftState) return { ok: false, reason: 'no_draft' };
 
   // Normalize the ID.
   let player = cache.getPlayer(playerId);
-  if (!player) return;
+  if (!player) return { ok: false, reason: 'player_missing' };
+  if (player.status !== 'draft_eligible') return { ok: false, reason: 'player_unavailable' };
   const rosterLimit = getRosterLimitForPhase(meta?.phase);
-  if (cache.getPlayersByTeam(teamId).length >= rosterLimit) return;
+  if (cache.getPlayersByTeam(teamId).length >= rosterLimit) return { ok: false, reason: 'roster_limit', rosterLimit };
+  if (!draftState.picks?.[pickIndex] || draftState.picks[pickIndex].playerId != null) return { ok: false, reason: 'pick_used' };
 
   const pk = draftState.picks[pickIndex];
   pk.playerId   = playerId;
@@ -10317,6 +10579,7 @@ function _executeDraftPick(pickIndex, playerId, teamId) {
 
   // Persist updated draftState into meta
   cache.setMeta({ draftState });
+  return { ok: true };
 }
 
 /**
@@ -10325,8 +10588,14 @@ function _executeDraftPick(pickIndex, playerId, teamId) {
 async function logDraftPickTransaction(meta, pickSlot, playerIdResolved) {
   if (!meta?.currentSeasonId || !pickSlot || playerIdResolved == null) return;
   try {
-    const pid = Number(playerIdResolved);
-    if (!Number.isFinite(pid)) return;
+    // Preserve both id formats: numeric legacy ids stay numbers, opaque ids
+    // (e.g. "128whni1gwtf") stay strings. Coercing with Number() dropped every
+    // opaque-id pick, which left Draft History empty after a full auto-draft.
+    const numericPid = Number(playerIdResolved);
+    const pid = (typeof playerIdResolved === 'number' || (String(playerIdResolved).trim() !== '' && Number.isFinite(numericPid) && String(numericPid) === String(playerIdResolved).trim()))
+      ? numericPid
+      : String(playerIdResolved);
+    if (pid === '') return;
     await Transactions.add({
       type: 'DRAFT',
       seasonId: meta.currentSeasonId,
@@ -10972,7 +11241,11 @@ async function handleStartDraft(payload, id) {
     );
     return count + teamCompPicks.length;
   }, 0);
-  const classSize = (ROUNDS * teams.length) + compensatoryPickCount;
+  // Four extra prospects per team go undrafted; at the season rollover they
+  // become undrafted free agents (minimum-salary camp bodies), the league's
+  // natural source of 53-man roster depth.
+  const UNDRAFTED_PROSPECTS_PER_TEAM = 4;
+  const classSize = (ROUNDS * teams.length) + compensatoryPickCount + (UNDRAFTED_PROSPECTS_PER_TEAM * teams.length);
 
   // Build elite name set from existing players to avoid collisions
   const eliteNames = new Set(cache.getAllPlayers().filter(p => p.ovr > 80).map(p => p.name));
@@ -11067,8 +11340,20 @@ async function handleStartDraft(payload, id) {
 
 // ── Handler: MAKE_DRAFT_PICK ──────────────────────────────────────────────────
 
-async function handleMakeDraftPick({ playerId }, id) {
+/** A sim or pick by the user resumes a draft paused by a cancelled Sim to Season. */
+function clearDraftPause() {
+  const ds = cache.getMeta()?.draftState;
+  if (ds?.pausedByCancel) cache.setMeta({ draftState: { ...ds, pausedByCancel: false } });
+}
+
+async function handleMakeDraftPick({ playerId, auto = false } = {}, id) {
   const meta       = cache.getMeta();
+  // The draft room's pick clock / auto-pick does not resume a draft the user
+  // paused by cancelling Sim to Season; only the user's own pick does.
+  if (auto === true && (draftAutomationHold || meta?.draftState?.pausedByCancel)) {
+    post(toUI.DRAFT_STATE, buildDraftStateView(), id);
+    return;
+  }
   const draftState = meta?.draftState;
   if (!draftState) { post(toUI.ERROR, { message: 'No active draft' }, id); return; }
 
@@ -11096,7 +11381,13 @@ async function handleMakeDraftPick({ playerId }, id) {
     return;
   }
 
-  _executeDraftPick(currentPickIndex, player.id, currentPick.teamId);
+  // Only a pick that is actually made resumes a paused draft.
+  clearDraftPause();
+  const executed = _executeDraftPick(currentPickIndex, player.id, currentPick.teamId);
+  if (!executed.ok) {
+    post(toUI.ERROR, { message: executed.reason === 'roster_limit' ? `Roster limit (${executed.rosterLimit}) reached. Cannot draft.` : 'Player not available' }, id);
+    return;
+  }
   await logDraftPickTransaction(ensureDynastyMeta(cache.getMeta()), currentPick, player.id);
 
   // ── Scouting reveal ───────────────────────────────────────────────────────
@@ -11180,7 +11471,9 @@ function createDraftNoProgressError(before, after, result = {}) {
     teamId: before?.currentTeamId ?? null,
     resultStatus: result?.status ?? null,
   };
-  const err = new Error(`Draft batch made no progress at pick index ${detail.pickIndex} (pick ${detail.pickId ?? 'unknown'}, team ${detail.teamId ?? 'unknown'}, phase ${detail.phase ?? 'unknown'}, season ${detail.season ?? 'unknown'})`);
+  const err = new Error(result?.message
+    ? String(result.message)
+    : `Draft batch made no progress at pick index ${detail.pickIndex} (pick ${detail.pickId ?? 'unknown'}, team ${detail.teamId ?? 'unknown'}, phase ${detail.phase ?? 'unknown'}, season ${detail.season ?? 'unknown'})`);
   err.code = 'DRAFT_BATCH_NO_PROGRESS';
   err.detail = detail;
   return err;
@@ -11266,6 +11559,13 @@ function selectCanonicalDraftProspectForTeam({ teamId, pick, draftPool, sessionP
  * Each AI pick uses the canonical weighted draft-board selector.
  */
 async function handleSimDraftPick(payload = {}, id) {
+  // The draft room's CPU auto-advance does not resume a draft the user paused
+  // by cancelling Sim to Season; only an explicit sim or pick does.
+  if (payload?.auto === true && (draftAutomationHold || cache.getMeta()?.draftState?.pausedByCancel)) {
+    post(toUI.DRAFT_STATE, buildDraftStateView(), id);
+    return;
+  }
+  clearDraftPause();
   return offseasonProfiler.measure('draft.sim-batch', {}, async () => {
   const allowUserAutoPick = payload?.[SIM_TO_PHASE_DRAFT_CONTEXT] === true;
   const meta = ensureDynastyMeta(cache.getMeta());
@@ -11281,6 +11581,18 @@ async function handleSimDraftPick(payload = {}, id) {
   const sessionPicksByTeamNeedGroup = new Map();
 
   while (currentPickIndex < picks.length) {
+    // A Sim-to-Season cancel stops the auto-draft between picks; the picks
+    // already made are kept by the batch's cancel path (handleSimToPhase).
+    if (allowUserAutoPick && batchSimControl.cancelRequested) {
+      return { status: 'cancelled', cancelled: true, pickIndex: currentPickIndex };
+    }
+    // The draft room's own CPU run stops between picks once the UI holds it
+    // (the Sim to Season confirm opened while the run was under way).
+    if (payload?.auto === true && draftAutomationHold) {
+      await flushDirty();
+      post(toUI.DRAFT_STATE, buildDraftStateView(), id);
+      return { status: 'held', blocked: true, reason: 'draft_automation_hold', pickIndex: currentPickIndex };
+    }
     const pick = picks[currentPickIndex];
 
     // Pause at user's pick unless the lifecycle batch explicitly opted into auto-picking.
@@ -11360,7 +11672,28 @@ async function handleSimDraftPick(payload = {}, id) {
     if (!bestProspect) break; // pool exhausted
 
     offseasonProfiler.addIteration({ kind: 'draft-pick', pickNumber: Number(pick?.overall ?? currentPickIndex + 1), round: Number(pick?.round ?? 0), teamId: pick.teamId, prospectsRemaining: draftPool.length });
-    _executeDraftPick(currentPickIndex, bestProspect.id, pick.teamId);
+    const executed = _executeDraftPick(currentPickIndex, bestProspect.id, pick.teamId);
+    // Remove from local pool (picked, or no longer available).
+    if (bestIdx > -1) {
+        draftPool.splice(bestIdx, 1);
+    }
+    if (!executed.ok) {
+      // That prospect is gone (already drafted or removed): choose again for
+      // the same pick. Nothing was changed or logged.
+      if (executed.reason === 'player_missing' || executed.reason === 'player_unavailable') continue;
+      // The pick cannot be made at all (e.g. the team on the clock is at the
+      // roster limit; only a user roster can be, AI rosters are kept below it
+      // before the draft). Stop here, with no DRAFT row and no prospect
+      // consumed, and say why.
+      await flushDirty();
+      const blockedTeam = cache.getTeam(pick.teamId);
+      const message = executed.reason === 'roster_limit'
+        ? `${blockedTeam?.abbr ?? `Team ${pick.teamId}`} is at the ${executed.rosterLimit}-player roster limit and cannot make pick #${pick.overall ?? currentPickIndex + 1}. Release a player to continue the draft.`
+        : `Pick #${pick.overall ?? currentPickIndex + 1} could not be made (${executed.reason}).`;
+      post(toUI.NOTIFICATION, { level: 'warn', message });
+      post(toUI.DRAFT_STATE, buildDraftStateView(), id);
+      return { status: 'blocked', blocked: true, reason: executed.reason, message, pickIndex: currentPickIndex, teamId: pick?.teamId ?? null };
+    }
     const pickedGroup = mapPlayerPosToNeedGroup(bestProspect?.pos) ?? String(bestProspect?.pos ?? '');
     const sgKey = `${pick.teamId}|${pickedGroup}`;
     sessionPicksByTeamNeedGroup.set(sgKey, Number(sessionPicksByTeamNeedGroup.get(sgKey) || 0) + 1);
@@ -11369,12 +11702,18 @@ async function handleSimDraftPick(payload = {}, id) {
     // read the updated value from the live meta reference
     currentPickIndex = cache.getMeta().draftState.currentPickIndex;
 
-    // Remove from local pool
-    if (bestIdx > -1) {
-        draftPool.splice(bestIdx, 1);
+    if (allowUserAutoPick && batchSimControl.running) {
+      // Sim to Season: show each pick on the overlay, keep a pace a person can
+      // follow and do not run ahead of the page, so a Cancel clicked at
+      // "Pick N" stops the draft at about pick N (see batchDraftPace).
+      postScoped(toUI.SIM_BATCH_PROGRESS, {
+        currentWeek: 0, phase: 'draft', targetPhase: batchSimControl.targetPhase,
+        draftPick: currentPickIndex, draftTotal: picks.length,
+      }, batchSimControl.simulationScope);
+      await batchDraftPace(currentPickIndex);
+    } else {
+      await yieldFrame();
     }
-
-    await yieldFrame();
   }
 
   await flushDirty();
@@ -11386,9 +11725,31 @@ async function handleSimDraftPick(payload = {}, id) {
     postSimMeta.draftState &&
     postSimMeta.draftState.currentPickIndex >= postSimMeta.draftState.picks.length
   ) {
+    // Sim to Season: the draft itself takes about a second, the rollover after
+    // it several more, so a user's Cancel nearly always lands here. Honour it
+    // up to the rollover's commit: undo minicamp + rollover and stop in the
+    // draft phase with every pick kept (the batch's cancel path commits them).
+    if (allowUserAutoPick && batchSimControl.cancelRequested) {
+      return { status: 'cancelled', cancelled: true, pickIndex: currentPickIndex };
+    }
+    const beforeRollover = allowUserAutoPick
+      ? { snapshot: snapshotLifecyclePersistenceState(), staged: markStagedDirectWrites() }
+      : null;
+    if (allowUserAutoPick && batchSimControl.running) {
+      postScoped(toUI.SIM_BATCH_PROGRESS, {
+        currentWeek: 0, phase: 'draft', targetPhase: batchSimControl.targetPhase,
+        draftPick: picks.length, draftTotal: picks.length, stage: 'season_rollover',
+      }, batchSimControl.simulationScope);
+    }
     await runPostDraftMinicamp(postSimMeta);
     runLegalityValidation({ stage: 'post-draft', notify: true });
-    return await handleStartNewSeason({}, id);
+    const rollover = await handleStartNewSeason({}, id);
+    if (rollover?.cancelled && beforeRollover) {
+      restoreLifecyclePersistenceState(beforeRollover.snapshot);
+      truncateStagedDirectWrites(beforeRollover.staged);
+      return { status: 'cancelled', cancelled: true, pickIndex: currentPickIndex };
+    }
+    return rollover;
   }
 
   post(toUI.DRAFT_STATE, buildDraftStateView(), id);
@@ -11902,6 +12263,139 @@ function runAiStaffCarousel(meta, teams) {
  * record and can be read by the UI via the next ROSTER_DATA response.
  * All mutations are flushed to IndexedDB before the UI is notified.
  */
+/**
+ * True when an AI extension at `newCapHit` still leaves the league minimum for
+ * every roster slot that will be empty once this window's expiring contracts
+ * run out (players under contract next season = years > 1 or re-committed).
+ */
+function aiExtensionKeepsRosterFloor(teamId, player, newCapHit) {
+  return AiLogic.extensionKeepsRosterFloor(teamId, player, newCapHit);
+}
+
+/**
+ * Apply the re-signing → free-agency contract lifecycle to every team.
+ * Returns the release plan so callers/tests can inspect what happened.
+ */
+/**
+ * An AI roster that would collapse when its expiring contracts run out
+ * re-signs its best expiring depth players with the canonical minimum-roster
+ * offer, keeping enough room to fill every other slot at the league minimum,
+ * up to 53 minus a draft allowance. Removes the re-signed rows from
+ * plan.releases. The interactive user's own decisions are never overridden;
+ * the user team is included only in headless batch mode, where it is already
+ * auto-managed.
+ */
+const DRAFT_CLASS_ROSTER_ALLOWANCE = 7;
+function retainAiDepthAtExpiry(plan, meta) {
+  const batch = typeof globalThis !== 'undefined' && !!globalThis.__FOOTBALL_GM_LITE_BATCH_SIM__;
+  const minimum = Constants.ROSTER_LIMITS.REGULAR_SEASON;
+  const target = minimum - DRAFT_CLASS_ROSTER_ALLOWANCE;
+  const byTeam = new Map();
+  for (const row of plan.releases) {
+    const key = String(row.teamId);
+    if (!byTeam.has(key)) byTeam.set(key, []);
+    byTeam.get(key).push(row);
+  }
+  const resigned = [];
+  const kept = new Set();
+  for (const [teamKey, rows] of byTeam) {
+    const team = cache.getTeam(Number(teamKey)) ?? cache.getTeam(teamKey);
+    if (!team) continue;
+    const isUser = String(team.id) === String(meta?.userTeamId);
+    if (isUser && !batch) continue;
+    const roster = cache.getPlayersByTeam(team.id);
+    let rosterAfter = roster.length - rows.length;
+    if (rosterAfter >= target) continue;
+    const expiringIds = new Set(rows.map((r) => String(r.playerId)));
+    const expiringHit = roster
+      .filter((p) => expiringIds.has(String(p.id)))
+      .reduce((sum, p) => sum + Number(getContractCapHit(p) ?? 0), 0);
+    // Real cap (staff and dead money included), after the releases.
+    let room = AiLogic.authoritativeCapRoom(team.id) + expiringHit;
+    const candidates = rows
+      .filter((r) => r.reason !== 'let_walk')
+      .map((r) => cache.getPlayer(r.playerId))
+      .filter(Boolean)
+      .sort((a, b) => (Number(b?.ovr ?? 0) - Number(a?.ovr ?? 0)) || stableIdCompare(a?.id, b?.id));
+    for (const player of candidates) {
+      if (rosterAfter >= target) break;
+      const contract = buildMinimumRosterContract(player, team, { year: meta?.year, capRoom: room });
+      if (!contract) continue;
+      const hit = Number(getContractCapHit({ contract }) ?? 0);
+      const reserve = AiLogic.rosterFloorCapReserve(rosterAfter + 1, room, { capAtHalfRoom: false });
+      if (room - hit < reserve) continue;
+      room -= hit;
+      rosterAfter += 1;
+      kept.add(String(player.id));
+      resigned.push({ playerId: player.id, teamId: team.id, contract });
+    }
+  }
+  if (kept.size) plan.releases = plan.releases.filter((r) => !kept.has(String(r.playerId)));
+  return resigned;
+}
+
+async function executeContractExpiry(meta) {
+  const plan = planContractExpiry(cache.getAllPlayers().slice().sort((a, b) => stableIdCompare(a?.id, b?.id)));
+  const depthResigns = retainAiDepthAtExpiry(plan, meta);
+  const touchedTeams = new Set();
+  const transactionRows = [];
+  for (const row of plan.releases) {
+    cache.updatePlayer(row.playerId, {
+      teamId: null,
+      status: 'free_agent',
+      offers: [],
+      lastTeamId: row.teamId,
+      extensionDecision: null,
+      contractExpiredFromTeamId: row.teamId,
+    });
+    touchedTeams.add(row.teamId);
+    transactionRows.push({
+      type: 'CONTRACT_EXPIRED',
+      seasonId: meta?.currentSeasonId,
+      week: meta?.currentWeek ?? 0,
+      teamId: row.teamId,
+      details: { playerId: row.playerId, reason: row.reason, name: row.name, pos: row.pos, disposition: 'free_agent' },
+    });
+  }
+  for (const row of plan.decrements) {
+    cache.updatePlayer(row.playerId, { contract: row.contract });
+  }
+  for (const row of depthResigns) {
+    cache.updatePlayer(row.playerId, { contract: row.contract, negotiationStatus: 'SIGNED' });
+    touchedTeams.add(row.teamId);
+    transactionRows.push({
+      type: 'EXTEND',
+      seasonId: meta?.currentSeasonId,
+      week: meta?.currentWeek ?? 0,
+      teamId: row.teamId,
+      details: { playerId: row.playerId, contract: row.contract, source: 'ai_depth_resign' },
+    });
+  }
+  // A new decision cycle starts next offseason; clear this window's markers
+  // (re-committed contracts keep their new terms, only the marker resets).
+  for (const player of cache.getAllPlayers()) {
+    if (player?.teamId != null && player?.extensionDecision) {
+      cache.updatePlayer(player.id, { extensionDecision: null });
+    }
+  }
+  for (const teamId of touchedTeams) {
+    recalculateTeamCap(teamId);
+    ensureTeamDepthChart(teamId, { phase: cache.getPhase() });
+  }
+  if (transactionRows.length > 0) await Transactions.addBulk(transactionRows);
+  const userTeamId = meta?.userTeamId;
+  const userReleases = plan.releases.filter((r) => String(r.teamId) === String(userTeamId));
+  if (userReleases.length > 0) {
+    const names = userReleases.slice(0, 6).map((r) => r.name).filter(Boolean).join(', ');
+    const more = userReleases.length > 6 ? ` and ${userReleases.length - 6} more` : '';
+    post(toUI.NOTIFICATION, {
+      level: 'info',
+      message: `${userReleases.length} expiring contract${userReleases.length === 1 ? '' : 's'} ran out and entered free agency: ${names}${more}.`,
+    });
+  }
+  return plan;
+}
+
 async function handleAdvanceOffseason(payload, id) {
   const meta = ensureDynastyMeta(cache.getMeta());
   // Accept both new 'offseason_resign' phase and legacy 'offseason' for save compatibility.
@@ -11984,6 +12478,10 @@ async function handleAdvanceOffseason(payload, id) {
         const accepted = willPlayerAcceptAIExtension(player, offer, adjustedDemand, moraleSummary);
 
         if (!accepted) continue;
+
+        // Roster floor: after expiring contracts run out the team must still be
+        // able to fill every empty slot at the league minimum.
+        if (!aiExtensionKeepsRosterFloor(aiTeam.id, player, Number(offer.amount) + (Number(offer.signingBonus ?? 0) / Math.max(1, Number(offer.years ?? 1))))) continue;
 
         // Apply contract (immutable-style: update player fields)
         const newContract = {
@@ -12399,6 +12897,14 @@ async function handleAdvanceOffseason(payload, id) {
     );
   }
 
+  // ── Step 4a: Contract expiry (re-signing window closes) ─────────────────
+  // Executes the decisions recorded in the Re-signing Center: expiring
+  // contracts that were not extended/tagged/tendered run out and the player
+  // enters the free-agent pool (Let Walk, Decide Later and unresolved alike);
+  // every other contract that was not re-written this window ticks down one
+  // season. See src/core/contracts/contractExpiry.js for the contract.
+  await executeContractExpiry(meta);
+
   // ── Step 4b: AI Offseason Roster Cuts ────────────────────────────────────
   // AI teams with projected cap room below $15M evaluate releasing veterans
   // whose dead-cap penalty is less than their active cap hit.  Only runs for
@@ -12479,6 +12985,7 @@ async function injectAIFaBids(day) {
   // to the ledger would push it past MAX_LEDGER_ENTRIES and prune the user's
   // pending offer from the front of the list.
   const aiReservedCapByTeam = new Map(); // teamId → total $M reserved this pass
+  const aiBidCountByTeam = new Map(); // teamId → bids placed this pass (roster-floor reserve)
 
   for (const [teamId, candidates] of aiTargetMap) {
     if (Number(teamId) === userTeamId) continue;
@@ -12506,9 +13013,15 @@ async function injectAIFaBids(day) {
       const adjustedDemand = demandSnapshot.baseAnnual;
       if (!adjustedDemand || adjustedDemand <= 0) continue;
 
-      // Effective cap = team cap − AI reservations accumulated this pass
+      // Effective cap = team cap − AI reservations accumulated this pass −
+      // the league minimum for every OTHER open slot up to the 53-man floor.
+      // Without this reserve, a team emptied by expiring contracts could spend
+      // its whole cap on a few stars and be unable to field a legal roster.
       const alreadyReserved = aiReservedCapByTeam.get(Number(teamId)) ?? 0;
-      const effectiveCap = Math.max(0, Number(team.capRoom ?? 0) - alreadyReserved);
+      const bidsThisPass = aiBidCountByTeam.get(Number(teamId)) ?? 0;
+      const capAfterReservations = Math.max(0, Number(team.capRoom ?? 0) - alreadyReserved);
+      const rosterFloorReserve = AiLogic.rosterFloorCapReserve(cache.getPlayersByTeam(teamId).length + bidsThisPass + 1, capAfterReservations);
+      const effectiveCap = Math.max(0, capAfterReservations - rosterFloorReserve);
 
       const context = { posture, season, week, scheme };
       if (!shouldAITeamPursuePlayer(team, player, adjustedDemand, effectiveCap, context)) continue;
@@ -12527,6 +13040,7 @@ async function injectAIFaBids(day) {
 
       // Update in-memory cap reservation for this AI team
       aiReservedCapByTeam.set(Number(teamId), alreadyReserved + capHit);
+      aiBidCountByTeam.set(Number(teamId), bidsThisPass + 1);
 
       // Inject into player.offers only (not into the pending ledger)
       const freshPlayer = cache.getPlayer(player.id);
@@ -12615,6 +13129,229 @@ function emitFaCompetitionEvents(day, preBidPlayerIds, aiCountByPlayerId) {
       }, ...existingPulse].slice(0, 200) });
     }
   }
+}
+
+// ── Handler: FILL_ROSTER_TO_MINIMUM ──────────────────────────────────────────
+// One-click action offered when Advance refuses because the user's roster is
+// below 53: signs the cheapest fitting free agents (same canonical minimum
+// offers the AI uses) and reports every signing by name.
+async function handleFillRosterToMinimum({ teamId } = {}, id) {
+  const meta = ensureDynastyMeta(cache.getMeta());
+  const resolvedTeamId = teamId ?? meta?.userTeamId;
+  if (String(resolvedTeamId) !== String(meta?.userTeamId)) {
+    post(toUI.ERROR, { message: 'Only your own roster can be filled from here.' }, id);
+    return;
+  }
+  const minimum = Constants.ROSTER_LIMITS.REGULAR_SEASON;
+  const before = new Set(cache.getPlayersByTeam(resolvedTeamId).map((p) => String(p.id)));
+  if (before.size >= minimum) {
+    post(toUI.STATE_UPDATE, { ...buildViewState(), fillResult: { signed: [], rosterCount: before.size } }, id);
+    return;
+  }
+  await AiLogic.fillRosterToMinimumGreedy(resolvedTeamId, { minimum, source: 'user_roster_fill', veteranMinimumFallback: true });
+  if (cache.getPlayersByTeam(resolvedTeamId).length < minimum) {
+    generateUndraftedFreeAgents(minimum - cache.getPlayersByTeam(resolvedTeamId).length + 2, meta);
+    await AiLogic.fillRosterToMinimumGreedy(resolvedTeamId, { minimum, source: 'user_roster_fill', veteranMinimumFallback: true });
+  }
+  recalculateTeamCap(resolvedTeamId);
+  ensureTeamDepthChart(resolvedTeamId, { phase: cache.getPhase() });
+  const signed = cache.getPlayersByTeam(resolvedTeamId).filter((p) => !before.has(String(p.id)));
+  const rosterCount = cache.getPlayersByTeam(resolvedTeamId).length;
+  // The fill is strictly cap-safe: it never restructures or releases the
+  // user's contracts. When cap room stops it short, say exactly how much
+  // space the remaining minimum contracts need.
+  const capShortfall = rosterCount < minimum ? AiLogic.rosterFillCapShortfall(resolvedTeamId, { minimum }) : null;
+  await flushDirty();
+  post(toUI.NOTIFICATION, {
+    level: rosterCount >= minimum ? 'info' : 'warn',
+    message: rosterFillMessage({ signed, rosterCount, minimum, capShortfall }),
+  });
+  post(toUI.STATE_UPDATE, { ...buildViewState(), fillResult: { signed: signed.map((p) => ({ id: p.id, name: p.name, pos: p.pos })), rosterCount } }, id);
+}
+
+/** User-facing result of FILL_ROSTER_TO_MINIMUM, naming any cap shortfall in $M. */
+function rosterFillMessage({ signed, rosterCount, minimum, capShortfall }) {
+  const money = (value) => '$' + Number(value).toFixed(1) + 'M';
+  const plural = (n, word) => n + ' ' + word + (n === 1 ? '' : 's');
+  const head = signed.length
+    ? 'Signed ' + plural(signed.length, 'minimum-contract player') + ' (' + rosterCount + '/' + minimum + '): '
+      + signed.map((p) => p.name + ' (' + p.pos + ')').join(', ') + '.'
+    : 'No minimum-contract players signed (' + rosterCount + '/' + minimum + ').';
+  if (rosterCount >= minimum) return head;
+  if (capShortfall && capShortfall.needed > 0) {
+    return head + ' Need ' + money(capShortfall.needed) + ' more cap space to sign the remaining '
+      + plural(capShortfall.remainingSlots, 'player') + ' at ' + money(capShortfall.perSlot) + ' each (cap room '
+      + money(Math.max(0, capShortfall.capRoom)) + '). Release or restructure a player, then run the fill again.';
+  }
+  return head + ' No eligible free agents are available right now.';
+}
+
+// ── Undrafted free agents ────────────────────────────────────────────────────
+// Prospects still undrafted when the draft is over become free agents.
+function isCompletedDraft(meta) {
+  const draftState = meta?.draftState;
+  return !!draftState && Number(draftState.currentPickIndex ?? 0) >= Number(draftState.picks?.length ?? Infinity);
+}
+
+function releaseUndraftedProspects(meta) {
+  const draftState = meta?.draftState;
+  const draftDone = draftState && Number(draftState.currentPickIndex ?? 0) >= Number(draftState.picks?.length ?? 0);
+  if (!draftDone) return 0;
+  let released = 0;
+  for (const player of cache.getAllPlayers()) {
+    if (player?.status !== 'draft_eligible') continue;
+    cache.updatePlayer(player.id, { status: 'free_agent', teamId: null, offers: [], undraftedFreeAgent: true });
+    released += 1;
+  }
+  return released;
+}
+
+// ── AI roster floor ──────────────────────────────────────────────────────────
+// Greedy per-team fill before the exhaustive shared search, so the season
+// rollover guarantees 53 whenever the pool and cap allow it (the search alone
+// gives up on large deficits). The interactive user team is never touched.
+// The greedy + cap-managed fill above leaves at most a small residual gap;
+// cap the exhaustive search so a hopeless case fails in seconds, not minutes.
+/**
+ * Each search state re-prices the whole free-agent pool for every short team,
+ * so a large residual (after the greedy + cap-managed passes) makes the search
+ * run for minutes without a better answer. Only small residual gaps get the
+ * full budget; larger ones fail fast with the explicit 53-man message.
+ */
+function rolloverCompletionSearchBudget(includeUserTeam) {
+  const meta = cache.getMeta();
+  const minimum = Constants.ROSTER_LIMITS.REGULAR_SEASON;
+  const short = cache.getAllTeams()
+    .filter((team) => includeUserTeam || Number(team.id) !== Number(meta?.userTeamId))
+    .map((team) => Math.max(0, minimum - cache.getPlayersByTeam(team.id).length))
+    .filter((deficit) => deficit > 0);
+  const total = short.reduce((sum, d) => sum + d, 0);
+  // null = the search's own default budget (unchanged behavior for small gaps).
+  return short.length <= 2 && total <= 4 ? null : { affordable: 3, recovery: 0 };
+}
+
+async function greedyFillUnderfilledTeams({
+  includeUserTeam = false,
+  transactionSink = null,
+  restructureProvenanceByTeam = null,
+  releasedPlayerIdsByTeam = null,
+  notify = true,
+  allowUndraftedRescue = false,
+  minimum = Constants.ROSTER_LIMITS.REGULAR_SEASON,
+  capManagement = true,
+} = {}) {
+  const meta = ensureDynastyMeta(cache.getMeta());
+  const underfilled = () => cache.getAllTeams()
+    .filter((team) => includeUserTeam || Number(team.id) !== Number(meta?.userTeamId))
+    .filter((team) => cache.getPlayersByTeam(team.id).length < minimum)
+    .sort((a, b) => stableIdCompare(a?.id, b?.id));
+  for (const team of underfilled()) {
+    await AiLogic.fillRosterToMinimumGreedy(team.id, { minimum, transactionSink, veteranMinimumFallback: true });
+  }
+  // Cap-limited teams: let the AI cap manager create exactly the room the
+  // cheapest real completion needs (restructures before releases), then fill.
+  const shortTeams = capManagement ? underfilled() : [];
+  if (shortTeams.length > 0) await manageCapForRosterCompletion(shortTeams, {
+    minimum, includeUserTeam, transactionSink, restructureProvenanceByTeam, releasedPlayerIdsByTeam,
+  });
+  const repaired = [];
+  await finishRosterFloorFill({ underfilled, minimum, transactionSink, repaired, allowUndraftedRescue, meta });
+  if (repaired.length && notify) {
+    post(toUI.NOTIFICATION, { level: 'info', message: `Roster floor auto-repair: ${repaired.join(', ')} signed league-minimum depth to reach 53.` });
+  }
+}
+
+async function manageCapForRosterCompletion(shortTeams, {
+  minimum, includeUserTeam, transactionSink, restructureProvenanceByTeam, releasedPlayerIdsByTeam,
+}) {
+  const reserveByTeam = new Map();
+  const candidatesByTeam = new Map();
+  for (const team of shortTeams) {
+    const completion = AiLogic.cheapestRosterCompletion(team.id, { minimum });
+    // The AI cap manager projects player contracts only; the team's real cap
+    // also carries staff salaries, so they are part of the room to create.
+    if (completion.cost != null) reserveByTeam.set(team.id, completion.cost + teamStaffPayroll(team));
+    candidatesByTeam.set(team.id, completion.candidateIds);
+  }
+  await AiLogic.executeAICapManagement({
+    autoManageUserCap: includeUserTeam,
+    teamIds: shortTeams.map((team) => team.id),
+    rosterCompletionReserveByTeam: reserveByTeam,
+    rosterCompletionCandidateIdsByTeam: candidatesByTeam,
+    transactionSink,
+    restructureProvenanceByTeam,
+    releasedPlayerIdsByTeam,
+  });
+}
+
+async function finishRosterFloorFill({ underfilled, minimum, transactionSink, repaired, allowUndraftedRescue, meta }) {
+  for (const team of underfilled()) {
+    await AiLogic.fillRosterToMinimumGreedy(team.id, { minimum, transactionSink, veteranMinimumFallback: true });
+  }
+  // Last resort: unsigned depth veterans (never elite players) accept a
+  // one-year league-minimum deal. Logged as transactions the user can see.
+  for (const team of underfilled()) {
+    const result = await AiLogic.fillRosterToMinimumGreedy(team.id, {
+      minimum, transactionSink, veteranMinimumFallback: true, source: 'roster_floor_auto_repair',
+    });
+    if (result.signed > 0) repaired.push(`${team.abbr ?? team.id} +${result.signed}`);
+  }
+  // Exhausted pool of affordable players: the league signs replacement-level
+  // street free agents. Callers enable this at free-agency close and, at the
+  // rollover, only for a draft that actually completed (without one an empty
+  // pool is a real failure and the rollover must refuse atomically).
+  const stillShort = allowUndraftedRescue ? underfilled() : [];
+  if (stillShort.length) {
+    const missing = stillShort.reduce((sum, team) => sum + Math.max(0, minimum - cache.getPlayersByTeam(team.id).length), 0);
+    const created = generateUndraftedFreeAgents(missing + stillShort.length * 2, meta);
+    for (const team of underfilled()) {
+      const result = await AiLogic.fillRosterToMinimumGreedy(team.id, {
+        minimum, transactionSink, veteranMinimumFallback: true, source: 'roster_floor_auto_repair',
+      });
+      if (result.signed > 0) repaired.push(`${team.abbr ?? team.id} +${result.signed}`);
+    }
+    if (created > 0) console.info(`[Worker] Roster floor: generated ${created} undrafted free agents for an exhausted pool.`);
+  }
+}
+
+/** Replacement-level undrafted rookies for an exhausted free-agent pool. */
+function generateUndraftedFreeAgents(count, meta) {
+  const needed = Math.max(0, Math.round(Number(count) || 0));
+  if (needed === 0) return 0;
+  const eliteNames = new Set(cache.getAllPlayers().filter((p) => p.ovr > 80).map((p) => p.name));
+  // Generate a larger class and keep its bottom end: undrafted players are the
+  // lowest-rated prospects, which the contract market prices at the minimum.
+  const pool = generateDraftClass(meta?.year, { classSize: needed * 3, eliteNames })
+    .sort((a, b) => (Number(a?.ovr ?? 0) - Number(b?.ovr ?? 0)) || stableIdCompare(a?.id, b?.id))
+    .slice(0, needed);
+  for (const p of pool) {
+    cache.setPlayer({ ...p, teamId: null, status: 'free_agent', offers: [], undraftedFreeAgent: true, trueOvr: p.ovr });
+  }
+  return pool.length;
+}
+
+// ── AI roster floor at free-agency close ─────────────────────────────────────
+async function fillAiRostersAtFreeAgencyClose() {
+  try {
+    // Before the draft, fill only to 53 minus the draft allowance: rookies take
+    // the remaining spots, and filling to 53 first would leave no cap room for
+    // their contracts. The rollover guarantees the full 53.
+    // Headless batch sims auto-manage the user team like an AI team (as the
+    // expiry depth re-sign and the rollover already do).
+    const batch = typeof globalThis !== 'undefined' && !!globalThis.__FOOTBALL_GM_LITE_BATCH_SIM__;
+    await greedyFillUnderfilledTeams({
+      includeUserTeam: batch,
+      minimum: Constants.ROSTER_LIMITS.REGULAR_SEASON - DRAFT_CLASS_ROSTER_ALLOWANCE,
+      capManagement: false,
+      // An exhausted pool of replacement-level players is refilled with
+      // street free agents so every AI team can leave free agency fillable.
+      allowUndraftedRescue: true,
+    });
+  } catch (err) {
+    console.warn('[Worker] AI roster fill at free-agency close failed (non-fatal; rollover will retry):', err?.message);
+  }
+  for (const team of cache.getAllTeams()) recalculateTeamCap(team.id);
+  validateAndRepairAllTeamDepthCharts('post-fa-roster-floor');
 }
 
 // ── Handler: ADVANCE_FREE_AGENCY_DAY ──────────────────────────────────────────
@@ -12778,6 +13515,13 @@ async function handleAdvanceFreeAgencyDay(payload, id) {
               .join(', ');
             post(toUI.NOTIFICATION, { level: 'info', message: `Comp picks awarded for ${meta.year} draft: ${preview}${compAwards.length > 4 ? '…' : ''}.` });
         }
+        // AI teams leave free agency with a legal 53-man floor. Expiring
+        // contracts now really empty rosters, and the season rollover's
+        // shared multi-team completion search is only meant for small
+        // emergency deficits (it is combinatorial in the number of open
+        // slots). Fill one team at a time here with the same canonical
+        // minimum-contract offers (AiLogic.fillRosterToMinimumGreedy).
+        await fillAiRostersAtFreeAgencyClose();
         updates.phase = 'draft_combine';
         updates.combineInvitesLeft = 6;
         updates.combineProspectsReady = false;
@@ -13620,6 +14364,67 @@ function rosterCompletionCandidateMap(reconciliation = {}) {
     : reconciliation?.completionCandidateIdsByTeam;
 }
 
+/**
+ * Teams the rollover may not commit because their real cap charges (player
+ * cap hits + staff payroll + dead money, the worker's recalculateTeamCap)
+ * exceed the new season's cap. The user's team is only judged when the
+ * rollover manages it (batch sim); otherwise the user owns that decision.
+ */
+function rolloverOverCapTeams({ includeUserTeam }) {
+  const userTeamId = Number(cache.getMeta()?.userTeamId);
+  const over = [];
+  for (const team of cache.getAllTeams()) {
+    if (!includeUserTeam && Number(team.id) === userTeamId) continue;
+    recalculateTeamCap(team.id);
+    const fresh = cache.getTeam(team.id);
+    if (Number(fresh?.capRoom ?? 0) < -0.01) {
+      over.push({
+        teamId: Number(team.id),
+        abbr: fresh?.abbr ?? null,
+        capUsed: Number(fresh?.capUsed ?? 0),
+        capTotal: Number(fresh?.capTotal ?? 0),
+        rosterCount: cache.getPlayersByTeam(team.id).length,
+      });
+    }
+  }
+  return over;
+}
+
+/**
+ * Roster repair must never leave a team over the cap. Bring every over-cap
+ * team back under it through the canonical AI cap plan (releases and
+ * restructures, with their dead money), then refill to the 53-man floor with
+ * the cheapest eligible players. Returns the teams that still fail either
+ * rule; the caller refuses the rollover for them.
+ */
+async function enforceRolloverCapCompliance({ includeUserTeam, allowUndraftedRescue = false, transactionSink, restructureProvenanceByTeam, releasedPlayerIdsByTeam }) {
+  const overCap = rolloverOverCapTeams({ includeUserTeam });
+  if (overCap.length === 0) return { failures: [], overCap: [] };
+  await AiLogic.executeAICapManagement({
+    autoManageUserCap: includeUserTeam,
+    teamIds: overCap.map((row) => row.teamId),
+    transactionSink,
+    restructureProvenanceByTeam,
+    releasedPlayerIdsByTeam,
+  });
+  // Releases leave holes: greedy veteran-minimum fill first (cap-checked
+  // against the same authority), then the exact completion search.
+  await greedyFillUnderfilledTeams({ includeUserTeam, transactionSink, restructureProvenanceByTeam, releasedPlayerIdsByTeam, notify: false, allowUndraftedRescue });
+  const reconciliation = await AiLogic.ensureMinimumRosters({
+    includeUserTeam,
+    transactionSink,
+    releasedPlayerIdsByTeam,
+    searchMaxStates: rolloverCompletionSearchBudget(includeUserTeam),
+  });
+  return { failures: reconciliation.failures ?? [], overCap: rolloverOverCapTeams({ includeUserTeam }) };
+}
+
+function rolloverCapRefusalMessage(row) {
+  const used = row.capUsed.toFixed(1);
+  const cap = row.capTotal.toFixed(1);
+  return (row.abbr ?? ('Team ' + row.teamId)) + ' cannot enter preseason over the salary cap ($' + used + 'M / $' + cap + 'M).';
+}
+
 async function preflightStartNewSeasonRosters({ meta, newYear, newSeason, newSeasonId, nextEconomy, includeUserTeam }) {
   const snapshot = cache.snapshotStartNewSeasonState();
   const stagedTransactions = [];
@@ -13651,10 +14456,12 @@ async function preflightStartNewSeasonRosters({ meta, newYear, newSeason, newSea
       }),
     });
 
+    await greedyFillUnderfilledTeams({ includeUserTeam, transactionSink: stagedTransactions, restructureProvenanceByTeam: restructureProvenance, releasedPlayerIdsByTeam, notify: false, allowUndraftedRescue: isCompletedDraft(meta) });
     let reconciliation = await AiLogic.ensureMinimumRosters({
       includeUserTeam,
       transactionSink: stagedTransactions,
       releasedPlayerIdsByTeam,
+      searchMaxStates: rolloverCompletionSearchBudget(includeUserTeam),
     });
     if (reconciliation.failures.length > 0) {
       await AiLogic.executeAICapManagement({
@@ -13666,19 +14473,36 @@ async function preflightStartNewSeasonRosters({ meta, newYear, newSeason, newSea
         restructureProvenanceByTeam: restructureProvenance,
         releasedPlayerIdsByTeam,
       });
+      // Cap management may have opened room or roster holes: rerun the greedy
+      // veteran-minimum fill before the completion search, as the first pass did.
+      await greedyFillUnderfilledTeams({ includeUserTeam, transactionSink: stagedTransactions, restructureProvenanceByTeam: restructureProvenance, releasedPlayerIdsByTeam, notify: false, allowUndraftedRescue: isCompletedDraft(meta) });
       reconciliation = await AiLogic.ensureMinimumRosters({
         includeUserTeam,
         transactionSink: stagedTransactions,
         releasedPlayerIdsByTeam,
+        searchMaxStates: rolloverCompletionSearchBudget(includeUserTeam),
       });
     }
-    return reconciliation;
+    if (reconciliation.failures.length > 0) return { ...reconciliation, overCap: [] };
+    const capCompliance = await enforceRolloverCapCompliance({
+      includeUserTeam,
+      allowUndraftedRescue: isCompletedDraft(meta),
+      transactionSink: stagedTransactions,
+      restructureProvenanceByTeam: restructureProvenance,
+      releasedPlayerIdsByTeam,
+    });
+    return { ...reconciliation, failures: capCompliance.failures, overCap: capCompliance.overCap };
   } finally {
     cache.restoreStartNewSeasonState(snapshot);
   }
 }
 
 async function handleStartNewSeason(payload, id) {
+  lastStartNewSeasonError = null;
+  const post = (type, data, requestId) => {
+    if (type === toUI.ERROR) lastStartNewSeasonError = data?.message ?? 'The new season could not start.';
+    return postMessageToUI(type, data, requestId);
+  };
   const meta = ensureDynastyMeta(cache.getMeta());
   if (!meta) { post(toUI.ERROR, { message: 'No league loaded' }, id); return; }
 
@@ -13688,6 +14512,22 @@ async function handleStartNewSeason(payload, id) {
     post(toUI.ERROR, { message: `Cannot start new season from phase "${meta.phase}". Complete the draft first.` }, id);
     return;
   }
+  // The preseason rollover consumes the draft (undrafted prospects become free
+  // agents, rookies count toward the 53). Never roll over past a draft that was
+  // not initialised or still has picks to make: a START_DRAFT that timed out in
+  // the UI, or a stray START_NEW_SEASON, must not skip the remaining picks.
+  if (meta.phase === 'draft' && !isCompletedDraft(meta)) {
+    const draftState = meta.draftState;
+    const made = Number(draftState?.currentPickIndex ?? 0);
+    const total = Number(draftState?.picks?.length ?? 0);
+    post(toUI.ERROR, {
+      message: draftState
+        ? `The draft is not complete (${made} of ${total} picks made). Finish the draft before starting the new season.`
+        : 'The draft has not started. Start and finish the draft before starting the new season.',
+      draftIncomplete: { started: !!draftState, picksMade: made, totalPicks: total },
+    }, id);
+    return;
+  }
 
   const newYear     = (meta.year   ?? 2025) + 1;
   const newSeason   = (meta.season ?? 1)    + 1;
@@ -13695,7 +14535,11 @@ async function handleStartNewSeason(payload, id) {
   const nextEconomy = projectNextSeasonEconomy(meta?.economy ?? {}, newYear);
   const rolloverBatchSim = typeof globalThis !== 'undefined' && !!globalThis.__FOOTBALL_GM_LITE_BATCH_SIM__;
   const rolloverSnapshot = snapshotLifecyclePersistenceState();
+  // Only Sim to Season reaches this while a batch runs (the worker handles one
+  // message at a time). Its Cancel undoes the rollover until the commit below.
+  const rolloverCancelled = () => batchSimControl.running && batchSimControl.cancelRequested;
   try {
+  releaseUndraftedProspects(meta);
   const preflight = await preflightStartNewSeasonRosters({
     meta,
     newYear,
@@ -13706,11 +14550,22 @@ async function handleStartNewSeason(payload, id) {
   });
   if (preflight.failures.length > 0) {
     const detail = preflight.failures[0];
+    restoreLifecyclePersistenceState(rolloverSnapshot);
     post(toUI.ERROR, {
       message: `Team ${detail.teamId} cannot enter preseason below the 53-player minimum (${detail.rosterCount}/53).`,
       rosterLegalityFailure: detail,
     }, id);
     return;
+  }
+  if (preflight.overCap?.length > 0) {
+    const detail = preflight.overCap[0];
+    restoreLifecyclePersistenceState(rolloverSnapshot);
+    post(toUI.ERROR, { message: rolloverCapRefusalMessage(detail), rosterCapFailure: detail }, id);
+    return;
+  }
+  if (rolloverCancelled()) {
+    restoreLifecyclePersistenceState(rolloverSnapshot);
+    return { cancelled: true };
   }
 
   // Schedule construction is also a fatal gate, so complete it before archive,
@@ -13893,10 +14748,12 @@ async function handleStartNewSeason(payload, id) {
   const rolloverTransactions = [];
   const rolloverRestructureProvenance = new Map();
   const rolloverReleasedPlayerIds = new Map();
+  await greedyFillUnderfilledTeams({ includeUserTeam: rolloverBatchSim, transactionSink: rolloverTransactions, restructureProvenanceByTeam: rolloverRestructureProvenance, releasedPlayerIdsByTeam: rolloverReleasedPlayerIds, allowUndraftedRescue: isCompletedDraft(meta) });
   let rolloverReconciliation = await AiLogic.ensureMinimumRosters({
     includeUserTeam: rolloverBatchSim,
     transactionSink: rolloverTransactions,
     releasedPlayerIdsByTeam: rolloverReleasedPlayerIds,
+    searchMaxStates: rolloverCompletionSearchBudget(rolloverBatchSim),
   });
   if (rolloverReconciliation.failures.length > 0) {
     // Only underfilled teams enter this cap-planning retry. Oversized preseason
@@ -13910,10 +14767,12 @@ async function handleStartNewSeason(payload, id) {
       restructureProvenanceByTeam: rolloverRestructureProvenance,
       releasedPlayerIdsByTeam: rolloverReleasedPlayerIds,
     });
+    await greedyFillUnderfilledTeams({ includeUserTeam: rolloverBatchSim, transactionSink: rolloverTransactions, restructureProvenanceByTeam: rolloverRestructureProvenance, releasedPlayerIdsByTeam: rolloverReleasedPlayerIds, allowUndraftedRescue: isCompletedDraft(meta) });
     rolloverReconciliation = await AiLogic.ensureMinimumRosters({
       includeUserTeam: rolloverBatchSim,
       transactionSink: rolloverTransactions,
       releasedPlayerIdsByTeam: rolloverReleasedPlayerIds,
+      searchMaxStates: rolloverCompletionSearchBudget(rolloverBatchSim),
     });
   }
   if (rolloverReconciliation.failures.length > 0) {
@@ -13926,6 +14785,24 @@ async function handleStartNewSeason(payload, id) {
     return;
   }
   for (const team of cache.getAllTeams()) recalculateTeamCap(team.id);
+  const rolloverCapCompliance = await enforceRolloverCapCompliance({
+    includeUserTeam: rolloverBatchSim,
+    allowUndraftedRescue: isCompletedDraft(meta),
+    transactionSink: rolloverTransactions,
+    restructureProvenanceByTeam: rolloverRestructureProvenance,
+    releasedPlayerIdsByTeam: rolloverReleasedPlayerIds,
+  });
+  if (rolloverCapCompliance.failures.length > 0 || rolloverCapCompliance.overCap.length > 0) {
+    restoreLifecyclePersistenceState(rolloverSnapshot);
+    const rosterFailure = rolloverCapCompliance.failures[0];
+    post(toUI.ERROR, rosterFailure
+      ? {
+        message: `Team ${rosterFailure.teamId} cannot enter preseason below the 53-player minimum (${rosterFailure.rosterCount}/53).`,
+        rosterLegalityFailure: rosterFailure,
+      }
+      : { message: rolloverCapRefusalMessage(rolloverCapCompliance.overCap[0]), rosterCapFailure: rolloverCapCompliance.overCap[0] }, id);
+    return;
+  }
 
   // Targeted cap repair may release a player referenced by the previous
   // season's chart. Repair through the canonical authority while rollback is
@@ -13950,11 +14827,26 @@ async function handleStartNewSeason(payload, id) {
   // A failed commit therefore leaves neither half-advanced state nor orphan
   // transaction rows, and the in-memory snapshot remains safe to retry.
   if (isNflStructure(teamDefs)) assertNflSchedule(cache.getMeta().schedule, teamDefs, scheduleInputs);
+  if (rolloverCancelled()) {
+    restoreLifecyclePersistenceState(rolloverSnapshot);
+    return { cancelled: true };
+  }
+  // Past this point a Sim to Season Cancel no longer applies: the commit below
+  // is all-or-nothing and runs to the end. Tell the overlay, which disables
+  // its Cancel button ("Saving the new season…").
+  if (batchSimControl.running) {
+    postScoped(toUI.SIM_BATCH_PROGRESS, {
+      currentWeek: 0, phase: meta.phase, targetPhase: batchSimControl.targetPhase, stage: 'season_commit',
+    }, batchSimControl.simulationScope);
+  }
+  // Rows held during an atomic transition (auto-draft picks, draft news)
+  // commit in this same league transaction as the rollover itself.
+  const heldDirectWrites = takeStagedDirectWrites();
   await flushDirty(true, {
-    transactions: rolloverTransactions,
+    transactions: [...heldDirectWrites.transactions, ...rolloverTransactions],
     seasons: stagedArchive.seasons,
     archivedPlayerStats: stagedArchive.playerStats,
-    news: stagedArchive.news,
+    news: [...heldDirectWrites.news, ...stagedArchive.news],
     deferManifestUntilAfterCommit: true,
   });
   } catch (error) {
@@ -14738,18 +15630,55 @@ commandRegistry.registerAll({
  */
 let messageQueue = Promise.resolve();
 let _queueProcessing = false;
+/**
+ * Set by the UI while the draft room must not pick on its own (a Sim to Season
+ * is being confirmed or is running). Handled ahead of the message queue, so it
+ * also stops a draft-room CPU run that is already under way, between picks.
+ */
+let draftAutomationHold = false;
+/** SIM_TO_PHASE messages waiting in the worker queue, and a Cancel for them. */
+let queuedSimToPhaseCount = 0;
+let queuedSimToPhaseCancel = false;
+
 let batchSimControl = {
   running: false,
   cancelRequested: false,
   targetPhase: null,
   stage: null,
   simulationScope: null,
+  /** Highest Sim to Season draft pick the page reports it has shown. */
+  shownDraftPick: 0,
+  /** Consecutive picks the page did not report in time (see batchDraftPace). */
+  shownMisses: 0,
 };
 
 self.onmessage = (event) => {
   const { type } = event?.data ?? {};
+  if (type === toWorker.SET_DRAFT_AUTOMATION_HOLD) {
+    draftAutomationHold = event?.data?.payload?.hold === true;
+    return;
+  }
+  // The page has shown this Sim to Season draft pick (flow control, see
+  // batchDraftPace). Handled ahead of the queue: the run is in progress.
+  if (type === toWorker.SIM_BATCH_PROGRESS_SHOWN) {
+    const shown = Number(event?.data?.payload?.draftPick);
+    if (batchSimControl.running && Number.isFinite(shown)) {
+      batchSimControl.shownDraftPick = Math.max(Number(batchSimControl.shownDraftPick ?? 0), shown);
+    }
+    return;
+  }
   // High-priority cancellation path: do not queue behind long-running sim loops.
   if (type === toWorker.CANCEL_SIM_TO_PHASE) {
+    if (!batchSimControl.running && queuedSimToPhaseCount > 0) {
+      // The UI shows the batch overlay as soon as Sim to Season is clicked,
+      // but the worker runs one message at a time: SIM_TO_PHASE may still be
+      // queued behind earlier work (e.g. a draft-room pick run). A Cancel in
+      // that window used to be dropped here and the queued run then went all
+      // the way to preseason. Remember it; handleSimToPhase honours it.
+      queuedSimToPhaseCancel = true;
+      postScoped(toUI.SIM_BATCH_STATUS, { status: 'cancelling', targetPhase: null, stage: null }, captureCurrentSimulationScope());
+      return;
+    }
     if (batchSimControl.running) {
       batchSimControl.cancelRequested = true;
       postScoped(toUI.SIM_BATCH_STATUS, {
@@ -14765,7 +15694,10 @@ self.onmessage = (event) => {
   }
   // v2: Chain with guaranteed recovery — catch inside the .then so the
   // resolved chain is never broken by an unhandled rejection.
+  const isSimToPhase = type === toWorker.SIM_TO_PHASE;
+  if (isSimToPhase) queuedSimToPhaseCount += 1;
   messageQueue = messageQueue.then(async () => {
+    if (isSimToPhase) queuedSimToPhaseCount = Math.max(0, queuedSimToPhaseCount - 1);
     _queueProcessing = true;
     try {
       await handleMessage(event);
@@ -14887,6 +15819,8 @@ async function handleMessage(event) {
       case toWorker.INITIATE_TRADE_BLOCK:    return await handleInitiateTradeBlock(payload, id);
       case toWorker.REMOVE_FROM_TRADE_BLOCK: return await handleRemoveFromTradeBlock(payload, id);
       case toWorker.GET_EXTENSION_ASK:  return await handleGetExtensionAsk(payload, id);
+      case toWorker.GET_EXTENSION_QUOTE: return await handleGetExtensionQuote(payload, id);
+      case toWorker.FILL_ROSTER_TO_MINIMUM: return await handleFillRosterToMinimum(payload, id);
       case toWorker.EXTEND_CONTRACT:      return await handleExtendContract(payload, id);
       case toWorker.RESTRUCTURE_CONTRACT:     return await handleRestructureContract(payload, id);
       case toWorker.GET_RESTRUCTURE_SUMMARY:  return handleGetRestructureSummary(payload, id);
@@ -14939,7 +15873,7 @@ async function handleMessage(event) {
         post(toUI.ERROR, { message: `Unknown message type: ${type}` }, id);
     }
   } catch (err) {
-    console.error(`[Worker] Unhandled error in handler for "${type}":`, err);
+    console.error('[Worker] Unhandled error in handler for "%s":', String(type), err);
     post(toUI.ERROR, { message: err.message, stack: err.stack }, id);
   }
 }

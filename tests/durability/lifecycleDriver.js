@@ -22,7 +22,7 @@
  * real DB layer (src/db/index.js) after SAVE_NOW.
  */
 import { toWorker, toUI } from '../../src/worker/protocol.js';
-import { Players, Teams, DraftPicks, Meta, Seasons, clearAllData, deleteLeagueDB, profileLeagueStorage } from '../../src/db/index.js';
+import { Players, Teams, DraftPicks, Meta, Seasons, clearAllData, deleteLeagueDB, profileLeagueStorage, openDB } from '../../src/db/index.js';
 import { Utils } from '../../src/core/utils.js';
 import { dispatchWorker as defaultDispatch, loadWorkerModule as defaultLoad } from '../../src/testSupport/dynastySoakRunner.js';
 
@@ -62,6 +62,7 @@ export class LifecycleDriver {
     this.onEvent = typeof opts.onEvent === 'function' ? opts.onEvent : () => {};
     this.storageProfile = opts.storageProfile === true;
     if (typeof opts.readDbPool === 'function') this.readDbPool = opts.readDbPool;
+    if (typeof opts.readAllTransactions === 'function') this.readAllTransactions = opts.readAllTransactions;
     this.view = null;
     this.booted = false;
   }
@@ -164,6 +165,22 @@ export class LifecycleDriver {
   }
 
   /**
+   * Every persisted transaction (full IndexedDB scan). The GET_TRANSACTIONS
+   * endpoint serves the UI activity feed and returns at most 300 rows, but one
+   * offseason-to-rollover transition writes thousands (draft, signings, cuts,
+   * extensions); continuity invariants need the complete set to find the
+   * signing/extension evidence for a contract change.
+   */
+  async readAllTransactions() {
+    const db = await openDB();
+    return new Promise((resolve, reject) => {
+      const req = db.transaction('transactions', 'readonly').objectStore('transactions').getAll();
+      req.onsuccess = () => resolve(req.result ?? []);
+      req.onerror = () => reject(req.error);
+    });
+  }
+
+  /**
    * Gather GET_* probe payloads used by some invariants. Bounded + best-effort;
    * a failing probe is recorded but does not abort the run.
    */
@@ -179,6 +196,12 @@ export class LifecycleDriver {
     };
     await tryGet(toWorker.GET_ALL_SEASONS, {}, 'allSeasons', (p) => p);
     await tryGet(toWorker.GET_TRANSACTIONS, { limit: 5000, mode: 'recent' }, 'transactions', (p) => p?.transactions ?? p);
+    try {
+      const all = await this.readAllTransactions();
+      if (Array.isArray(all) && all.length > 0) probes.transactions = all;
+    } catch {
+      // Keep the endpoint's rows when the store cannot be read directly.
+    }
     await tryGet(toWorker.GET_DRAFT_CLASSES, {}, 'draftClasses', (p) => p);
     await tryGet(toWorker.GET_RECORDS, {}, 'records', (p) => p);
     return probes;

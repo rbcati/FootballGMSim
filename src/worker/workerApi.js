@@ -120,6 +120,7 @@ export function handleWorkerMessage(msg, setState) {
         nextWeek: payload.nextWeek,
         phase: payload.phase,
         standings: payload.standings,
+        isSeasonOver: payload.isSeasonOver === true,
       });
       return true;
 
@@ -154,7 +155,10 @@ export function handleWorkerMessage(msg, setState) {
       return true;
 
     case toUI.SIM_BATCH_PROGRESS:
-      setState({ type: 'BATCH_SIM_PROGRESS', currentWeek: payload.currentWeek, phase: payload.phase });
+      setState({
+        type: 'BATCH_SIM_PROGRESS', currentWeek: payload.currentWeek, phase: payload.phase,
+        draftPick: payload.draftPick ?? null, draftTotal: payload.draftTotal ?? null, stage: payload.stage ?? null,
+      });
       return true;
 
     case toUI.SIM_BATCH_STATUS:

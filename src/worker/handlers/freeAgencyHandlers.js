@@ -1,3 +1,4 @@
+import { signedContractWithLength } from '../../core/contracts/contractYears.js';
 import { computeTeamSchemeFits } from '../../core/scheme-core.js';
 /**
  * freeAgencyHandlers.js — GET_FREE_AGENTS, SUBMIT_OFFER, WITHDRAW_OFFER.
@@ -318,7 +319,9 @@ export async function handleGetFreeAgents(payload, id, ctx) {
 
 // ── Handler: SUBMIT_OFFER ─────────────────────────────────────────────────────
 
-export async function handleSubmitOffer({ playerId, teamId, contract }, id, ctx) {
+export async function handleSubmitOffer({ playerId, teamId, contract: rawContract }, id, ctx) {
+  // Store the agreed term completely: years/yearsRemaining = yearsTotal.
+  const contract = signedContractWithLength(rawContract);
   const { cache, post } = ctx;
   const teamCtx = ctx.resolveTeamContext(teamId);
   if (!teamCtx.ok) { post(toUI.ERROR, { message: teamCtx.message }, id); return; }

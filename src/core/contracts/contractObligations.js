@@ -181,15 +181,22 @@ export function calculateTeamCapObligations(team = {}, players = [], leagueSetti
  * used as the legal ceiling.
  *
  * @param {object}  args
- * @param {object}  args.team               team record (reads team.deadCap)
+ * @param {object}  args.team               team record (reads team.deadCap and
+ *                                          team.staffPayroll: coaching/front-office
+ *                                          salaries count against the same cap, as
+ *                                          in the worker's recalculateTeamCap)
  * @param {Array}   args.roster             active roster players
  * @param {number}  args.salaryCap          live legal salary cap ($M)
  * @param {number} [args.targetBuffer=0]    planning buffer below the legal cap
+ * @param {boolean} [args.includeStaffPayroll=true] false measures only what the
+ *                                          shared legality gate charges (player cap
+ *                                          hits + dead money), e.g. for invariants
+ *                                          that mirror that gate.
  * @param {number} [args.pendingCommitments=0] cap that legally counts now but is
  *                                          not yet on the roster (e.g. reserved
  *                                          offers). Included in totalCommitted.
  * @returns {{
- *   salaryCap:number, rosterCap:number, deadCap:number, pendingCommitments:number,
+ *   salaryCap:number, rosterCap:number, deadCap:number, staffPayroll:number, pendingCommitments:number,
  *   totalCommitted:number, capRoom:number, legalLimit:number, targetBuffer:number,
  *   targetCommitted:number, targetRoom:number,
  *   isLegallyCompliant:boolean, isWithinPlanningTarget:boolean,
@@ -202,12 +209,14 @@ export function buildTeamCapSnapshot({
   salaryCap,
   targetBuffer = 0,
   pendingCommitments = 0,
+  includeStaffPayroll = true,
 } = {}) {
   const legalLimit = n(salaryCap, 301.2);
   const rosterCap = round2((roster ?? []).reduce((sum, p) => sum + getActiveCapHit(p), 0));
   const deadCap = Math.max(0, n(team?.deadCap, 0));
+  const staffPayroll = includeStaffPayroll ? Math.max(0, n(team?.staffPayroll, 0)) : 0;
   const pending = Math.max(0, n(pendingCommitments, 0));
-  const totalCommitted = round2(rosterCap + deadCap + pending);
+  const totalCommitted = round2(rosterCap + deadCap + staffPayroll + pending);
   const capRoom = round2(legalLimit - totalCommitted);
   const buffer = Math.max(0, n(targetBuffer, 0));
   const targetCommitted = round2(legalLimit - buffer);
@@ -217,6 +226,7 @@ export function buildTeamCapSnapshot({
     salaryCap: legalLimit,
     rosterCap,
     deadCap,
+    staffPayroll,
     pendingCommitments: pending,
     totalCommitted,
     capRoom,

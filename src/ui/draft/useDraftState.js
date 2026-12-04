@@ -20,21 +20,35 @@ export function useDraftState({ league, actions }) {
 
   const normalizeDraftState = useCallback((incoming) => normalizeIncomingDraftState(incoming), []);
 
-  const loadDraftState = useCallback(async () => {
+  // `silent` refreshes in place (no loading state), so the board, its sort,
+  // filters and pick clock stay mounted.
+  const loadDraftState = useCallback(async ({ silent = false } = {}) => {
     if (!actions?.getDraftState) {
       setIsLoading(false);
       setDraftError("Draft service unavailable for this save.");
       setDraftState(null);
       return;
     }
-    setIsLoading(true);
+    if (!silent) setIsLoading(true);
     setDraftError(null);
     try {
+      // A START_DRAFT timeout is not proof the draft failed: the worker may
+      // still have built it. Read the draft state either way and only report
+      // the start error when no draft exists.
+      let startError = null;
       if (league?.phase === "draft" && !league?.draftStarted) {
-        await actions.startDraft?.();
+        try {
+          await actions.startDraft?.();
+        } catch (err) {
+          startError = err;
+        }
       }
       const res = await actions.getDraftState();
-      setDraftState(normalizeDraftState(res?.payload));
+      const next = normalizeDraftState(res?.payload);
+      setDraftState(next);
+      if (startError && !(next?.picks?.length || next?.completedPicks?.length)) {
+        setDraftError(startError?.message ?? 'Unable to start the draft');
+      }
     } catch (err) {
       setDraftError(err?.message ?? 'Unable to load draft state');
     } finally {
@@ -70,11 +84,13 @@ export function useDraftState({ league, actions }) {
       setDraftState(normalizeDraftState(state));
   }, [normalizeDraftState]);
 
-  const handleSimToMyPick = useCallback(async () => {
+  const handleSimToMyPick = useCallback(async (opts) => {
     setSimming(true);
     setDraftError(null);
     try {
-      const res = await actions.simDraftPick();
+      // `opts.auto` marks the draft room's own CPU auto-advance: the worker
+      // ignores it while the draft is paused by a cancelled Sim to Season.
+      const res = await actions.simDraftPick(opts?.auto ? { auto: true } : undefined);
       if (res?.payload) setDraftState(normalizeDraftState(res.payload));
     } catch (err) {
       setDraftError(err.message);
@@ -84,10 +100,12 @@ export function useDraftState({ league, actions }) {
   }, [actions, normalizeDraftState]);
 
   const handleDraftPlayer = useCallback(
-    async (playerId) => {
+    async (playerId, opts) => {
       setDraftError(null);
       try {
-        const res = await actions.makeDraftPick(playerId);
+        // `opts.auto` marks the pick clock / auto-pick (not a user click): the
+        // worker ignores it while the draft is paused by a cancelled sim.
+        const res = await actions.makeDraftPick(playerId, opts?.auto ? { auto: true } : undefined);
         if (res?.payload) {
           setDraftState(normalizeDraftState(res.payload));
 

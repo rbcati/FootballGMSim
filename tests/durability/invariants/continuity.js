@@ -67,7 +67,41 @@ export function check(ctx) {
     ? fail(ctx, 'continuity.contract-years-do-not-increase-without-contract-write', { entityType: 'player', entityId: yearsIncreased[0].id, message: 'Contract years increased without a signing/extension/restructure-shaped contract write', details: { yearsIncreased: yearsIncreased.slice(0, 20) } })
     : pass(ctx, 'continuity.contract-years-do-not-increase-without-contract-write', 'No contract years increased without a contract-write shape'));
 
+  // A signing or extension must persist the term it recorded. The check above
+  // only catches years INCREASING; a committed 3- or 4-year free-agent deal
+  // that persisted as 1 year (a truncation) passed it.
+  const signedTerms = lastSignedTermByPlayer(transitionTransactions(ctx));
+  const truncated = [];
+  for (const [playerId, signed] of signedTerms) {
+    const player = curById.get(playerId) ?? (cur.players || []).find((p) => String(p.id) === String(playerId));
+    if (!player || String(player.teamId) !== String(signed.teamId)) continue; // since released or traded
+    if (Number(player.yearsRemaining ?? 0) !== signed.term) {
+      truncated.push({ id: player.id, type: signed.type, signedTerm: signed.term, yearsRemaining: player.yearsRemaining, yearsTotal: player.yearsTotal });
+    }
+  }
+  out.push(signedTerms.size === 0
+    ? skip(ctx, 'continuity.signed-term-persists', 'No signing/extension transactions in this transition')
+    : truncated.length
+      ? fail(ctx, 'continuity.signed-term-persists', { entityType: 'player', entityId: truncated[0].id, message: 'A signed/extended contract persisted a different remaining term than the transaction recorded', details: { truncated: truncated.slice(0, 20) } })
+      : pass(ctx, 'continuity.signed-term-persists', `${signedTerms.size} signed/extended terms persisted as recorded`));
+
   return out;
+}
+
+/** Last SIGN/EXTEND per player in a transition, with the term it recorded. */
+function lastSignedTermByPlayer(txs = []) {
+  const byPlayer = new Map();
+  const ordered = [...txs].sort((a, b) => Number(a?.id ?? 0) - Number(b?.id ?? 0));
+  for (const tx of ordered) {
+    const type = String(tx?.type ?? '').toUpperCase();
+    if (type !== 'SIGN' && type !== 'EXTEND') continue;
+    const playerId = tx?.details?.playerId ?? tx?.playerId;
+    const contract = tx?.details?.contract;
+    const term = Number(contract?.years ?? contract?.yearsRemaining ?? contract?.yearsTotal);
+    if (playerId == null || !Number.isFinite(term) || term < 1) continue;
+    byPlayer.set(String(playerId), { term, type, teamId: tx?.teamId });
+  }
+  return byPlayer;
 }
 
 function hasLegitimateDisposition(ctx, player, curRetiredIds) {

@@ -36,6 +36,9 @@ export const toWorker = Object.freeze({
   /** Batch simulation to a target phase */
   SIM_TO_PHASE:       'SIM_TO_PHASE',      // { targetPhase: 'playoffs'|'offseason'|'preseason' }
   CANCEL_SIM_TO_PHASE:'CANCEL_SIM_TO_PHASE', // { }
+  /** Draft room: hold its own CPU picks / pick clock (Sim to Season confirm open or running). */
+  SET_DRAFT_AUTOMATION_HOLD: 'SET_DRAFT_AUTOMATION_HOLD', // { hold: boolean }
+  SIM_BATCH_PROGRESS_SHOWN: 'SIM_BATCH_PROGRESS_SHOWN', // { draftPick } the page has shown this Sim to Season draft pick
 
   /** Playoffs */
   ADVANCE_PLAYOFFS:   'ADVANCE_PLAYOFFS',  // simulate the next playoff round
@@ -81,6 +84,8 @@ export const toWorker = Object.freeze({
 
   /** Contracts */
   GET_EXTENSION_ASK:  'GET_EXTENSION_ASK', // { playerId }
+  GET_EXTENSION_QUOTE: 'GET_EXTENSION_QUOTE', // { playerId, teamId } → committable terms or block reason
+  FILL_ROSTER_TO_MINIMUM: 'FILL_ROSTER_TO_MINIMUM', // { teamId } user-requested minimum-contract fill to 53
   EXTEND_CONTRACT:    'EXTEND_CONTRACT',   // { playerId, teamId, contract }
   RESTRUCTURE_CONTRACT: 'RESTRUCTURE_CONTRACT',
   GET_RESTRUCTURE_SUMMARY: 'GET_RESTRUCTURE_SUMMARY', // { playerId, teamId }
@@ -216,7 +221,7 @@ export const toUI = Object.freeze({
   SIM_PROGRESS:       'SIM_PROGRESS',         // { done, total, currentGame }
 
   /** Batch sim progress (Sim to... operations) */
-  SIM_BATCH_PROGRESS: 'SIM_BATCH_PROGRESS',   // { currentWeek, targetPhase, phase }
+  SIM_BATCH_PROGRESS: 'SIM_BATCH_PROGRESS',   // { currentWeek, targetPhase, phase, draftPick?, draftTotal?, stage? }
   SIM_BATCH_STATUS:   'SIM_BATCH_STATUS',     // { status: 'running'|'cancelled'|'completed', targetPhase, stage }
 
   /** A single game result (live ticker feed) */
@@ -252,6 +257,7 @@ export const toUI = Object.freeze({
 
   /** Extension response */
   EXTENSION_ASK:      'EXTENSION_ASK',        // { ask }
+  EXTENSION_QUOTE:    'EXTENSION_QUOTE',      // { playerId, canCommit, terms, capHitDelta, capRoom, blockReason }
   EXTENSION_RESPONSE: 'EXTENSION_RESPONSE',   // { status, reason, counter? }
 
   /** Roster / FA data responses */
