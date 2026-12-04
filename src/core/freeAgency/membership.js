@@ -38,3 +38,17 @@ export function isSignableFreeAgent(player) {
   if (player?.teamId === 'FA') return true;
   return player?.teamId == null && (status === 'free_agent' || status === 'unsigned' || status === '');
 }
+
+const NON_POOL_STATUSES = new Set(['retired', 'draft_eligible', 'draft_pool', 'draft-pool', 'deleted', 'removed']);
+
+/**
+ * Members of the free-agent POOL shown by GET_FREE_AGENTS: every free agent
+ * (isFreeAgent) except retired players and draft prospects. Both also hold
+ * `teamId: null`; a reload hydrates retired players back into the cache, so a
+ * bare `teamId == null` test listed retirees as free agents.
+ */
+export function isFreeAgentPoolMember(player) {
+  if (!isFreeAgent(player)) return false;
+  if (player?.retired === true) return false;
+  return !NON_POOL_STATUSES.has(String(player?.status ?? '').toLowerCase());
+}

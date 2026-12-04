@@ -16,6 +16,7 @@
  *  applyLeagueDelta(currentState, delta) → patched state object
  *  estimatePayloadBytes(payload)       → number
  *  serializePayloadForPost(payload)    → { data, isJson, bytes }
+ *  decodeWorkerPayload(payload)        → payload with any `_jsonPayload` parsed back
  */
 
 // ── Constants ─────────────────────────────────────────────────────────────────
@@ -355,4 +356,28 @@ export function serializePayloadForPost(payload) {
     return { data: JSON.stringify(payload), isJson: true, bytes };
   }
   return { data: payload, isJson: false, bytes };
+}
+
+/**
+ * Receiver half of serializePayloadForPost: every non-state reply above the
+ * size threshold arrives as `{ _jsonPayload: string }`. Callers must read the
+ * decoded object, never the wrapper. Without this, a large reply (for example
+ * GET_FREE_AGENTS once a later offseason's pool passed ~2 MB) reached the
+ * screens with no `phase` and no `freeAgents`, so Free Agency showed
+ * "Phase: loading" and "Showing 0 of 0 free agents" for the whole window.
+ *
+ * Returns the payload unchanged when it is not a wrapper. A wrapper whose
+ * string does not parse is returned as-is, so the caller still sees the
+ * failure rather than an invented empty payload.
+ *
+ * @param {*} payload
+ * @returns {*}
+ */
+export function decodeWorkerPayload(payload) {
+  if (!payload || typeof payload !== 'object' || typeof payload._jsonPayload !== 'string') return payload;
+  try {
+    return JSON.parse(payload._jsonPayload);
+  } catch {
+    return payload;
+  }
 }
