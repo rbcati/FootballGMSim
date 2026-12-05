@@ -59,6 +59,17 @@ async function noHorizontalOverflow(page) {
   expect(scrollWidth, `page scrollWidth ${scrollWidth} > clientWidth ${clientWidth}`).toBeLessThanOrEqual(clientWidth);
 }
 
+// Reload into the same saved league (never start a new franchise): wait until
+// the league is created and idle so the save exists, then require the resume.
+async function reloadIntoLeague(page) {
+  await page.waitForFunction(() => window.state?.league?.activeLeagueId && !window.state?.busy, null, { timeout: 90_000 });
+  const leagueId = await page.evaluate(() => window.state.league.activeLeagueId);
+  await page.waitForTimeout(1_000);
+  await page.reload();
+  await expect(page.getByTestId('app-shell-ready')).toBeVisible({ timeout: 90_000 });
+  await page.waitForFunction((id) => window.state?.league?.activeLeagueId === id, leagueId, { timeout: 90_000 });
+}
+
 const overlaps = (a, b) => a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
 
 test.describe('5-section navigation map', () => {
@@ -313,14 +324,12 @@ test.describe('Update Notes dismissal', () => {
     await expect(close).toBeVisible({ timeout: 90_000 });
     const key = await page.evaluate(() => Object.keys(localStorage).find((k) => k.startsWith('dismissed:update-notes:')) ?? null);
     expect(key, 'opening does not record a dismissal').toBeNull();
-    await page.reload();
-    await ensureLeagueLoaded(page);
+    await reloadIntoLeague(page);
     await expect(close, 'still shown until dismissed').toBeVisible({ timeout: 90_000 });
     await close.click();
     await expect(close).toBeHidden();
     expect(await page.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith('dismissed:update-notes:')).length)).toBe(1);
-    await page.reload();
-    await ensureLeagueLoaded(page);
+    await reloadIntoLeague(page);
     await page.waitForTimeout(3_000);
     await expect(close).toHaveCount(0);
   });
@@ -346,8 +355,7 @@ test.describe('Update Notes dismissal', () => {
     await page.waitForTimeout(1_500);
     await expect(close).toHaveCount(0);
     // A reload starts a new session: the fallback is not durable.
-    await page.reload();
-    await ensureLeagueLoaded(page);
+    await reloadIntoLeague(page);
     await expect(close).toBeVisible({ timeout: 90_000 });
   });
 });
