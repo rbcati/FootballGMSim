@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import LiveGameViewer from './LiveGameViewer.jsx';
 import AnimatedField from './AnimatedField.jsx';
 import { mapArchiveEventsToLiveFeed } from '../../core/liveGame/liveGameEvents.js';
@@ -31,18 +31,27 @@ export default function LiveGameView(props) {
   const latest = events[events.length - 1] || null;
   const possession = latest?.possessionTeamId === homeTeam?.id ? 'home' : 'away';
 
-  // The view can always be left without a reload: Close (or Escape) finishes
-  // the game through the same completion path as the viewer's own "done",
-  // with the league-recorded final score.
-  const { onComplete, finalScore } = props;
+  // The view can always be left without a reload. Close ✕ finishes the game
+  // through the same completion path as the viewer's own "done" (then the
+  // recap), with the league-recorded final score. Escape *dismisses* the view:
+  // `onDismiss` records the same result but returns straight to the hub, as
+  // the recap's "Back to Hub →" would. Without `onDismiss`, Escape completes.
+  const { onComplete, onDismiss, finalScore } = props;
   const dismiss = useCallback(() => {
     if (typeof onComplete === 'function') onComplete(finalScore ?? null);
   }, [onComplete, finalScore]);
+  const escapeHandledRef = useRef(false);
   useEffect(() => {
-    const onKey = (event) => { if (event.key === 'Escape') dismiss(); };
+    const onKey = (event) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || escapeHandledRef.current) return;
+      event.preventDefault();
+      escapeHandledRef.current = true;
+      if (typeof onDismiss === 'function') onDismiss(finalScore ?? null);
+      else dismiss();
+    };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [dismiss]);
+  }, [dismiss, onDismiss, finalScore]);
 
   return (
     <div>

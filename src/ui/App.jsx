@@ -44,7 +44,7 @@ import { useWorker }       from './hooks/useWorker.js';
 import LeagueDashboard     from './components/LeagueDashboard.jsx';
 import LiveGame            from './components/LiveGame.jsx';
 import LiveGameView        from './components/LiveGameView.jsx';
-import PostGameScreen      from './components/PostGameScreen.jsx';
+import PostGameScreen, { buildPostGameArchivePayload } from './components/PostGameScreen.jsx';
 import PostGameSummary    from './components/PostGameSummary.jsx';
 import SaveSlotManager     from './components/SaveSlotManager.jsx';
 import NewLeagueSetup      from './components/NewLeagueSetup.jsx';
@@ -279,6 +279,33 @@ function AppContent() {
   const [postGameRecovery, setPostGameRecovery] = useState(null);
   // Stash preserves postGameResult while the user browses Game Book, so it can be restored on return.
   const [postGameResultStash, setPostGameResultStash] = useState(null);
+  // Leaving the watched game's result ("Back to Hub →", or Escape on the
+  // recap / the Live Game View): clear the recap, then finish the week.
+  const continueFromPostGame = () => {
+    try {
+      setPostGameResult(null);
+      setPostGameResultStash(null);
+      setTimeout(() => {
+        try {
+          actions.advanceWeek({ skipUserGame: true });
+        } catch (err) {
+          console.error('[PostGame] advanceWeek failed:', err);
+        }
+      }, 150);
+    } catch (err) {
+      console.error('[PostGame] onContinue failed:', err);
+      setPostGameResult(null);
+      setPostGameResultStash(null);
+    }
+  };
+  // Game Book archive for a watched game (from the recap, or from Escape).
+  const archiveWatchedGame = (result, archivePayload) => {
+    if (!archivePayload?.gameId) return;
+    saveGame(archivePayload.gameId, {
+      ...archivePayload,
+      season: archivePayload.season ?? result?.seasonId ?? league?.seasonId ?? null,
+    });
+  };
   // Skip-mode summary shown after advanceWeek({ skipUserGame: true }) completes
   const [skipGameSummary, setSkipGameSummary] = useState(null);
   // Only Game Book navigation may retain a briefing. Preparation actions route
@@ -1364,6 +1391,7 @@ function AppContent() {
               utilityItems={utilityMenuItems}
               onSimItem={(item) => handleRequestSimToPhase(item.target)}
               activeTab={dashboardTab}
+              phase={league?.phase ?? null}
               avoidRef={primaryCtaRef}
               renderInlineUtilities={() => (
                 <>
@@ -1842,8 +1870,76 @@ function AppContent() {
         // whose running score can contradict it — never treat viewer-reported
         // scores as the result when the canonical final exists.
         const canonicalFinal = readStrictFinalScore(userEvent);
+        // One completion path for the watched game. Close ✕ / the viewer's own
+        // "done" show the recap (showRecap); Escape dismisses the view straight
+        // to the hub, recording the same result and archive as the recap would
+        // before its "Back to Hub →".
+        const finishWatchedGame = (scores, { showRecap }) => {
+          try {
+            // Belt-and-suspenders save immediately on game completion
+            if (activeSlot) actions.saveSlot(activeSlot);
+            // Capture final scores + logs for PostGameScreen, then clear the viewer.
+            // If neither the canonical GAME_EVENT nor the viewer callback has a
+            // strict pair, do not mount the normal result screen: it would have
+            // no trustworthy W/L/T or archive payload.
+            const nextPostGameResult = buildWatchPostGameResult({
+              canonicalFinal,
+              viewerScores: scores,
+              homeTeam,
+              awayTeam,
+              userTeamId: league?.userTeamId,
+              week: league?.week,
+              phase: league?.phase,
+              logs: userGameLogs || [],
+              liveStats: userGameLiveStats || null,
+              playerStats: userGamePlayerStats || null,
+              teamStats: userGameTeamStats || null,
+              canonicalEvents: userGameCanonicalEvents || null,
+              scoringSummary: userGameScoringSummary || null,
+              quarterScores: userGameQuarterScores || null,
+              gameReasoningFlags: userGameReasoningFlags || [],
+              seasonId: league?.seasonId,
+            });
+            if (nextPostGameResult && !showRecap) {
+              archiveWatchedGame(nextPostGameResult, buildPostGameArchivePayload({
+                boxScoreGameId: nextPostGameResult.gameId,
+                week: nextPostGameResult.week,
+                homeTeam: nextPostGameResult.homeTeam,
+                awayTeam: nextPostGameResult.awayTeam,
+                homeScore: nextPostGameResult.homeScore,
+                awayScore: nextPostGameResult.awayScore,
+                logs: nextPostGameResult.logs || [],
+                playerStats: nextPostGameResult.playerStats || null,
+                teamStats: nextPostGameResult.teamStats || null,
+                scoringSummary: nextPostGameResult.scoringSummary || null,
+                quarterScores: nextPostGameResult.quarterScores || null,
+                canonicalEvents: nextPostGameResult.canonicalEvents || null,
+              }));
+              setPostGameRecovery(null);
+              setWatchMode('watch');
+              actions.clearUserGame();
+              continueFromPostGame();
+              return;
+            }
+            if (nextPostGameResult) {
+              setPostGameRecovery(null);
+              setPostGameResult(nextPostGameResult);
+            } else {
+              // No trustworthy final: always surface recovery, Escape included.
+              setPostGameResult(null);
+              setPostGameResultStash(null);
+              setPostGameRecovery({ week: league?.week, phase: league?.phase, homeTeam, awayTeam });
+            }
+            setWatchMode('watch');
+            actions.clearUserGame();
+          } catch (err) {
+            console.error('[App] onComplete failed:', err);
+            setWatchMode('watch');
+            actions.clearUserGame();
+          }
+        };
         return (
-          <GameSimErrorBoundary onFallback={() => {
+          <GameSimErrorBoundary key={`watch-${league?.seasonId ?? ''}-${league?.week ?? ''}-${homeId}-${awayId}`} onFallback={() => {
             // If GameSimulation crashes, recover directly to advancing the week
             actions.clearUserGame();
             setTimeout(() => actions.advanceWeek({ skipUserGame: true }), 200);
@@ -1864,48 +1960,8 @@ function AppContent() {
                 homeAbbr: homeTeam?.abbr,
                 awayAbbr: awayTeam?.abbr,
               }}
-              onComplete={(scores) => {
-                try {
-                  // Belt-and-suspenders save immediately on game completion
-                  if (activeSlot) actions.saveSlot(activeSlot);
-                  // Capture final scores + logs for PostGameScreen, then clear the viewer.
-                  // If neither the canonical GAME_EVENT nor the viewer callback has a
-                  // strict pair, do not mount the normal result screen: it would have
-                  // no trustworthy W/L/T or archive payload.
-                  const nextPostGameResult = buildWatchPostGameResult({
-                    canonicalFinal,
-                    viewerScores: scores,
-                    homeTeam,
-                    awayTeam,
-                    userTeamId: league?.userTeamId,
-                    week: league?.week,
-                    phase: league?.phase,
-                    logs: userGameLogs || [],
-                    liveStats: userGameLiveStats || null,
-                    playerStats: userGamePlayerStats || null,
-                    teamStats: userGameTeamStats || null,
-                    canonicalEvents: userGameCanonicalEvents || null,
-                    scoringSummary: userGameScoringSummary || null,
-                    quarterScores: userGameQuarterScores || null,
-                    gameReasoningFlags: userGameReasoningFlags || [],
-                    seasonId: league?.seasonId,
-                  });
-                  if (nextPostGameResult) {
-                    setPostGameRecovery(null);
-                    setPostGameResult(nextPostGameResult);
-                  } else {
-                    setPostGameResult(null);
-                    setPostGameResultStash(null);
-                    setPostGameRecovery({ week: league?.week, phase: league?.phase, homeTeam, awayTeam });
-                  }
-                  setWatchMode('watch');
-                  actions.clearUserGame();
-                } catch (err) {
-                  console.error('[App] onComplete failed:', err);
-                  setWatchMode('watch');
-                  actions.clearUserGame();
-                }
-              }}
+              onComplete={(scores) => finishWatchedGame(scores, { showRecap: true })}
+              onDismiss={(scores) => finishWatchedGame(scores, { showRecap: false })}
             />
           </GameSimErrorBoundary>
         );
@@ -1935,30 +1991,8 @@ function AppContent() {
             setPostGameResult(null);
             setExternalBoxScoreId(gameId);
           }}
-          onContinue={() => {
-            try {
-              setPostGameResult(null);
-              setPostGameResultStash(null);
-              setTimeout(() => {
-                try {
-                  actions.advanceWeek({ skipUserGame: true });
-                } catch (err) {
-                  console.error('[PostGame] advanceWeek failed:', err);
-                }
-              }, 150);
-            } catch (err) {
-              console.error('[PostGame] onContinue failed:', err);
-              setPostGameResult(null);
-              setPostGameResultStash(null);
-            }
-          }}
-          onArchiveReady={(archivePayload) => {
-            if (!archivePayload?.gameId) return;
-            saveGame(archivePayload.gameId, {
-              ...archivePayload,
-              season: archivePayload.season ?? postGameResult.seasonId ?? league?.seasonId ?? null,
-            });
-          }}
+          onContinue={continueFromPostGame}
+          onArchiveReady={(archivePayload) => archiveWatchedGame(postGameResult, archivePayload)}
         />
       )}
 
