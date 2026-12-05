@@ -10,7 +10,7 @@
  * viewport, and kept clear of the primary CTA.
  *
  * Closes on Escape (focus returns to the trigger), outside pointerdown, item
- * selection and tab change. ArrowUp/ArrowDown/Home/End move between items.
+ * selection, tab change and phase change. ArrowUp/ArrowDown/Home/End move between items.
  */
 
 import React, { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
@@ -62,6 +62,7 @@ export default function HeaderSpeedMenu({
   utilityItems = [],
   onSimItem,
   activeTab,
+  phase = null,
   avoidRef = null,
   renderInlineUtilities = null,
 }) {
@@ -139,14 +140,17 @@ export default function HeaderSpeedMenu({
     };
   }, [open, close]);
 
-  // Tab change closes.
+  // Tab change closes, and so does a phase change (its items are phase-specific,
+  // e.g. it must not stay open across draft → preseason).
   const lastTabRef = useRef(activeTab);
+  const lastPhaseRef = useRef(phase);
   useEffect(() => {
-    if (lastTabRef.current !== activeTab) {
+    if (lastTabRef.current !== activeTab || lastPhaseRef.current !== phase) {
       lastTabRef.current = activeTab;
+      lastPhaseRef.current = phase;
       setOpen(false);
     }
-  }, [activeTab]);
+  }, [activeTab, phase]);
 
   const onMenuKeyDown = (event) => {
     const items = enabledItems(menuRef.current);

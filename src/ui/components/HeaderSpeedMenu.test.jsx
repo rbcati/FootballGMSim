@@ -36,15 +36,18 @@ describe('computeSpeedMenuPosition', () => {
 
 function Harness({ onSimItem, initialTab = 'Roster' }) {
   const [tab, setTab] = useState(initialTab);
+  const [phase, setPhase] = useState('draft');
   const ctaRef = useRef(null);
   return (
     <div>
       <button ref={ctaRef} type="button">Primary</button>
       <button type="button" onClick={() => setTab('Standings')}>Change tab</button>
+      <button type="button" onClick={() => setPhase('preseason')}>Change phase</button>
       <HeaderSpeedMenu
         triggerLabel="⏩ Sim"
         avoidRef={ctaRef}
         activeTab={tab}
+        phase={phase}
         simItems={[
           { id: 'sim-to-playoffs', label: 'Sim to Playoffs', target: 'playoffs', disabled: false },
           { id: 'sim-to-offseason', label: 'Sim to Offseason', target: 'offseason', disabled: false },
@@ -106,6 +109,14 @@ describe('HeaderSpeedMenu', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Action menu' }));
     fireEvent.click(screen.getByRole('menuitem', { name: /Sim to Offseason/ }));
     expect(onSimItem).toHaveBeenCalledWith(expect.objectContaining({ target: 'offseason' }));
+    expect(screen.queryByRole('menu')).toBeNull();
+  });
+
+  it('closes when the phase changes (e.g. draft → preseason) on the same tab', () => {
+    render(<Harness />);
+    fireEvent.click(screen.getByRole('button', { name: 'Action menu' }));
+    expect(screen.getByRole('menu')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Change phase' }));
     expect(screen.queryByRole('menu')).toBeNull();
   });
 });

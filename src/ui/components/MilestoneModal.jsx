@@ -8,7 +8,7 @@
  * Both are non-blocking overlays that dismiss on click or button press.
  */
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { teamColor } from "../../data/team-utils.js";
 import { deriveFranchisePressure } from "../utils/pressureModel.js";
 import { buildCoachingNarrativeCards } from "../utils/coachingIdentity.js";
@@ -277,6 +277,12 @@ function PlayoffBracketModal({ playoffSeeds, teams, onDismiss }) {
 // ── Season Complete Splash ──────────────────────────────────────────────────
 
 function SeasonCompleteSplash({ championTeamId, teams, onProceed, league, superBowl = null }) {
+  const proceedRef = useRef(null);
+  const ready = championTeamId != null && Boolean(teams?.length) && teams.some((t) => t.id === championTeamId);
+  // Keyboard users land on the primary action.
+  useEffect(() => {
+    if (ready) proceedRef.current?.focus({ preventScroll: true });
+  }, [ready]);
   if (championTeamId == null || !teams?.length) return null;
 
   const champ = teams.find((t) => t.id === championTeamId);
@@ -309,7 +315,9 @@ function SeasonCompleteSplash({ championTeamId, teams, onProceed, league, superB
         left: 0,
         right: 0,
         bottom: 0,
-        background: "radial-gradient(circle at top, rgba(214,178,94,0.18), rgba(0,0,0,0.92) 45%)",
+        // Opaque: nothing underneath (e.g. the Playoff Bracket) can show through.
+        backgroundColor: "#06080d",
+        backgroundImage: "radial-gradient(circle at top, rgba(214,178,94,0.18), rgba(6,8,13,0) 55%)",
         zIndex: 10000,
         display: "flex",
         flexDirection: "column",
@@ -319,6 +327,7 @@ function SeasonCompleteSplash({ championTeamId, teams, onProceed, league, superB
         boxSizing: "border-box",
         gap: "var(--space-3)",
         padding: "var(--space-5)",
+        paddingBottom: 0,
       }}
     >
       <div
@@ -509,18 +518,36 @@ function SeasonCompleteSplash({ championTeamId, teams, onProceed, league, superB
           <div style={{ fontSize: "0.78rem", color: "var(--text-muted)", marginTop: 4 }}>{coachingMoment.detail}</div>
         </div>
       )}
-      <button
-        className="btn btn-primary"
-        onClick={onProceed}
+      {/* The primary action stays on screen however long the recap is: a
+          sticky, opaque footer clear of the safe-area inset. */}
+      <div
+        data-testid="season-complete-actions"
         style={{
+          position: "sticky",
+          bottom: 0,
+          alignSelf: "stretch",
+          display: "flex",
+          justifyContent: "center",
           marginTop: "var(--space-2)",
-          minWidth: 220,
-          fontSize: "var(--text-base)",
-          fontWeight: 800,
+          padding: "var(--space-3) 0 calc(var(--space-5) + env(safe-area-inset-bottom, 0px))",
+          background: "linear-gradient(180deg, rgba(6,8,13,0) 0%, #06080d 28%)",
         }}
       >
-        Proceed to Offseason
-      </button>
+        <button
+          ref={proceedRef}
+          className="btn btn-primary"
+          data-testid="season-complete-proceed"
+          onClick={onProceed}
+          style={{
+            minWidth: 220,
+            minHeight: 44,
+            fontSize: "var(--text-base)",
+            fontWeight: 800,
+          }}
+        >
+          Proceed to Offseason
+        </button>
+      </div>
     </div>
   );
 }
@@ -580,9 +607,21 @@ export default function MilestoneModal({
     if (showChampion && league?.phase && league.phase !== "offseason_resign") setShowChampion(false);
   }, [league?.phase, showChampion]);
 
+  // The bracket belongs to the playoffs. When the phase moves on (e.g. Sim to
+  // Offseason finishes with the bracket still open) it closes, so the Season
+  // Complete splash owns the screen alone.
+  useEffect(() => {
+    if (showPlayoffs && league?.phase && league.phase !== "playoffs") setShowPlayoffs(false);
+  }, [league?.phase, showPlayoffs]);
+  // Season Complete is exclusive: opening it closes the bracket.
+  useEffect(() => {
+    if (showChampion && showPlayoffs) setShowPlayoffs(false);
+  }, [showChampion, showPlayoffs]);
+
   return (
     <>
-      {showPlayoffs && (
+      {/* Never both: even in the render before the effects above settle. */}
+      {showPlayoffs && !showChampion && (
         <PlayoffBracketModal
           playoffSeeds={league?.playoffSeeds}
           teams={league?.teams}
