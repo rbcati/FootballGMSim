@@ -360,75 +360,155 @@ test.describe('Update Notes dismissal', () => {
   });
 });
 
-test.describe('375px phone layout', () => {
-  test.use({ viewport: { width: 375, height: 812 }, hasTouch: true });
-
-  test('header CTA + speed trigger visible, 5 sections reachable, no horizontal overflow, 40px targets', async ({ page }) => {
-    test.setTimeout(300_000);
-    await launchFranchise(page);
-    await closeOverlays(page);
-    await noHorizontalOverflow(page);
-
-    const sections = ['dashboard', 'roster', 'transactions', 'league', 'gameplan'];
-    const bar = page.locator('.mobile-bottom-bar');
-    await expect(bar).toBeVisible();
-    expect(['auto', 'scroll']).toContain(await bar.evaluate((el) => getComputedStyle(el).overflowX));
-    for (const id of sections) {
-      const button = page.getByTestId(`mobile-nav-${id}`);
-      await button.scrollIntoViewIfNeeded();
-      await expect(button).toBeVisible();
-      expect((await button.boundingBox()).height).toBeGreaterThanOrEqual(40);
-      await button.click();
-      await expect(content(page)).toHaveAttribute('data-active-section', id);
-      await noHorizontalOverflow(page);
-      if (id !== 'dashboard') {
-        // Every sub-tab is reachable: nothing overflows to the left of the row,
-        // where scrolling can never reach (a centred, non-wrapping row does).
-        const reach = await page.getByTestId('dashboard-subtab-row').evaluate((row) => {
-          row.scrollLeft = 0;
-          const left = row.getBoundingClientRect().left;
-          return Math.min(...[...row.querySelectorAll('button')].map((b) => b.getBoundingClientRect().left)) - left;
-        });
-        expect(reach, `${id} sub-tabs overflow to the left`).toBeGreaterThanOrEqual(-1);
-      }
-    }
-
-    // Off HQ: the header primary CTA and the speed trigger are visible.
-    await page.getByTestId('mobile-nav-roster').click();
-    const cta = page.getByTestId('header-primary-cta');
-    const trigger = page.getByTestId('header-speed-trigger');
-    for (const el of [cta, trigger]) {
-      await expect(el).toBeVisible();
-      await expect(el).toBeInViewport();
-      expect((await el.boundingBox()).height).toBeGreaterThanOrEqual(40);
-    }
-    const ctaBox = await cta.boundingBox();
-    expect(ctaBox.x + ctaBox.width).toBeLessThanOrEqual(375);
-
-    // Sub-tabs scroll horizontally and every one is clickable.
-    const row = page.getByTestId('dashboard-subtab-row');
-    await expect(row).toBeVisible();
-    expect(['auto', 'scroll']).toContain(await row.evaluate((el) => getComputedStyle(el).overflowX));
-    const subTabs = row.locator('button');
-    const count = await subTabs.count();
-    const last = subTabs.nth(count - 1);
-    await last.scrollIntoViewIfNeeded();
-    await last.click();
-    expect((await last.boundingBox()).height).toBeGreaterThanOrEqual(40);
-    await noHorizontalOverflow(page);
-
-    // Speed menu stays on screen at 375px.
-    await trigger.click();
-    const menu = page.getByTestId('header-speed-menu');
-    await expect(menu).toBeVisible();
-    const box = await menu.boundingBox();
-    expect(box.x).toBeGreaterThanOrEqual(0);
-    expect(box.x + box.width).toBeLessThanOrEqual(375);
-    expect(box.y + box.height).toBeLessThanOrEqual(812);
-    expect(overlaps(box, await cta.boundingBox())).toBe(false);
-    for (const item of await menu.getByRole('menuitem').all()) expect((await item.boundingBox()).height).toBeGreaterThanOrEqual(40);
-    await page.keyboard.press('Escape');
-    await expect(menu).toHaveCount(0);
-    await noHorizontalOverflow(page);
+// A control a finger can use: on screen, at least 40px tall, and the topmost
+// element at its centre (not covered by the bottom nav, a backdrop or the
+// safe-area padding).
+async function expectTapTarget(locator, label) {
+  await locator.scrollIntoViewIfNeeded();
+  await expect(locator, `${label} visible`).toBeVisible();
+  const hit = await locator.evaluate((el) => {
+    const r = el.getBoundingClientRect();
+    const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    const bar = document.querySelector('.mobile-bottom-bar');
+    return {
+      left: r.left, right: r.right, top: r.top, bottom: r.bottom, height: r.height,
+      vw: window.innerWidth, vh: window.innerHeight,
+      hits: Boolean(top && (top === el || el.contains(top))),
+      underBottomBar: Boolean(top && bar && !bar.contains(el) && bar.contains(top)),
+    };
   });
-});
+  expect(hit.height, `${label} height ${hit.height}`).toBeGreaterThanOrEqual(40);
+  expect(hit.left, `${label} clipped left`).toBeGreaterThanOrEqual(-0.5);
+  expect(hit.right, `${label} clipped right`).toBeLessThanOrEqual(hit.vw + 0.5);
+  expect(hit.top, `${label} clipped top`).toBeGreaterThanOrEqual(-0.5);
+  expect(hit.bottom, `${label} clipped bottom`).toBeLessThanOrEqual(hit.vh + 0.5);
+  expect(hit.underBottomBar, `${label} covered by the bottom nav`).toBe(false);
+  expect(hit.hits, `${label} obscured at its centre`).toBe(true);
+}
+
+async function noWindowOverflow(page) {
+  await noHorizontalOverflow(page);
+  const { scrollWidth, innerWidth } = await page.evaluate(() => ({ scrollWidth: document.documentElement.scrollWidth, innerWidth: window.innerWidth }));
+  expect(scrollWidth, `scrollWidth ${scrollWidth} > innerWidth ${innerWidth}`).toBeLessThanOrEqual(innerWidth);
+}
+
+for (const vp of [{ width: 375, height: 812 }, { width: 390, height: 844 }]) {
+  test.describe(`${vp.width}x${vp.height} phone layout`, () => {
+    test.use({ viewport: vp, isMobile: true, hasTouch: true });
+
+    test('header CTA + speed trigger, 5 sections, League sub-nav, speed menu and modal buttons fit and are tappable', async ({ page }) => {
+      test.setTimeout(300_000);
+      await launchFranchise(page);
+      await closeOverlays(page);
+      await noWindowOverflow(page);
+
+      // ── Bottom nav: all 5 sections reachable, 40px targets, no overflow. ──
+      const sections = ['dashboard', 'roster', 'transactions', 'league', 'gameplan'];
+      const bar = page.locator('.mobile-bottom-bar');
+      await expect(bar).toBeVisible();
+      expect(['auto', 'scroll']).toContain(await bar.evaluate((el) => getComputedStyle(el).overflowX));
+      for (const id of sections) {
+        const button = page.getByTestId(`mobile-nav-${id}`);
+        await expectTapTarget(button, `bottom nav ${id}`);
+        await button.click();
+        await expect(content(page)).toHaveAttribute('data-active-section', id);
+        await noWindowOverflow(page);
+        if (id !== 'dashboard') {
+          // Every sub-tab is reachable: nothing overflows to the left of the row,
+          // where scrolling can never reach (a centred, non-wrapping row does).
+          const reach = await page.getByTestId('dashboard-subtab-row').evaluate((row) => {
+            row.scrollLeft = 0;
+            const left = row.getBoundingClientRect().left;
+            return Math.min(...[...row.querySelectorAll('button')].map((b) => b.getBoundingClientRect().left)) - left;
+          });
+          expect(reach, `${id} sub-tabs overflow to the left`).toBeGreaterThanOrEqual(-1);
+        }
+      }
+
+      // ── League sub-nav scrolls from its first tab to its last, no left clipping. ──
+      await page.getByTestId('mobile-nav-league').click();
+      const row = page.getByTestId('dashboard-subtab-row');
+      await expect(row).toBeVisible();
+      expect(['auto', 'scroll']).toContain(await row.evaluate((el) => getComputedStyle(el).overflowX));
+      const ends = await row.evaluate((el) => {
+        const buttons = [...el.querySelectorAll('button')];
+        const fits = (b) => {
+          const r = el.getBoundingClientRect();
+          const br = b.getBoundingClientRect();
+          return br.left >= r.left - 1 && br.right <= r.right + 1;
+        };
+        el.scrollLeft = 0;
+        const firstFits = fits(buttons[0]);
+        el.scrollLeft = el.scrollWidth;
+        const lastFits = fits(buttons[buttons.length - 1]);
+        const scrolled = el.scrollLeft;
+        el.scrollLeft = 0;
+        return { count: buttons.length, firstFits, lastFits, scrolled, overflow: el.scrollWidth - el.clientWidth };
+      });
+      expect(ends.count).toBeGreaterThan(1);
+      expect(ends.firstFits, 'first League tab fully visible at scrollLeft 0').toBe(true);
+      expect(ends.lastFits, 'last League tab fully visible at the end of the scroll').toBe(true);
+      if (ends.overflow > 1) expect(ends.scrolled, 'League sub-nav actually scrolls').toBeGreaterThan(0);
+      const leagueTabs = row.locator('button');
+      for (let i = 0; i < ends.count; i += 1) await expectTapTarget(leagueTabs.nth(i), `League sub-tab ${i + 1}/${ends.count}`);
+      const lastTab = leagueTabs.nth(ends.count - 1);
+      await lastTab.click();
+      await expect(content(page)).toHaveAttribute('data-active-section', 'league');
+      const firstTab = leagueTabs.nth(0);
+      await expectTapTarget(firstTab, 'first League sub-tab after scrolling back');
+      await firstTab.click();
+      await noWindowOverflow(page);
+
+      // ── Header: CTA and speed trigger visible, unobstructed, 40px; every header control 40px. ──
+      await page.getByTestId('mobile-nav-roster').click();
+      const cta = page.getByTestId('header-primary-cta');
+      const trigger = page.getByTestId('header-speed-trigger');
+      await expectTapTarget(cta, 'header CTA');
+      await expectTapTarget(trigger, 'speed trigger');
+      expect(overlaps(await cta.boundingBox(), await trigger.boundingBox())).toBe(false);
+      const header = page.getByTestId('app-shell-header');
+      for (const control of await header.locator('button:visible, a:visible').all()) {
+        const name = (await control.getAttribute('aria-label')) ?? (await control.textContent())?.trim();
+        expect((await control.boundingBox()).height, `header control "${name}"`).toBeGreaterThanOrEqual(40);
+      }
+
+      // ── Speed menu clamped to the viewport. ──
+      await trigger.click();
+      const menu = page.getByTestId('header-speed-menu');
+      await expect(menu).toBeVisible();
+      const box = await menu.boundingBox();
+      expect(box.x).toBeGreaterThanOrEqual(0);
+      expect(box.x + box.width).toBeLessThanOrEqual(vp.width);
+      expect(box.y).toBeGreaterThanOrEqual(0);
+      expect(box.y + box.height).toBeLessThanOrEqual(vp.height);
+      expect(overlaps(box, await cta.boundingBox())).toBe(false);
+      for (const item of await menu.getByRole('menuitem').all()) await expectTapTarget(item, `speed menu "${(await item.textContent()).trim()}"`);
+      await page.keyboard.press('Escape');
+      await expect(menu).toHaveCount(0);
+      await noWindowOverflow(page);
+
+      // ── Modal primary buttons are reachable, not under the bottom nav. ──
+      const phaseBefore = await phase(page);
+      await openSpeedMenuItem(page, 'Sim to Playoffs');
+      const confirm = page.getByRole('dialog', { name: 'Confirm long simulation' });
+      await expect(confirm).toBeVisible();
+      await expectTapTarget(confirm.getByRole('button', { name: 'Sim anyway' }), 'Confirm "Sim anyway"');
+      await expectTapTarget(confirm.getByRole('button', { name: 'Cancel' }), 'Confirm "Cancel"');
+      await confirm.getByRole('button', { name: 'Cancel' }).click();
+      await expect(confirm).toHaveCount(0);
+      expect(await phase(page), 'Cancel does not simulate').toBe(phaseBefore);
+
+      await cta.click();
+      const pregame = page.getByRole('dialog', { name: 'Play this week' });
+      await expect(pregame).toBeVisible({ timeout: 60_000 });
+      for (const name of [/^Watch Game/, /^Quick Sim/]) await expectTapTarget(pregame.getByRole('button', { name }).first(), `pregame ${name}`);
+      await expectTapTarget(pregame.getByText('More Options', { exact: true }), 'pregame "More Options"');
+      await noWindowOverflow(page);
+      await pregame.getByText('More Options', { exact: true }).click();
+      const skip = page.getByRole('button', { name: /Simulate Week \(Skip Presentation\)/i });
+      await expectTapTarget(skip, 'pregame "Simulate Week (Skip Presentation)"');
+      // Season Complete's "Proceed to Offseason" is covered at both phone sizes
+      // by season_complete_bracket_collision.spec.js.
+    });
+  });
+}
