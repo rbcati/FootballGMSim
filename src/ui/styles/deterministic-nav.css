@@ -27,6 +27,11 @@
   gap: 6px;
   white-space: nowrap;
 }
+/* Phones: the global `.btn { width: 100% }` (max-width: 768px) must not size
+   these two. With it the non-shrinking trigger took the whole row, ran past
+   the right edge and squeezed the CTA to a sliver. */
+.app-header-command .app-advance-btn,
+.app-header-command .header-speed-trigger { width: auto; }
 .header-speed-trigger__caret { font-size: .8em; opacity: .8; }
 .header-speed-trigger[aria-expanded="true"] .header-speed-trigger__caret { transform: rotate(180deg); }
 

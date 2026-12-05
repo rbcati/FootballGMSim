@@ -182,8 +182,11 @@ test.describe('deterministic navigation across phases', () => {
     // Outside pointerdown closes.
     await trigger.click();
     await expect(menu).toBeVisible();
-    await page.mouse.click(640, 860);
+    // On an inert spot (the header title), so the click cannot also activate
+    // whatever page content happens to be under fixed coordinates.
+    await page.locator('.app-header .app-title').click();
     await expect(menu).toHaveCount(0);
+    await expect(content(page)).toHaveAttribute('data-active-tab', 'Standings');
     // Tab change (no pointer involved) closes.
     await trigger.click();
     await expect(menu).toBeVisible();
@@ -465,6 +468,10 @@ for (const vp of [{ width: 375, height: 812 }, { width: 390, height: 844 }]) {
       const trigger = page.getByTestId('header-speed-trigger');
       await expectTapTarget(cta, 'header CTA');
       await expectTapTarget(trigger, 'speed trigger');
+      // The CTA label is not squeezed: it gets most of the row and shows its text.
+      const ctaFit = await cta.evaluate((el) => ({ w: el.getBoundingClientRect().width, clipped: el.scrollWidth > el.clientWidth + 1 }));
+      expect(ctaFit.w, 'header CTA width').toBeGreaterThanOrEqual(vp.width * 0.45);
+      expect(ctaFit.clipped, 'header CTA label clipped').toBe(false);
       expect(overlaps(await cta.boundingBox(), await trigger.boundingBox())).toBe(false);
       const header = page.getByTestId('app-shell-header');
       for (const control of await header.locator('button:visible, a:visible').all()) {
