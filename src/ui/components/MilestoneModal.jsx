@@ -15,6 +15,8 @@ import { buildCoachingNarrativeCards } from "../utils/coachingIdentity.js";
 import { buildTeamIntelligence } from "../utils/teamIntelligence.js";
 import { franchiseInvestmentSummary } from "../utils/franchiseInvestments.js";
 import { deriveSuperBowlResult } from "../utils/superBowlResult.js";
+import { getLeagueIdentity } from "../utils/leagueIdentity.js";
+import { isDismissed, markDismissed, seasonCompleteDismissalKey } from "../utils/dismissalStore.js";
 
 // ── Playoff Bracket Modal ────────────────────────────────────────────────────
 
@@ -536,7 +538,16 @@ export default function MilestoneModal({
 
   // Track seen milestones to prevent re-showing
   const [seenPlayoffSeeds, setSeenPlayoffSeeds] = useState(null);
-  const [seenChampion, setSeenChampion] = useState(null);
+  // The Season Complete splash is scoped to (league, season), not to the
+  // champion: a repeat champion next season, or another league at the same
+  // season number, still gets its splash. `shownSeasonKey` stops re-opening it
+  // within this session; an explicit "Proceed" persists the dismissal.
+  const [shownSeasonKey, setShownSeasonKey] = useState(null);
+  const leagueIdentity = getLeagueIdentity(league);
+  const seasonLabel = league?.year ?? league?.seasonId ?? null;
+  const seasonCompleteKey = seasonCompleteDismissalKey(leagueIdentity, seasonLabel);
+  // Unscoped fallback (missing league id/season): in-session only, never persisted.
+  const sessionSeasonKey = seasonCompleteKey ?? `session:${String(leagueIdentity ?? "?")}:${String(seasonLabel ?? "?")}:${String(league?.championTeamId ?? "?")}`;
 
   // Detect playoff phase entry
   useEffect(() => {
@@ -555,12 +566,13 @@ export default function MilestoneModal({
     if (
       league?.phase === "offseason_resign" &&
       league?.championTeamId != null &&
-      league?.championTeamId !== seenChampion
+      sessionSeasonKey !== shownSeasonKey &&
+      !isDismissed(seasonCompleteKey)
     ) {
       setShowChampion(true);
-      setSeenChampion(league.championTeamId);
+      setShownSeasonKey(sessionSeasonKey);
     }
-  }, [league?.phase, league?.championTeamId]);
+  }, [league?.phase, league?.championTeamId, sessionSeasonKey, seasonCompleteKey]);
 
   // The splash belongs to the re-signing window; once the offseason moves on
   // (e.g. advanced without pressing "Proceed"), it must not cover later screens.
@@ -587,6 +599,8 @@ export default function MilestoneModal({
           league={league}
           superBowl={deriveSuperBowlResult(league, seasonFinale)}
           onProceed={() => {
+            // Explicit user dismissal: persist it for this league + season.
+            markDismissed(seasonCompleteKey);
             setShowChampion(false);
             onDismissChampion?.();
           }}

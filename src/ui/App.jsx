@@ -52,9 +52,11 @@ import { toWorker }        from '../worker/protocol.js';
 import { DEFAULT_TEAMS }   from '../data/default-teams.js';
 import MilestoneModal      from './components/MilestoneModal.jsx';
 import ThemeToggle         from './components/ThemeToggle.jsx';
+import HeaderSpeedMenu     from './components/HeaderSpeedMenu.jsx';
+import { resolvePrimaryHeaderAction, resolveSpeedMenuItems } from './utils/headerActionPlan.js';
 import EventDecisionModal from './components/EventDecisionModal.jsx';
 import { SettingsProvider, useSettings } from './context/SettingsContext.jsx';
-import { ACTION_LABELS, formatRegularUnitLabel } from './constants/navigationCopy.js';
+import { ACTION_LABELS } from './constants/navigationCopy.js';
 import { buildCompletedGamePresentation, openResolvedBoxScore } from './utils/boxScoreAccess.js';
 import { capVisibleNotifications, getDisplayableNotifications } from './utils/notificationsDisplay.js';
 import { buildResignAdvanceGate } from './utils/offseasonActionCenter.js';
@@ -67,6 +69,7 @@ import {
 import { pruneWeeklyPrepStorage } from './utils/weeklyPrep.js';
 import { transitionWeeklyPrep } from './utils/weeklyPrepTransition.js';
 import { getLeagueIdentity } from './utils/leagueIdentity.js';
+import { isDismissed, markDismissed, updateNotesDismissalKey } from './utils/dismissalStore.js';
 import { buildCanonicalGameId } from '../core/gameIdentity.js';
 import { readStrictFinalScore } from '../core/gameArchive.js';
 import { getRecentGames, saveGame } from '../core/archive/gameArchive.ts';
@@ -248,6 +251,12 @@ function AppContent() {
   const [showChangelog, setShowChangelog] = useState(false);
   const [showWeeklyEventModal, setShowWeeklyEventModal] = useState(false);
   const [simConfirmTarget, setSimConfirmTarget] = useState(null);
+  // The mounted draft room publishes its own "Sim to My Pick" handler and the
+  // state that gates it, so the header CTA reuses it (see Draft.jsx).
+  const [draftControls, setDraftControls] = useState(null);
+  const handleDraftControlsChange = useCallback((controls) => setDraftControls(controls), []);
+  const primaryCtaRef = useRef(null);
+  const simConfirmCancelRef = useRef(null);
   const { settings, updateSetting } = useSettings();
   const soundEnabled = settings?.soundEnabled ?? true;
   const isWeeklyResultPhase = league?.phase === 'preseason' || league?.phase === 'regular' || league?.phase === 'playoffs';
@@ -341,17 +350,18 @@ function AppContent() {
   }, [busy]);
 
   // ── Versioned changelog popup ────────────────────────────────────────────────
+  // Shown until the user dismisses it for this app version. Opening it never
+  // records anything; only an explicit dismissal is persisted
+  // (dismissed:update-notes:<appVersion>, in-memory if storage is unavailable).
+  const updateNotesKey = updateNotesDismissalKey(APP_VERSION);
   useEffect(() => {
-    try {
-      const seen = localStorage.getItem('gmsim_last_seen_version');
-      if (seen !== APP_VERSION) {
-        setShowChangelog(true);
-        localStorage.setItem('gmsim_last_seen_version', APP_VERSION);
-      }
-    } catch {
-      // non-fatal: if storage fails, just skip the popup
-    }
-  }, []);
+    if (!updateNotesKey) return;
+    if (!isDismissed(updateNotesKey)) setShowChangelog(true);
+  }, [updateNotesKey]);
+  const dismissChangelog = useCallback(() => {
+    markDismissed(updateNotesKey);
+    setShowChangelog(false);
+  }, [updateNotesKey]);
 
   // ── Service-Worker update detection ───────────────────────────────────────
   const [swUpdateReady, setSwUpdateReady] = useState(false);
@@ -965,24 +975,6 @@ function AppContent() {
       actions.setActiveBootRequestId(null);
     }
   }, [actions, pendingNewSlot, initFlow, bootRequestId, pushBootDiag]);
-  const getAdvanceLabel = () => {
-    if (batchSim) return `Simulating…`;
-    if (simulating) return `Simulating ${simProgress}%`;
-    if (busy) return 'Working…';
-    if (!league) return 'Advance';
-    const isCutdownRequired = (league?.phase === 'preseason') && ((league?.teams?.find((t) => t.id === league?.userTeamId)?.rosterCount ?? 0) > 53);
-    if (isCutdownRequired) return 'Cut to 53';
-    if (league.phase === 'preseason') return '▶ Start Season';
-    if (['offseason_resign', 'offseason'].includes(league.phase)) return '▶ Advance';
-    if (league.phase === 'free_agency') return '▶ Next FA Day';
-    if (league.phase === 'draft') return '▶ Draft';
-    if (league.phase === 'playoffs') {
-      const roundNames = { 19: 'Wild Card', 20: 'Divisional', 21: 'Conf. Champ', 22: 'Super Bowl' };
-      return `▶ ${roundNames[league.week] || `Playoffs Wk ${league.week}`}`;
-    }
-    return `▶ Advance ${formatRegularUnitLabel(league.week)}`;
-  };
-
   const safePhase = league?.phase ?? null;
   const canUseTopActions = !!safePhase && !(busy || simulating || isBatchSimBlocking);
   const retryLabel = initFlow?.mode === 'load' ? 'Retry Load' : initFlow?.mode === 'new' ? 'Retry' : 'Reload App';
@@ -1006,63 +998,18 @@ function AppContent() {
     window.location.reload();
   };
 
-  const topSecondaryAction = useMemo(() => {
-    if (!safePhase) return null;
-    if (safePhase === 'regular') {
-      return {
-        label: 'Sim to Playoffs',
-        title: 'Simulate all remaining regular season weeks',
-        onClick: () => handleRequestSimToPhase('playoffs'),
-        disabled: !canUseTopActions,
-      };
-    }
-    if (safePhase === 'playoffs') {
-      return {
-        label: 'Sim to Offseason',
-        title: 'Simulate remaining playoff games to offseason',
-        onClick: () => handleRequestSimToPhase('offseason'),
-        disabled: !canUseTopActions,
-      };
-    }
-    if (['offseason_resign', 'offseason', 'free_agency', 'draft'].includes(safePhase)) {
-      return {
-        label: 'Sim to Season',
-        title: 'Simulate through offseason to next preseason',
-        onClick: () => handleRequestSimToPhase('preseason'),
-        disabled: !canUseTopActions,
-      };
-    }
-    return null;
-  }, [safePhase, canUseTopActions, handleRequestSimToPhase]);
+  // Speed menu: long-simulation items (each opens the "Confirm long
+  // simulation" dialog) followed by the game utilities of the old Action menu.
+  const speedMenuItems = useMemo(
+    () => resolveSpeedMenuItems({ phase: safePhase, canSimulate: canUseTopActions }),
+    [safePhase, canUseTopActions],
+  );
 
-  const utilityActions = useMemo(() => {
-    const items = [];
-
-    if (!hqOwnsProgression && safePhase === 'regular') {
-      items.push({
-        label: 'Sim to Offseason',
-        title: 'Simulate through playoffs to offseason',
-        onClick: () => handleRequestSimToPhase('offseason'),
-        disabled: !canUseTopActions,
-      });
-    }
-    if (!hqOwnsProgression && safePhase && safePhase !== 'regular' && safePhase !== 'playoffs' && ['offseason_resign', 'offseason', 'free_agency', 'draft'].includes(safePhase)) {
-      items.push({
-        label: 'Sim to Season',
-        title: 'Simulate through offseason to next preseason',
-        onClick: () => handleRequestSimToPhase('preseason'),
-        disabled: !canUseTopActions,
-      });
-    }
-
-    items.push(
-      { label: 'Quick Save', onClick: () => activeSlot && actions.saveSlot(activeSlot), disabled: !activeSlot || busy || isBatchSimBlocking },
-      { label: 'Manage Saves', onClick: () => setActiveSlot(null), disabled: busy || isBatchSimBlocking },
-      { label: 'Reset Franchise', onClick: handleReset, disabled: busy || isBatchSimBlocking, danger: true },
-    );
-
-    return items;
-  }, [safePhase, canUseTopActions, activeSlot, actions, busy, isBatchSimBlocking, handleReset, handleRequestSimToPhase, hqOwnsProgression]);
+  const utilityMenuItems = useMemo(() => [
+    { id: 'quick-save', label: 'Quick Save', onSelect: () => activeSlot && actions.saveSlot(activeSlot), disabled: !activeSlot || busy || isBatchSimBlocking },
+    { id: 'manage-saves', label: 'Manage Saves', onSelect: () => setActiveSlot(null), disabled: busy || isBatchSimBlocking },
+    { id: 'reset-franchise', label: 'Reset Franchise', onSelect: handleReset, disabled: busy || isBatchSimBlocking, danger: true },
+  ], [activeSlot, actions, busy, isBatchSimBlocking, handleReset]);
 
   const simPhaseLabel = useMemo(() => {
     if (!league?.phase) return 'Initializing';
@@ -1227,6 +1174,41 @@ function AppContent() {
     : null;
   const isCutdownRequired = (safePhase === 'preseason') && (userTeam?.rosterCount ?? 0) > 53;
 
+  // The header's one primary CTA, from the phase decision table.
+  const primaryHeaderAction = resolvePrimaryHeaderAction({
+    phase: shellLeague?.phase ?? null,
+    week: safeWeek,
+    activeTab: dashboardTab,
+    busy,
+    simulating,
+    simProgress,
+    batchSimActive: Boolean(batchSim),
+    isCutdownRequired,
+    promptUserGame: Boolean(promptUserGame),
+    draftLifecycleStatus: shellLeague?.draftLifecycleStatus ?? null,
+    draftControls,
+    draftAutomationPaused,
+  });
+  const handlePrimaryHeaderAction = () => {
+    if (primaryHeaderAction.disabled) return;
+    switch (primaryHeaderAction.kind) {
+      case 'navigate':
+        // Navigation only: nothing is simulated.
+        setExternalDashboardDestination(primaryHeaderAction.target);
+        return;
+      case 'draft-sim':
+        draftControls?.simToMyPick?.();
+        return;
+      case 'combine':
+        actions?.advanceCombineWeek?.();
+        return;
+      case 'advance':
+        handleAdvanceWeek();
+        return;
+      default:
+    }
+  };
+
   const isPostseason = safePhase === 'playoffs';
 
   const themeClass = safePhase ? `theme-${safePhase}` : 'theme-default';
@@ -1353,50 +1335,44 @@ function AppContent() {
             {soundEnabled ? "🔊" : "🔇"}
           </button>
           <span className="app-permanent-utility"><ThemeToggle compact /></span>
-          {!hqOwnsProgression && <div style={{ display: 'flex', gap: '8px', width: '100%' }}>
-            <button
-              className="btn btn-primary app-advance-btn app-action-primary"
-              onClick={handleAdvanceWeek}
-              disabled={busy || simulating || isCutdownRequired || isBatchSimBlocking || !!promptUserGame}
-              title={isCutdownRequired ? "You must cut your roster to 53 players before advancing." : ""}
-              style={{ flex: 2 }}
-            >
-              {getAdvanceLabel()}
-            </button>
-            {topSecondaryAction && !isBatchSimBlocking && (
+          <div className="app-header-command" data-testid="header-command-bar">
+            {/* HQ's week-control card owns progression on HQ, so the header
+                shows its CTA everywhere else — one primary CTA on screen. */}
+            {!hqOwnsProgression && (
               <button
-                className="btn app-sim-btn app-action-secondary"
-                onClick={topSecondaryAction.onClick}
-                disabled={topSecondaryAction.disabled}
-                title={topSecondaryAction.title}
-                style={{ flex: 1 }}
+                ref={primaryCtaRef}
+                type="button"
+                className="btn btn-primary app-advance-btn app-action-primary"
+                data-testid="header-primary-cta"
+                data-cta-kind={primaryHeaderAction.kind}
+                onClick={handlePrimaryHeaderAction}
+                disabled={primaryHeaderAction.disabled}
+                aria-disabled={primaryHeaderAction.disabled || undefined}
+                aria-label={primaryHeaderAction.kind === 'draft-sim' ? `Header: ${primaryHeaderAction.label}` : undefined}
+                aria-describedby={primaryHeaderAction.disabled && primaryHeaderAction.reason ? 'header-primary-cta-reason' : undefined}
+                title={primaryHeaderAction.reason || ''}
               >
-                {topSecondaryAction.label}
+                {primaryHeaderAction.label}
               </button>
             )}
-          </div>}
-          <details className="app-overflow-menu">
-            <summary className="btn app-overflow-trigger" aria-label="Action menu">
-              {ACTION_LABELS.more}
-            </summary>
-            <div className="app-overflow-list">
-              <div className="app-hq-menu-utilities">
-                <button className="btn" onClick={() => updateSetting('soundEnabled', !soundEnabled)} aria-label="Toggle sound effects">{soundEnabled ? '🔊 Sound on' : '🔇 Sound off'}</button>
-                <ThemeToggle compact />
-              </div>
-              {utilityActions.map((item) => (
-                <button
-                  key={item.label}
-                  className={`app-overflow-item ${item.danger ? 'danger' : ''}`}
-                  onClick={item.onClick}
-                  disabled={item.disabled}
-                  title={item.title || item.label}
-                >
-                  {item.label}
-                </button>
-              ))}
-            </div>
-          </details>
+            {!hqOwnsProgression && primaryHeaderAction.disabled && primaryHeaderAction.reason ? (
+              <span id="header-primary-cta-reason" className="header-speed-menu__sr">{primaryHeaderAction.reason}</span>
+            ) : null}
+            <HeaderSpeedMenu
+              triggerLabel={speedMenuItems.length ? '⏩ Sim' : ACTION_LABELS.more}
+              simItems={isBatchSimBlocking ? [] : speedMenuItems}
+              utilityItems={utilityMenuItems}
+              onSimItem={(item) => handleRequestSimToPhase(item.target)}
+              activeTab={dashboardTab}
+              avoidRef={primaryCtaRef}
+              renderInlineUtilities={() => (
+                <>
+                  <button type="button" className="btn" onClick={() => updateSetting('soundEnabled', !soundEnabled)} aria-label="Toggle sound effects">{soundEnabled ? '🔊 Sound on' : '🔇 Sound off'}</button>
+                  <ThemeToggle compact />
+                </>
+              )}
+            />
+          </div>
         </div>
       </header>
 
@@ -1410,6 +1386,7 @@ function AppContent() {
           className="app-banner app-banner-warn"
           style={{ margin: '0 0 8px', display: 'flex', flexDirection: 'column', gap: 8, padding: '12px 16px' }}
         >
+          <strong data-testid="sim-confirm-title">Confirm long simulation</strong>
           <span className="app-banner-text" data-testid="sim-confirm-text">
             {simConfirmTarget === 'playoffs'
               ? 'Sim all remaining regular-season weeks? You may skip weekly decisions, injuries, contracts, and game-plan adjustments.'
@@ -1426,6 +1403,8 @@ function AppContent() {
               Sim anyway
             </button>
             <button
+              ref={simConfirmCancelRef}
+              autoFocus
               className="btn app-banner-btn"
               data-testid="sim-confirm-cancel"
               onClick={() => setSimConfirmTarget(null)}
@@ -1765,7 +1744,8 @@ function AppContent() {
             }
           }}
           onOpenSaves={() => setActiveSlot(null)}
-          advanceLabel={getAdvanceLabel()}
+          advanceLabel={primaryHeaderAction.label}
+          onDraftControlsChange={handleDraftControlsChange}
           advanceDisabled={busy || simulating || isCutdownRequired || isBatchSimBlocking || !!promptUserGame}
         />
       </ErrorBoundary>
@@ -2070,7 +2050,7 @@ function AppContent() {
       {/* ── Version changelog popup ─────────────────────────────────────── */}
       {showChangelog && (
         <div
-          onClick={() => setShowChangelog(false)}
+          onClick={dismissChangelog}
           style={{
             position: 'fixed',
             inset: 0,
@@ -2114,7 +2094,8 @@ function AppContent() {
                 </h2>
               </div>
               <button
-                onClick={() => setShowChangelog(false)}
+                type="button"
+                onClick={dismissChangelog}
                 style={{
                   border: 'none',
                   background: 'transparent',
@@ -2122,6 +2103,8 @@ function AppContent() {
                   cursor: 'pointer',
                   fontSize: 20,
                   lineHeight: 1,
+                  minWidth: 44,
+                  minHeight: 44,
                 }}
                 aria-label="Close changelog"
               >
