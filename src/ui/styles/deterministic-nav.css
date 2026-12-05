@@ -92,6 +92,9 @@
 
 /* ── 5-section nav rows ─────────────────────────────────────────────────── */
 .dashboard-main-tabs .standings-tabs {
+  /* mobile.css centres .standings-tabs; a centred, non-wrapping scroll row
+     overflows to the left too, where those tabs can never be scrolled to. */
+  justify-content: flex-start;
   overflow-x: auto;
   -webkit-overflow-scrolling: touch;
   scrollbar-width: thin;

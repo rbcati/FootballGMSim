@@ -381,6 +381,16 @@ test.describe('375px phone layout', () => {
       await button.click();
       await expect(content(page)).toHaveAttribute('data-active-section', id);
       await noHorizontalOverflow(page);
+      if (id !== 'dashboard') {
+        // Every sub-tab is reachable: nothing overflows to the left of the row,
+        // where scrolling can never reach (a centred, non-wrapping row does).
+        const reach = await page.getByTestId('dashboard-subtab-row').evaluate((row) => {
+          row.scrollLeft = 0;
+          const left = row.getBoundingClientRect().left;
+          return Math.min(...[...row.querySelectorAll('button')].map((b) => b.getBoundingClientRect().left)) - left;
+        });
+        expect(reach, `${id} sub-tabs overflow to the left`).toBeGreaterThanOrEqual(-1);
+      }
     }
 
     // Off HQ: the header primary CTA and the speed trigger are visible.
