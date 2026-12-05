@@ -20,15 +20,15 @@ describe('MobileNav', () => {
         expect(isKnownDashboardTab(item.id), item.id).toBe(true);
       }
     }
-    expect(BOTTOM_TABS.map((tab) => tab.action)).toEqual(['section', 'section', 'section', 'destination', 'menu']);
-    expect(BOTTOM_TABS.filter((tab) => tab.action === 'section').every((tab) => Object.values(SHELL_SECTIONS).includes(tab.value))).toBe(true);
-    expect(isKnownDashboardTab(BOTTOM_TABS.find((tab) => tab.action === 'destination').value)).toBe(true);
+    expect(BOTTOM_TABS.map((tab) => tab.action)).toEqual(['section', 'section', 'section', 'section', 'section', 'menu']);
+    // The bottom bar carries exactly the five shell sections, once each.
+    expect(BOTTOM_TABS.filter((tab) => tab.action === 'section').map((tab) => tab.value)).toEqual(Object.values(SHELL_SECTIONS));
   });
 
   it('routes Saves to its App owner and closes the drawer', () => {
     const onAppAction = vi.fn();
     const onDestinationChange = vi.fn();
-    render(<MobileNav activeSection={SHELL_SECTIONS.hq} onSectionChange={vi.fn()} onDestinationChange={onDestinationChange} onAppAction={onAppAction} />);
+    render(<MobileNav activeSection={SHELL_SECTIONS.dashboard} onSectionChange={vi.fn()} onDestinationChange={onDestinationChange} onAppAction={onAppAction} />);
 
     fireEvent.click(screen.getByRole('button', { name: 'More' }));
     expect(screen.getByRole('button', { name: 'More' }).getAttribute('aria-expanded')).toBe('true');
@@ -40,19 +40,19 @@ describe('MobileNav', () => {
   });
 
   it('closes the drawer on Escape and when collapsed', () => {
-    const { container, rerender } = render(<MobileNav activeSection={SHELL_SECTIONS.hq} onSectionChange={vi.fn()} onDestinationChange={vi.fn()} />);
+    const { container, rerender } = render(<MobileNav activeSection={SHELL_SECTIONS.dashboard} onSectionChange={vi.fn()} onDestinationChange={vi.fn()} />);
     const toggle = () => container.querySelector('button[aria-label="More"]');
     fireEvent.click(toggle());
     fireEvent.keyDown(document, { key: 'Escape' });
     expect(toggle().getAttribute('aria-expanded')).toBe('false');
     fireEvent.click(toggle());
-    rerender(<MobileNav activeSection={SHELL_SECTIONS.hq} onSectionChange={vi.fn()} onDestinationChange={vi.fn()} collapsed />);
+    rerender(<MobileNav activeSection={SHELL_SECTIONS.dashboard} onSectionChange={vi.fn()} onDestinationChange={vi.fn()} collapsed />);
     expect(toggle().getAttribute('aria-expanded')).toBe('false');
   });
   it('renders premium bottom nav and marks the active shell tab', () => {
     const html = renderToString(
       <MobileNav
-        activeSection={SHELL_SECTIONS.team}
+        activeSection={SHELL_SECTIONS.roster}
         activeTab="Team:Roster / Depth"
         onSectionChange={vi.fn()}
         onDestinationChange={vi.fn()}
@@ -61,33 +61,36 @@ describe('MobileNav', () => {
     );
 
     expect(html).toContain('premium-bottom-nav');
-    expect(html).toContain('premium-bottom-tab active" aria-label="Team" aria-current="page"');
-    expect(html).toContain('Team');
+    expect(html).toContain('premium-bottom-tab active" aria-label="Roster" data-testid="mobile-nav-roster" aria-current="page"');
+    expect(html).toContain('Roster');
     expect(html).toContain('mobile-bottom-tab__badge');
   });
 
   it.each([
-    [SHELL_SECTIONS.team, undefined, 'Team'],
-    [SHELL_SECTIONS.hq, undefined, 'HQ'],
-    [SHELL_SECTIONS.league, undefined, 'League'],
-    [SHELL_SECTIONS.hq, 'News', 'News'],
+    [SHELL_SECTIONS.roster, undefined, 'Roster'],
+    [SHELL_SECTIONS.dashboard, undefined, 'Dashboard'],
+    [SHELL_SECTIONS.transactions, undefined, 'Transactions'],
+    [SHELL_SECTIONS.league, 'News', 'League'],
+    [SHELL_SECTIONS.gameplan, undefined, 'Game Plan'],
   ])('marks the active %s destination as the current page', (activeSection, activeTab, label) => {
     render(<MobileNav activeSection={activeSection} activeTab={activeTab} onSectionChange={vi.fn()} onDestinationChange={vi.fn()} />);
-    expect(screen.getByRole('button', { name: label }).getAttribute('aria-current')).toBe('page');
+    const tab = screen.getByTestId(`mobile-nav-${activeSection}`);
+    expect(tab.getAttribute('aria-label')).toBe(label);
+    expect(tab.getAttribute('aria-current')).toBe('page');
   });
 
   it('exposes More as an expanded menu toggle, never as the current page', () => {
-    render(<MobileNav activeSection={SHELL_SECTIONS.hq} onSectionChange={vi.fn()} onDestinationChange={vi.fn()} />);
+    render(<MobileNav activeSection={SHELL_SECTIONS.dashboard} onSectionChange={vi.fn()} onDestinationChange={vi.fn()} />);
     const more = screen.getByRole('button', { name: 'More' });
     expect(more.getAttribute('aria-expanded')).toBe('false');
     fireEvent.click(more);
     expect(more.getAttribute('aria-expanded')).toBe('true');
     expect(more.hasAttribute('aria-current')).toBe(false);
-    expect(screen.getByRole('button', { name: 'HQ' }).getAttribute('aria-current')).toBe('page');
+    expect(screen.getByRole('button', { name: 'Dashboard' }).getAttribute('aria-current')).toBe('page');
   });
 
   it('owns mobile glossary access inside More instead of a floating trigger', () => {
-    render(<MobileNav activeSection={SHELL_SECTIONS.hq} onSectionChange={vi.fn()} onDestinationChange={vi.fn()} />);
+    render(<MobileNav activeSection={SHELL_SECTIONS.dashboard} onSectionChange={vi.fn()} onDestinationChange={vi.fn()} />);
     fireEvent.click(screen.getByRole('button', { name: 'More' }));
 
     const glossary = screen.getByRole('button', { name: 'Open rules glossary' });
@@ -108,7 +111,7 @@ describe('MobileNav', () => {
   it('keeps command menu destinations wired for more drawer entries', () => {
     const html = renderToString(
       <MobileNav
-        activeSection={SHELL_SECTIONS.hq}
+        activeSection={SHELL_SECTIONS.dashboard}
         onSectionChange={vi.fn()}
         onDestinationChange={vi.fn()}
         league={{ year: 2026, phase: 'regular' }}
@@ -124,7 +127,7 @@ describe('MobileNav', () => {
   it('collapses the sole bottom navigation when Game Book focus mode is active', () => {
     const html = renderToString(
       <MobileNav
-        activeSection={SHELL_SECTIONS.hq}
+        activeSection={SHELL_SECTIONS.dashboard}
         onSectionChange={vi.fn()}
         onDestinationChange={vi.fn()}
         league={{ year: 2026, phase: 'regular' }}
@@ -141,7 +144,7 @@ describe('MobileNav', () => {
   it('keeps the bottom nav visible (no collapsed class) by default — restored on return to HQ', () => {
     const html = renderToString(
       <MobileNav
-        activeSection={SHELL_SECTIONS.hq}
+        activeSection={SHELL_SECTIONS.dashboard}
         onSectionChange={vi.fn()}
         onDestinationChange={vi.fn()}
         league={{ year: 2026, phase: 'regular' }}
@@ -152,20 +155,18 @@ describe('MobileNav', () => {
     expect(html).toContain('data-collapsed="false"');
   });
 
-  it('surfaces the weekly-loop group first with core destinations reachable', () => {
+  it('groups the drawer by the five sections with core destinations reachable', () => {
     const html = renderToString(
       <MobileNav
-        activeSection={SHELL_SECTIONS.hq}
+        activeSection={SHELL_SECTIONS.dashboard}
         onSectionChange={vi.fn()}
         onDestinationChange={vi.fn()}
         league={{ year: 2026, phase: 'regular' }}
       />,
     );
 
-    // Weekly Loop group is present and ordered ahead of Front Office.
-    expect(html).toContain('Weekly Loop');
-    expect(html).toContain('Front Office');
-    expect(html.indexOf('Weekly Loop')).toBeLessThan(html.indexOf('Front Office'));
+    // Drawer groups follow the section order.
+    expect(MORE_GROUPS.map((group) => group.title).slice(0, 5)).toEqual(['Dashboard', 'Roster', 'Transactions', 'League', 'Game Plan']);
 
     // Core weekly-loop destinations are reachable from the drawer on mobile.
     for (const label of ['Weekly Results', 'Schedule', 'Standings', 'League Stats']) {

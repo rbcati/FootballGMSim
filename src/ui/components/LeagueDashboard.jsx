@@ -90,6 +90,7 @@ import { normalizeManagementDestination, parseGameBookDestination } from "../uti
 import { safeGetLeagueState, getSafePhaseContext, getSafeStandingsRows } from "../../state/selectors.js";
 import {
   SHELL_SECTIONS,
+  SECTION_DEFAULT_TAB,
   getShellSectionForDashboardTab,
   normalizeDashboardTab,
   normalizeShellSectionId,
@@ -100,7 +101,8 @@ import {
   getSectionSubtitle,
   getTabLabel,
 } from "../constants/navigationCopy.js";
-import { NAV_GROUPS, HQ_QUICK_TABS } from "../constants/primaryNav.js";
+import { NAV_GROUPS } from "../constants/primaryNav.js";
+import { BASE_TABS } from "../constants/dashboardTabs.js";
 import PageOrientationHeader from "./PageOrientationHeader.jsx";
 
 
@@ -123,7 +125,15 @@ class TabErrorBoundary extends Component {
   }
 
   render() {
-    if (!this.state.hasError) return this.props.children;
+    // `display: contents` keeps layout unchanged; the marker records which
+    // tab render block actually mounted (used by navigation audits/tests).
+    if (!this.state.hasError) {
+      return (
+        <div className="tab-boundary" data-tab-boundary={this.props.label ?? ""} style={{ display: "contents" }}>
+          {this.props.children}
+        </div>
+      );
+    }
 
     const label = this.props.label ?? "This tab";
     const fallbackTab = this.props.fallbackTab ?? "HQ";
@@ -179,61 +189,24 @@ class TabErrorBoundary extends Component {
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 
-const BASE_TABS = [
-  "HQ",
-  "Team",
-  "League",
-  "News",
-  "Story",
-  "Standings",
-  "Schedule",
-  "Weekly Results",
-  "Stats",
-  "Leaders",
-  "League Leaders",
-  "Award Races",
-  "Analytics",
-  "Weekly Prep",
-  "Game Plan",
-  "Roster",
-  "Depth Chart",
-  "Roster Hub",
-  "Training",
-  "Injuries",
-  "Financials",
-  "Contract Center",
-  "Coaches",
-  "Staff",
-  "Transactions",
-  "Free Agency",
-  "Trades",
-  "Draft",
-  "Draft Room",
-  "Mock Draft",
-  "History Hub",
-  "Almanac",
-  "Draft History",
-  "History",
-  "Team History",
-  "Hall of Fame",
-  "Awards & Records",
-  "All-Time Records",
-  "Season Recap",
-  "God Mode",
-  "🤖 GM Advisor",
-  "Game Detail",
-  "Offseason",
-  "💰 Cap",
-  "🎓 Draft",
-  "🎙️ Coaches",
-];
+// BASE_TABS lives in ../constants/dashboardTabs.js (single source, audited by tests).
 
+// `nav-hq` / `nav-league` keep their legacy test ids (same destinations).
 const NAV_TEST_IDS = {
-  [SHELL_SECTIONS.hq]: "nav-hq",
-  [SHELL_SECTIONS.team]: "nav-team",
+  [SHELL_SECTIONS.dashboard]: "nav-hq",
+  [SHELL_SECTIONS.roster]: "nav-roster",
+  [SHELL_SECTIONS.transactions]: "nav-transactions",
   [SHELL_SECTIONS.league]: "nav-league",
-  [SHELL_SECTIONS.news]: "nav-news",
+  [SHELL_SECTIONS.gameplan]: "nav-gameplan",
 };
+
+// Tabs whose interactive board belongs to one phase. If the phase ends while
+// the user is still on the tab, the board is replaced by a read-only
+// "phase ended" state instead of navigating the user away.
+const PHASE_SCOPED_TABS = Object.freeze({
+  draft: { tabs: ["Draft", "Draft Room"], label: "Draft" },
+  offseason_resign: { tabs: ["Contract Center"], label: "Re-Signing" },
+});
 
 const TEAM_FACING_TABS = new Set(["Roster", "Depth Chart", "Roster Hub", "Weekly Prep", "Game Plan", "Training", "Injuries", "Staff", "Financials", "Contract Center"]);
 
@@ -306,6 +279,17 @@ function toTestId(value = "") {
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "");
+}
+
+// Sub-tab test ids are derived from the tab id; emoji-prefixed legacy ids
+// would collide with their plain counterparts ("🎓 Draft" vs "Draft").
+const SUBTAB_TEST_ID_OVERRIDES = Object.freeze({
+  "🎓 Draft": "draft-big-board",
+  "🎙️ Coaches": "coaching",
+});
+
+export function subTabTestId(tab) {
+  return `section-tab-${SUBTAB_TEST_ID_OVERRIDES[tab] ?? toTestId(tab)}`;
 }
 
 function canonicalizeMobileTab(tab) {
@@ -512,6 +496,45 @@ function QuickJumpFab({ onNavigate }) {
   );
 }
 
+// Read-only state for a phase-scoped tab whose phase has ended while the user
+// stayed on it (no auto-navigation). Offers explicit links instead of a stale,
+// interactive board.
+const PHASE_ENDED_COPY = Object.freeze({
+  draft: {
+    title: "The draft has ended",
+    body: "Every pick is in and the league has moved on. The draft board is now read-only; your rookies are on the roster.",
+    links: [["Draft History", "View Draft History"], ["Roster Hub", "Open Roster"]],
+  },
+  offseason_resign: {
+    title: "The re-signing period has ended",
+    body: "Players without an extension, tag or decision entered free agency. The re-signing board is now read-only.",
+    links: [["Free Agency", "Go to Free Agency"], ["Roster Hub", "Open Roster"]],
+  },
+});
+
+function PhaseEndedState({ stale, onNavigate, onContinue, continueLabel }) {
+  const copy = PHASE_ENDED_COPY[stale?.endedPhase] ?? PHASE_ENDED_COPY.draft;
+  return (
+    <div data-testid="phase-ended-state" data-ended-phase={stale?.endedPhase} style={{ display: "grid", gap: "var(--space-3)" }}>
+      <div role="status" className="action-banner action-banner-warning" data-testid="phase-ended-banner">
+        ⏹️ <strong>{stale?.label ?? "This phase"} ended</strong> — {copy.title.toLowerCase()}{stale?.season ? ` (${stale.season} season)` : ""}.
+      </div>
+      <div className="card" data-testid="phase-ended-empty" aria-readonly="true" style={{ padding: "var(--space-5)", textAlign: "center", color: "var(--text-muted)" }}>
+        <div style={{ fontWeight: 800, color: "var(--text)", marginBottom: "var(--space-2)" }}>{copy.title}</div>
+        <p style={{ margin: "0 auto var(--space-3)", maxWidth: 520 }}>{copy.body}</p>
+        <div style={{ display: "flex", gap: 8, justifyContent: "center", flexWrap: "wrap" }}>
+          {copy.links.map(([tab, label]) => (
+            <button key={tab} type="button" className="btn" style={{ minHeight: 40 }} onClick={() => onNavigate?.(tab)}>{label}</button>
+          ))}
+          {onContinue ? (
+            <button type="button" className="btn btn-secondary" style={{ minHeight: 40 }} data-testid="phase-ended-continue" onClick={onContinue}>{continueLabel}</button>
+          ) : null}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function getPhasePriorityTabs(phase) {
   if (phase === "offseason_resign") return ["HQ", "Contract Center", "Roster", "Free Agency", "Financials"];
   if (phase === "free_agency") return ["HQ", "Free Agency", "Trades", "Draft"];
@@ -641,6 +664,7 @@ export default function LeagueDashboard({
   onOpenSaves,
   advanceLabel = "Advance",
   advanceDisabled = false,
+  onDraftControlsChange,
 }) {
   const [activeTab, setActiveTab] = useState("HQ");
   useEffect(() => { onActiveTabChange?.(activeTab); }, [activeTab, onActiveTabChange]);
@@ -723,11 +747,7 @@ export default function LeagueDashboard({
     [TABS],
   );
 
-  // Auto-navigate based on phase transitions:
-  //  draft       → go to Draft tab (so the user sees the board immediately)
-  //  draft→preseason → new season started; leave Draft tab so the stale
-  //                    DraftComplete panel no longer shows.
-  //  playoffs    → auto-switch to Postseason tab on first entry
+  // Legacy tab alias normalization (Trades → Transactions, History → History Hub, …).
   useEffect(() => {
     const normalized = normalizeDashboardTab(activeTab);
     if (TAB_ALIASES[normalized]) {
@@ -748,18 +768,32 @@ export default function LeagueDashboard({
     return () => mql.removeEventListener?.("change", onChange);
   }, []);
 
+  // Navigation is deterministic: a phase change never changes `activeTab`
+  // (entering the Draft, the Draft → Preseason rollover and the Playoffs all
+  // leave the user where they are; the header CTA offers "Enter Draft Room").
+  // If the phase that owns the current tab's interactive board ends while the
+  // user is on it, mark the tab stale so it renders a read-only state.
+  const [stalePhaseTab, setStalePhaseTab] = useState(null);
+  const activeTabRef = React.useRef(activeTab);
+  activeTabRef.current = activeTab;
   useEffect(() => {
     const prevPhase = prevPhaseRef.current;
     prevPhaseRef.current = league?.phase;
-
-    if (league?.phase === "draft") {
-      setActiveTab("Draft");
-    } else if (prevPhase === "draft" && league?.phase === "preseason") {
-      setActiveTab("HQ");
-    } else if (league?.phase === "playoffs" && prevPhase !== "playoffs") {
-      setActiveTab("Postseason");
+    if (!prevPhase || prevPhase === league?.phase) return;
+    const scoped = PHASE_SCOPED_TABS[prevPhase];
+    const currentTab = activeTabRef.current;
+    if (scoped && scoped.tabs.includes(currentTab)) {
+      setStalePhaseTab({ tab: currentTab, endedPhase: prevPhase, label: scoped.label, season: league?.year ?? null });
     }
-  }, [league?.phase]);
+  }, [league?.phase, league?.year]);
+  // Leaving the tab (or coming back to its phase) clears the read-only state.
+  useEffect(() => {
+    setStalePhaseTab((prev) => {
+      if (!prev) return prev;
+      if (prev.tab !== activeTab || prev.endedPhase === league?.phase) return null;
+      return prev;
+    });
+  }, [activeTab, league?.phase]);
 
   // If an external box score request comes from the LiveGame scoreboard or PostGameScreen,
   // open the dedicated Game Detail screen and consume the request.
@@ -848,8 +882,8 @@ export default function LeagueDashboard({
   const handleSectionChange = (sectionId) => {
     const normalizedSection = normalizeShellSectionId(sectionId);
     const group = NAV_GROUPS.find((entry) => entry.id === normalizedSection);
-    const targetTab = group?.tabs?.find((tab) => TABS.includes(tab)) ?? "HQ";
-    if (normalizedSection === SHELL_SECTIONS.team) setTeamInitialSection("Lineup");
+    const targetTab = SECTION_DEFAULT_TAB[normalizedSection] ?? group?.tabs?.find((tab) => TABS.includes(tab)) ?? "HQ";
+    if (normalizedSection === SHELL_SECTIONS.roster) setTeamInitialSection("Lineup");
     setGameDetailModal({ open: false, gameId: null, source: null });
     onDashboardNavigation?.(targetTab);
     setActiveTab(targetTab);
@@ -942,9 +976,13 @@ export default function LeagueDashboard({
         </div>
       )}
 
-      {/* ── Grouped Navigation ── */}
-      {!isMobile && <div
-        className="dashboard-main-tabs"
+      {/* ── Grouped Navigation: 5 sections + the active section's sub-tabs.
+            Both rows scroll horizontally. On phones the section row lives in
+            the bottom bar (MobileNav), so only the sub-tab row shows here. ── */}
+      <nav
+        className={`dashboard-main-tabs${isMobile ? " dashboard-main-tabs--mobile" : ""}`}
+        aria-label="Dashboard sections"
+        data-testid="dashboard-section-nav"
         style={{
           marginBottom: "var(--space-4)",
           display: "grid",
@@ -955,23 +993,27 @@ export default function LeagueDashboard({
           background: "var(--bg)",
           padding: "var(--space-2) var(--space-1) var(--space-3)",
           borderBottom: "1px solid var(--hairline)",
+          minWidth: 0,
+          maxWidth: "100%",
         }}
       >
-        <div className="standings-tabs" style={{ flexWrap: "nowrap", overflowX: "auto" }}>
+        {!isMobile && <div className="standings-tabs dashboard-section-row" data-testid="dashboard-section-row" style={{ flexWrap: "nowrap", overflowX: "auto" }}>
           {NAV_GROUPS.map((group) => (
             <button
               key={group.id}
+              type="button"
               data-testid={NAV_TEST_IDS[group.id] ?? `primary-nav-${toTestId(group.title)}`}
+              data-section={group.id}
               className={`standings-tab${activeSection === group.id ? " active" : ""}`}
               onClick={() => handleSectionChange(group.id)}
               aria-current={activeSection === group.id ? "page" : undefined}
-              style={{ flexShrink: 0, fontWeight: 700 }}
+              style={{ flexShrink: 0, fontWeight: 700, minHeight: 40 }}
             >
               {group.title}
             </button>
           ))}
-        </div>
-        {getSectionSubtitle(activeSection) ? (
+        </div>}
+        {!isMobile && getSectionSubtitle(activeSection) ? (
           <div
             data-testid="section-subtitle"
             style={{ fontSize: "11px", color: "var(--text-muted)", paddingLeft: 2, marginTop: -2 }}
@@ -979,23 +1021,24 @@ export default function LeagueDashboard({
             {getSectionSubtitle(activeSection)}
           </div>
         ) : null}
-        <div className="standings-tabs" style={{ flexWrap: "nowrap", overflowX: "auto", gap: 6 }}>
-          {(activeSection === SHELL_SECTIONS.hq ? HQ_QUICK_TABS : (NAV_GROUPS.find((group) => group.id === activeSection)?.tabs ?? ['HQ']))
+        <div className="standings-tabs dashboard-subtab-row" data-testid="dashboard-subtab-row" style={{ flexWrap: "nowrap", overflowX: "auto", gap: 6 }}>
+          {(NAV_GROUPS.find((group) => group.id === activeSection)?.tabs ?? ['HQ'])
             .filter((tab) => TABS.includes(tab))
             .map((tab) => (
               <button
                 key={tab}
-                data-testid={`section-tab-${toTestId(tab)}`}
+                type="button"
+                data-testid={subTabTestId(tab)}
                 className={`standings-tab${activeTab === tab ? " active" : ""}`}
                 onClick={() => tab === "Team" ? openPrimaryTeam() : setActiveTab(tab)}
                 aria-current={activeTab === tab ? "page" : undefined}
-                style={{ flexShrink: 0, fontSize: "11px", padding: "7px 10px" }}
+                style={{ flexShrink: 0, fontSize: "11px", padding: "7px 10px", minHeight: 40 }}
               >
                 {getTabLabel(tab, { section: activeSection })}
               </button>
             ))}
           </div>
-      </div>}
+      </nav>
 
       {/* ── Page orientation: a clear "where am I / what is this page for" line.
             Rendered on both desktop and mobile so deep pages stay oriented on
@@ -1004,7 +1047,7 @@ export default function LeagueDashboard({
       <PageOrientationHeader tab={activeTab} />
 
       {/* ── Tab Content — each tab is independently error-bounded ── */}
-      <div className="fade-in" key={activeTab}>
+      <div className="fade-in" key={activeTab} data-testid="dashboard-tab-content" data-active-tab={activeTab} data-active-section={activeSection}>
         {isWeeklyOperationsTab ? (
           <div className="week-operations-shell">
             <p className="week-operations-shell__title">
@@ -1235,11 +1278,13 @@ export default function LeagueDashboard({
           );
         })()}
         {activeTab === "League Pulse" && (
-          <LeaguePulseTimeline
-            league={league}
-            currentTeamId={league?.userTeamId}
-            onNavigate={handleNavigate}
-          />
+          <TabErrorBoundary label="League Pulse" onNavigate={setActiveTab} fallbackTab="League">
+            <LeaguePulseTimeline
+              league={league}
+              currentTeamId={league?.userTeamId}
+              onNavigate={setActiveTab}
+            />
+          </TabErrorBoundary>
         )}
         {activeTab === "News" && (
           <TabErrorBoundary label="News" onNavigate={setActiveTab}>
@@ -1397,12 +1442,23 @@ export default function LeagueDashboard({
         )}
         {activeTab === "Contract Center" && (
           <TabErrorBoundary label="Contract Center" onNavigate={setActiveTab}>
-            <ContractCenter league={league} actions={actions} onNavigate={setActiveTab} />
+            {stalePhaseTab?.tab === "Contract Center" ? (
+              <PhaseEndedState
+                stale={stalePhaseTab}
+                onNavigate={setActiveTab}
+                onContinue={() => setStalePhaseTab(null)}
+                continueLabel="Open Contract Operations"
+              />
+            ) : (
+              <ContractCenter league={league} actions={actions} onNavigate={setActiveTab} />
+            )}
           </TabErrorBoundary>
         )}
         {activeTab === "Draft" && (
           <TabErrorBoundary label="Draft" onNavigate={setActiveTab} fallbackTab="League">
-            {league?.phase === 'draft_combine' ? <>
+            {stalePhaseTab?.tab === "Draft" ? (
+              <PhaseEndedState stale={stalePhaseTab} onNavigate={setActiveTab} />
+            ) : league?.phase === 'draft_combine' ? <>
               <CombineDashboard prospects={league.combineProspects ?? []} combineInvitesLeft={league.combineInvitesLeft ?? 0} actions={actions} />
               <button type="button" className="btn" disabled={busy || simulating || typeof actions?.advanceCombineWeek !== 'function'} onClick={() => actions?.advanceCombineWeek?.()}>Continue to Draft →</button>
             </> : <Draft
@@ -1412,6 +1468,7 @@ export default function LeagueDashboard({
               automationPaused={draftAutomationPaused}
               onNavigate={setActiveTab}
               onPlayerSelect={handlePlayerSelect}
+              onControlsChange={onDraftControlsChange}
             />}
           </TabErrorBoundary>
         )}
@@ -1427,12 +1484,16 @@ export default function LeagueDashboard({
         )}
         {activeTab === "Draft Room" && (
           <TabErrorBoundary label="Draft Room">
-            <RookieDraft
-              league={league}
-              actions={actions}
-              onPlayerSelect={handlePlayerSelect}
-              onNavigate={setActiveTab}
-            />
+            {stalePhaseTab?.tab === "Draft Room" ? (
+              <PhaseEndedState stale={stalePhaseTab} onNavigate={setActiveTab} />
+            ) : (
+              <RookieDraft
+                league={league}
+                actions={actions}
+                onPlayerSelect={handlePlayerSelect}
+                onNavigate={setActiveTab}
+              />
+            )}
           </TabErrorBoundary>
         )}
         {isInitialized && activeTab === "🎙️ Coaches" && (

@@ -26,7 +26,7 @@ import { PickGradeModal } from "../draft/PickGradeModal.jsx";
 // Re-exported for tests and other modules that imported them from Draft.jsx.
 export { normalizeIncomingDraftState, filterDraftProspectsForView } from "../draft/draftShared.js";
 
-export default function Draft({ league, actions, onNavigate = null, busy = false, automationPaused = false }) {
+export default function Draft({ league, actions, onNavigate = null, busy = false, automationPaused = false, onControlsChange = null }) {
   const {
     draftState,
     enrichedDraftState,
@@ -54,6 +54,27 @@ export default function Draft({ league, actions, onNavigate = null, busy = false
     wasAutomationPausedRef.current = automationPaused;
     if (wasPaused && !automationPaused) loadDraftState({ silent: true });
   }, [automationPaused, loadDraftState]);
+
+  // Publish the draft room's own "Sim to My Pick" handler (and the state that
+  // gates it) so the header CTA can offer the same action while this room is
+  // mounted. No new worker command: the header calls this exact handler.
+  const simToMyPickRef = useRef(handleSimToMyPick);
+  simToMyPickRef.current = handleSimToMyPick;
+  const isUserPickNow = Boolean(draftState?.isUserPick);
+  const isDraftCompleteNow = Boolean(draftState?.isDraftComplete);
+  const hasDraftBoard = Boolean(draftState) && !isLoading;
+  useEffect(() => {
+    if (typeof onControlsChange !== "function") return undefined;
+    onControlsChange({
+      ready: hasDraftBoard,
+      isUserPick: isUserPickNow,
+      isDraftComplete: isDraftCompleteNow,
+      simming,
+      simToMyPick: () => simToMyPickRef.current?.(),
+    });
+    return undefined;
+  }, [onControlsChange, hasDraftBoard, isUserPickNow, isDraftCompleteNow, simming]);
+  useEffect(() => () => { if (typeof onControlsChange === "function") onControlsChange(null); }, [onControlsChange]);
 
   // prepareDraftView is expensive — memoized to prevent re-running on unrelated re-renders
   const draftView = useMemo(() => prepareDraftView(league), [league]);

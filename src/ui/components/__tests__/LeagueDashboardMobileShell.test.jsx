@@ -39,12 +39,12 @@ describe('LeagueDashboard + FranchiseHQ mobile shell', () => {
     expect(screen.getAllByTestId('advance-week-cta')).toHaveLength(1);
     expect(document.querySelector('.app-hq-bottom-nav')).toBeNull();
     expect(globalNavs[0].classList.contains('premium-bottom-nav')).toBe(true);
-    for (const label of ['HQ', 'Team', 'League', 'News', 'More']) {
+    for (const label of ['Dashboard', 'Roster', 'Transactions', 'League', 'Game Plan', 'More']) {
       expect(globalNavs[0].querySelectorAll(`button[aria-label="${label}"]`)).toHaveLength(1);
     }
   });
 
-  it('preserves repair notifications and removes the HQ scope when navigating to Team', () => {
+  it('preserves repair notifications and removes the HQ scope when navigating to Roster', () => {
     Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 });
     window.matchMedia = vi.fn().mockReturnValue({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() });
     const onDismissNotification = vi.fn();
@@ -55,7 +55,7 @@ describe('LeagueDashboard + FranchiseHQ mobile shell', () => {
     expect(screen.getByText('Repaired roster links')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Dismiss', exact: true }));
     expect(onDismissNotification).toHaveBeenCalledWith('repair');
-    fireEvent.click(screen.getByRole('button', { name: 'Team', exact: true }));
+    fireEvent.click(screen.getByTestId('mobile-nav-roster'));
     expect(document.querySelector('.dashboard--hq')).toBeNull();
     expect(document.querySelector('.team-summary-nav-card')).toBeTruthy();
     expect(document.querySelector('[data-layout-owner="global-app-navigation"]')).toBeTruthy();
