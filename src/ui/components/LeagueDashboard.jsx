@@ -776,9 +776,18 @@ export default function LeagueDashboard({
   const [stalePhaseTab, setStalePhaseTab] = useState(null);
   const activeTabRef = React.useRef(activeTab);
   activeTabRef.current = activeTab;
+  // Restore landing (not a phase switch): the dashboard mounts on HQ, and a save
+  // that is *loaded* mid-draft opens on the Draft Room once, as before. It only
+  // applies to the first phase this dashboard observes; a later phase change
+  // never moves the tab.
+  const restoreLandingDoneRef = React.useRef(false);
   useEffect(() => {
     const prevPhase = prevPhaseRef.current;
     prevPhaseRef.current = league?.phase;
+    if (!restoreLandingDoneRef.current && league?.phase) {
+      restoreLandingDoneRef.current = true;
+      if (!prevPhase && league.phase === "draft" && activeTabRef.current === "HQ") setActiveTab("Draft");
+    }
     if (!prevPhase || prevPhase === league?.phase) return;
     const scoped = PHASE_SCOPED_TABS[prevPhase];
     const currentTab = activeTabRef.current;
