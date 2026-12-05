@@ -67,7 +67,7 @@ for (const width of [390, 430, 1280]) {
     await page.getByRole('button', { name: /^Notifications/ }).click();
     await noOverflow(page);
 
-    await page.getByRole('button', { name: 'Team', exact: true }).filter({ visible: true }).click();
+    await page.getByRole('button', { name: 'Roster', exact: true }).filter({ visible: true }).click();
     await expect(page.locator('.app-header-left')).toBeVisible();
     await expect(page.locator('.team-summary-nav-card')).toBeVisible();
     await expect(page.getByTestId('lineup-what-matters')).toBeVisible();

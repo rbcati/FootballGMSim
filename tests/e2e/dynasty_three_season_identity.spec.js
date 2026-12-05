@@ -159,7 +159,7 @@ test('three offseasons: FA pool, dispositions, contract ticks and 1:1 draft pick
         const walkedOut = walking.filter((p) => !afterById.has(p.id) && ledgerById.get(p.id)?.disposition !== 'retired');
         const notInPool = walkedOut.filter((p) => !pool.ids.includes(p.id)).map((p) => `${p.name} (${p.id})`);
         expect.soft(notInPool, `[D1/D9] ${S} ${label}: Let-Walk players missing from the FA pool`).toEqual([]);
-        await openTab(page, 'nav-league', 'free-agency');
+        await openTab(page, 'nav-transactions', 'free-agency');
         await expect.soft(page.locator('body'), `[D1] ${S} ${label}: Free Agency screen shows a non-empty pool`)
           .toContainText(/Showing [1-9]\d* of [1-9]\d* free agents/, { timeout: 60_000 });
         await expect.soft(page.locator('body')).not.toContainText('Showing 0 of 0 free agents');

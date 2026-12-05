@@ -14,6 +14,7 @@
  * draft with every slot filled once and no "—" picks.
  */
 import { test, expect } from '@playwright/test';
+import { openSpeedMenuItem } from './helpers/speedMenu.js';
 
 test.describe.configure({ mode: 'serial' });
 test.setTimeout(900_000);
@@ -180,7 +181,7 @@ test('Draft room + Sim to Season: confirm holds the draft (also a CPU run under 
     await makeBuffaloPick();
     if (delayMs) await page.waitForTimeout(delayMs);
     await dismissPickGrade();
-    await page.getByRole('button', { name: 'Sim to Season' }).first().click({ timeout: 10_000 });
+    await openSpeedMenuItem(page, 'Sim to Season');
     await expect(page.getByTestId('sim-confirm-dialog')).toBeVisible();
     await page.waitForTimeout(500); // a CPU run under way stops within a pick
     const held = await pickIndex();
@@ -208,7 +209,7 @@ test('Draft room + Sim to Season: confirm holds the draft (also a CPU run under 
   }
 
   // On Buffalo's clock: the confirm freezes the pick clock too.
-  await page.getByRole('button', { name: 'Sim to Season' }).first().click({ timeout: 10_000 });
+  await openSpeedMenuItem(page, 'Sim to Season');
   await expect(page.getByTestId('sim-confirm-dialog')).toBeVisible();
   const atConfirm = await pickIndex();
   const clockAtConfirm = await page.getByTestId('draft-pick-clock').innerText();

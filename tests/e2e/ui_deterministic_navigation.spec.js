@@ -1,0 +1,434 @@
+/**
+ * Deterministic navigation (PR 1): 5-section shell, no phase auto-navigation,
+ * one decision-table-driven header CTA, portal speed menu, keyed modal
+ * dismissals and the 375px phone layout.
+ */
+import { test, expect } from '@playwright/test';
+import { ensureLeagueLoaded, launchFranchise } from './helpers/franchise.js';
+import { openSpeedMenuItem } from './helpers/speedMenu.js';
+import { NAV_GROUPS } from '../../src/ui/constants/primaryNav.js';
+import { BASE_TABS } from '../../src/ui/constants/dashboardTabs.js';
+import { normalizeDashboardTab, getShellSectionForDashboardTab } from '../../src/ui/utils/shellNavigation.js';
+
+const NAV_TEST_IDS = { dashboard: 'nav-hq', roster: 'nav-roster', transactions: 'nav-transactions', league: 'nav-league', gameplan: 'nav-gameplan' };
+// TabErrorBoundary label of each tab's render block (defaults to the tab id).
+const BOUNDARY = { HQ: 'Franchise HQ', '💰 Cap': 'Cap', '🎓 Draft': 'Draft Big Board', '🎙️ Coaches': 'Coaching', '🤖 GM Advisor': 'GM Advisor' };
+const SUBTAB_IDS = { '🎓 Draft': 'draft-big-board', '🎙️ Coaches': 'coaching' };
+const subTabTestId = (tab) => `section-tab-${SUBTAB_IDS[tab] ?? String(tab).trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')}`;
+
+const content = (page) => page.getByTestId('dashboard-tab-content');
+const activeTab = (page) => content(page).getAttribute('data-active-tab');
+const phase = (page) => page.evaluate(() => window.state?.league?.phase);
+
+async function closeOverlays(page) {
+  for (const name of ["Let's Go!", 'Close changelog', 'Continue', 'Skip tour']) {
+    const b = page.getByRole('button', { name, exact: true });
+    if (await b.isVisible().catch(() => false)) await b.click().catch(() => {});
+  }
+}
+
+async function openSection(page, sectionId) {
+  const desktop = page.getByTestId(NAV_TEST_IDS[sectionId]);
+  if (await desktop.isVisible().catch(() => false)) await desktop.click();
+  else await page.getByTestId(`mobile-nav-${sectionId}`).click();
+  await expect(content(page)).toHaveAttribute('data-active-section', sectionId);
+}
+
+async function openTab(page, tab) {
+  const section = getShellSectionForDashboardTab(tab);
+  await openSection(page, section);
+  await page.getByTestId(subTabTestId(tab)).click();
+  await expect(content(page)).toHaveAttribute('data-active-tab', tab);
+}
+
+async function skipUserGamePrompt(page) {
+  const more = page.getByText('More Options', { exact: true });
+  if (await more.isVisible({ timeout: 8_000 }).catch(() => false)) {
+    await more.click();
+    await page.getByRole('button', { name: /Simulate Week \(Skip Presentation\)/i }).click();
+  }
+  const summary = page.getByTestId('post-game-summary');
+  if (await summary.isVisible({ timeout: 2_000 }).catch(() => false)) await page.keyboard.press('Escape').catch(() => {});
+}
+
+async function noHorizontalOverflow(page) {
+  const { scrollWidth, clientWidth } = await page.evaluate(() => ({
+    scrollWidth: document.documentElement.scrollWidth,
+    clientWidth: document.documentElement.clientWidth,
+  }));
+  expect(scrollWidth, `page scrollWidth ${scrollWidth} > clientWidth ${clientWidth}`).toBeLessThanOrEqual(clientWidth);
+}
+
+// Reload into the same saved league (never start a new franchise): wait until
+// the league is created and idle so the save exists, then require the resume.
+async function reloadIntoLeague(page) {
+  await page.waitForFunction(() => window.state?.league?.activeLeagueId && !window.state?.busy, null, { timeout: 90_000 });
+  const leagueId = await page.evaluate(() => window.state.league.activeLeagueId);
+  await page.waitForTimeout(1_000);
+  await page.reload();
+  await expect(page.getByTestId('app-shell-ready')).toBeVisible({ timeout: 90_000 });
+  await page.waitForFunction((id) => window.state?.league?.activeLeagueId === id, leagueId, { timeout: 90_000 });
+}
+
+const overlaps = (a, b) => a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+
+test.describe('5-section navigation map', () => {
+  test('every BASE_TABS destination maps to one section and renders its own block', async ({ page }) => {
+    test.setTimeout(300_000);
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await launchFranchise(page);
+    await closeOverlays(page);
+
+    // Five sections, in order.
+    for (const group of NAV_GROUPS) await expect(page.getByTestId(NAV_TEST_IDS[group.id])).toHaveText(group.title);
+
+    const seen = new Set();
+    for (const group of NAV_GROUPS) {
+      await openSection(page, group.id);
+      const rowIds = await page.getByTestId('dashboard-subtab-row').locator('button').evaluateAll((els) => els.map((el) => el.dataset.testid));
+      for (const id of rowIds) {
+        expect(seen.has(id), `duplicate destination ${id}`).toBe(false);
+        seen.add(id);
+      }
+      for (const tab of group.tabs) {
+        const button = page.getByTestId(subTabTestId(tab));
+        if (tab === 'Postseason') { await expect(button).toHaveCount(0); continue; } // playoffs only
+        await expect(button, `${tab} is visible under ${group.title}`).toHaveCount(1);
+        await button.click();
+        await expect(content(page)).toHaveAttribute('data-active-tab', tab);
+        await expect(content(page)).toHaveAttribute('data-active-section', group.id);
+        await expect(button).toHaveAttribute('aria-current', 'page');
+        const boundary = content(page).locator(`[data-tab-boundary="${BOUNDARY[tab] ?? tab}"]`).first();
+        await expect(boundary, `${tab} renders its ${BOUNDARY[tab] ?? tab} block`).toHaveCount(1);
+        await expect(page.getByText(/encountered a render error/)).toHaveCount(0);
+        expect((await content(page).innerText()).trim().length, `${tab} rendered content`).toBeGreaterThan(0);
+        await closeOverlays(page);
+      }
+    }
+
+    // Every BASE_TABS id has exactly one destination: itself or its alias target.
+    for (const tab of BASE_TABS) {
+      const canonical = normalizeDashboardTab(tab);
+      if (canonical === 'Game Detail') continue;
+      const owners = NAV_GROUPS.filter((g) => g.tabs.includes(canonical));
+      expect(owners.length, `${tab} → ${canonical}`).toBe(1);
+    }
+
+    // Legacy alias: the quick-jump "Trades" entry resolves to Transactions.
+    await page.locator('.quick-jump-fab-btn').click();
+    await page.locator('.quick-jump-menu').getByRole('button', { name: /Trades/ }).click();
+    await expect(content(page)).toHaveAttribute('data-active-tab', 'Transactions');
+    await expect(content(page)).toHaveAttribute('data-active-section', 'transactions');
+  });
+});
+
+test.describe('deterministic navigation across phases', () => {
+  test('phase changes never move activeTab; header CTA + speed menu follow the decision table', async ({ page }) => {
+    test.setTimeout(1_500_000);
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await launchFranchise(page);
+    await closeOverlays(page);
+
+    // HQ owns progression: no duplicate header CTA on HQ.
+    await expect(page.getByTestId('advance-week-cta')).toBeVisible();
+    await expect(page.getByTestId('header-primary-cta')).toHaveCount(0);
+
+    // ── Advance a week from Roster: the tab does not move. ──
+    await openTab(page, 'Roster');
+    const cta = page.getByTestId('header-primary-cta');
+    await expect(cta).toHaveCount(1);
+    await expect(cta).toHaveText(/^▶ Advance Week \d+$/);
+    await expect(cta).toHaveAttribute('data-cta-kind', 'advance');
+    const week = await page.evaluate(() => window.state.league.week);
+    await expect(cta).toBeEnabled({ timeout: 60_000 });
+    await cta.click();
+    await skipUserGamePrompt(page);
+    await expect.poll(() => page.evaluate(() => window.state.league.week), { timeout: 90_000 }).toBeGreaterThan(week);
+    await closeOverlays(page);
+    expect(await activeTab(page)).toBe('Roster');
+
+    // ── Speed menu: portal, in-viewport, clear of the CTA; keyboard + close rules. ──
+    await openTab(page, 'Standings');
+    const trigger = page.getByTestId('header-speed-trigger');
+    await trigger.click();
+    const menu = page.getByTestId('header-speed-menu');
+    await expect(menu).toBeVisible();
+    expect(await menu.evaluate((el) => el.parentElement === document.body)).toBe(true);
+    const checkBounds = async () => {
+      const box = await menu.boundingBox();
+      const vp = page.viewportSize();
+      expect(box.x).toBeGreaterThanOrEqual(0);
+      expect(box.y).toBeGreaterThanOrEqual(0);
+      expect(box.x + box.width).toBeLessThanOrEqual(vp.width);
+      expect(box.y + box.height).toBeLessThanOrEqual(vp.height);
+      expect(overlaps(box, await cta.boundingBox()), 'menu covers the primary CTA').toBe(false);
+    };
+    await checkBounds();
+    await page.setViewportSize({ width: 900, height: 700 });
+    await expect.poll(async () => (await menu.boundingBox()).x + (await menu.boundingBox()).width).toBeLessThanOrEqual(900);
+    await checkBounds();
+    await page.mouse.wheel(0, 200);
+    await checkBounds();
+    await page.setViewportSize({ width: 1280, height: 900 });
+    const items = menu.getByRole('menuitem');
+    await expect(items.first()).toBeFocused();
+    await page.keyboard.press('ArrowDown');
+    await expect(items.nth(1)).toBeFocused();
+    await page.keyboard.press('ArrowUp');
+    await expect(items.first()).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(menu).toHaveCount(0);
+    await expect(trigger).toBeFocused();
+    // Outside pointerdown closes.
+    await trigger.click();
+    await expect(menu).toBeVisible();
+    await page.mouse.click(640, 860);
+    await expect(menu).toHaveCount(0);
+    // Tab change (no pointer involved) closes.
+    await trigger.click();
+    await expect(menu).toBeVisible();
+    await page.evaluate(() => document.querySelector('[data-testid="section-tab-schedule"]').click());
+    await expect(content(page)).toHaveAttribute('data-active-tab', 'Schedule');
+    await expect(menu).toHaveCount(0);
+
+    // ── Sim to Playoffs from Standings: confirm dialog, then no jump to Postseason. ──
+    await openTab(page, 'Standings');
+    await openSpeedMenuItem(page, 'Sim to Playoffs');
+    const dialog = page.getByRole('dialog', { name: 'Confirm long simulation' });
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByTestId('sim-confirm-title')).toHaveText('Confirm long simulation');
+    await expect(dialog.getByRole('button', { name: 'Sim anyway' })).toBeVisible();
+    await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeVisible();
+    await dialog.getByRole('button', { name: 'Sim anyway' }).click();
+    await expect.poll(() => phase(page), { timeout: 600_000, intervals: [2_000] }).toBe('playoffs');
+    await expect(page.locator('.app-batch-overlay')).toHaveCount(0, { timeout: 120_000 });
+    await closeOverlays(page);
+    expect(await activeTab(page), 'entering the playoffs does not switch to Postseason').toBe('Standings');
+    // Postseason is reachable on demand (and hydrates when visited).
+    await openSection(page, 'league');
+    await page.getByTestId('section-tab-postseason').click();
+    await expect(content(page).locator('[data-tab-boundary="Postseason"]')).toHaveCount(1);
+    await expect(page.getByTestId('header-primary-cta')).toHaveText(/^▶ (Wild Card|Divisional|Conf\. Champ|Super Bowl|Playoffs Wk \d+)$/);
+
+    // ── Sim to Offseason from Roster: Season Complete splash; dismissal persists. ──
+    await openTab(page, 'Roster');
+    await openSpeedMenuItem(page, 'Sim to Offseason');
+    await page.getByRole('dialog', { name: 'Confirm long simulation' }).getByRole('button', { name: 'Sim anyway' }).click();
+    await expect.poll(() => phase(page), { timeout: 600_000, intervals: [2_000] }).toBe('offseason_resign');
+    await expect(page.locator('.app-batch-overlay')).toHaveCount(0, { timeout: 120_000 });
+    const proceed = page.getByRole('button', { name: 'Proceed to Offseason', exact: true });
+    await expect(proceed).toBeVisible({ timeout: 30_000 });
+    expect(await activeTab(page)).toBe('Roster');
+    const key = await page.evaluate(() => `dismissed:season-complete:${encodeURIComponent(String(window.state.league.activeLeagueId))}:${window.state.league.year}`);
+    expect(await page.evaluate((k) => localStorage.getItem(k), key), 'not marked on open').toBeNull();
+    await proceed.click();
+    expect(await page.evaluate((k) => localStorage.getItem(k), key)).toBe('1');
+    await page.reload();
+    await expect(page.getByTestId('app-shell-ready')).toBeVisible({ timeout: 90_000 });
+    await page.waitForFunction(() => window.state?.league?.phase === 'offseason_resign', null, { timeout: 60_000 });
+    await page.waitForTimeout(3_000);
+    await expect(proceed, 'dismissed Season Complete stays dismissed after reload').toHaveCount(0);
+    await closeOverlays(page);
+
+    // ── Re-signing ends while on Contract Center: read-only phase-ended state. ──
+    await openTab(page, 'Contract Center');
+    await expect(page.getByText('Re-signing Center', { exact: true })).toBeVisible({ timeout: 30_000 });
+    await page.evaluate(() => window.gameController.advanceOffseason());
+    await expect.poll(() => phase(page), { timeout: 120_000 }).not.toBe('offseason_resign');
+    expect(await activeTab(page)).toBe('Contract Center');
+    await expect(page.getByTestId('phase-ended-state')).toHaveAttribute('data-ended-phase', 'offseason_resign');
+    await expect(page.getByTestId('phase-ended-banner')).toContainText('Re-Signing ended');
+
+    // ── Reach the draft while on Roster: no jump into the Draft. ──
+    await openTab(page, 'Roster');
+    for (let i = 0; i < 6 && (await phase(page)) === 'offseason'; i += 1) {
+      await page.evaluate(() => window.gameController.advanceOffseason());
+      await page.waitForTimeout(1_000);
+    }
+    for (let i = 0; i < 40 && (await phase(page)) === 'free_agency'; i += 1) {
+      const day = await page.evaluate(() => window.state.league.freeAgencyState?.day ?? 0);
+      await page.evaluate(() => window.gameController.advanceFreeAgencyDay());
+      await expect.poll(async () => (await phase(page)) !== 'free_agency'
+        || (await page.evaluate(() => window.state.league.freeAgencyState?.day ?? 0)) !== day, { timeout: 180_000 }).toBe(true);
+    }
+    for (let i = 0; i < 8 && (await phase(page)) === 'draft_combine'; i += 1) {
+      await page.evaluate(() => window.gameController.advanceCombineWeek());
+      await page.waitForTimeout(1_500);
+    }
+    await expect.poll(() => phase(page), { timeout: 120_000 }).toBe('draft');
+    await closeOverlays(page);
+    expect(await activeTab(page), 'entering the draft does not switch tabs').toBe('Roster');
+
+    // Off the Draft tab the CTA is navigation only.
+    await expect(cta).toHaveText('Enter Draft Room');
+    await expect(cta).toHaveAttribute('data-cta-kind', 'navigate');
+    // Staying off the Draft tab, nothing drafts on its own (the room is not mounted).
+    const pickIndex = () => page.evaluate(async () => {
+      const res = await window.gameController.getDraftState();
+      const ds = res?.payload ?? res;
+      return Number(ds?.currentPickIndex ?? NaN);
+    });
+    const pickBefore = await pickIndex();
+    await page.waitForTimeout(3_000);
+    expect(await pickIndex(), 'no picks while the user stays on Roster').toBe(pickBefore);
+    await cta.click();
+    await expect(content(page)).toHaveAttribute('data-active-tab', 'Draft');
+    // Hydration: the board loads on visit.
+    await expect(page.getByTestId('draft-pick-counter')).toBeVisible({ timeout: 60_000 });
+
+    // On the Draft tab the CTA is "Sim to My Pick", disabled while on the clock.
+    const onClock = async () => page.evaluate(async () => {
+      const res = await window.gameController.getDraftState();
+      return Boolean((res?.payload ?? res)?.isUserPick);
+    });
+    await expect(cta).toHaveAttribute('data-cta-kind', 'draft-sim');
+    await expect(cta).toHaveText('Sim to My Pick');
+    if (await onClock()) await expect(cta).toBeDisabled();
+    else {
+      await expect(cta).toBeEnabled({ timeout: 30_000 });
+      await cta.click();
+      await expect.poll(onClock, { timeout: 120_000 }).toBe(true);
+      await expect(cta).toBeDisabled();
+    }
+
+    // Confirm holds the draft clock; Cancel resumes it.
+    const clock = page.getByTestId('draft-pick-clock');
+    await expect(clock).toBeVisible({ timeout: 30_000 });
+    await openSpeedMenuItem(page, 'Sim to Season');
+    await expect(page.getByTestId('sim-confirm-dialog')).toBeVisible();
+    const held = await clock.innerText();
+    await page.waitForTimeout(2_500);
+    expect(await clock.innerText(), 'pick clock frozen while the confirm is open').toBe(held);
+    await page.getByTestId('sim-confirm-cancel').click();
+    await expect(page.getByTestId('sim-confirm-dialog')).toHaveCount(0);
+    await expect.poll(() => clock.innerText(), { timeout: 10_000 }).not.toBe(held);
+
+    // Sim to Season from the Draft tab: the draft ends while the user stays put.
+    await openSpeedMenuItem(page, 'Sim to Season');
+    await page.getByTestId('sim-confirm-proceed').click();
+    await expect.poll(() => phase(page), { timeout: 900_000, intervals: [3_000] }).toBe('preseason');
+    await expect(page.locator('.app-batch-overlay')).toHaveCount(0, { timeout: 120_000 });
+    await closeOverlays(page);
+    expect(await activeTab(page), 'Draft → Preseason does not move to HQ').toBe('Draft');
+    await expect(page.getByTestId('phase-ended-state')).toHaveAttribute('data-ended-phase', 'draft');
+    await expect(page.getByTestId('section-tab-draft'), 'Draft Room stays visible out of phase').toBeVisible();
+  });
+});
+
+test.describe('Update Notes dismissal', () => {
+  test('durable across reloads with localStorage, only after an explicit dismiss', async ({ page }) => {
+    // Update Notes render in the in-league shell (not the save-slot picker).
+    await page.goto('/');
+    await ensureLeagueLoaded(page);
+    const close = page.getByLabel('Close changelog');
+    await expect(close).toBeVisible({ timeout: 90_000 });
+    const key = await page.evaluate(() => Object.keys(localStorage).find((k) => k.startsWith('dismissed:update-notes:')) ?? null);
+    expect(key, 'opening does not record a dismissal').toBeNull();
+    await reloadIntoLeague(page);
+    await expect(close, 'still shown until dismissed').toBeVisible({ timeout: 90_000 });
+    await close.click();
+    await expect(close).toBeHidden();
+    expect(await page.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith('dismissed:update-notes:')).length)).toBe(1);
+    await reloadIntoLeague(page);
+    await page.waitForTimeout(3_000);
+    await expect(close).toHaveCount(0);
+  });
+
+  test('session-only when localStorage throws', async ({ page }) => {
+    await page.addInitScript(() => {
+      const fail = () => { throw new Error('storage disabled'); };
+      for (const name of ['getItem', 'setItem']) {
+        const original = Storage.prototype[name];
+        Storage.prototype[name] = function patched(key, ...rest) {
+          if (String(key).startsWith('dismissed:')) return fail();
+          return original.call(this, key, ...rest);
+        };
+      }
+    });
+    await page.goto('/');
+    await ensureLeagueLoaded(page);
+    const close = page.getByLabel('Close changelog');
+    await expect(close).toBeVisible({ timeout: 90_000 });
+    await close.click();
+    await expect(close).toBeHidden();
+    // In-memory fallback holds for this page session (the "?" toggle aside).
+    await page.waitForTimeout(1_500);
+    await expect(close).toHaveCount(0);
+    // A reload starts a new session: the fallback is not durable.
+    await reloadIntoLeague(page);
+    await expect(close).toBeVisible({ timeout: 90_000 });
+  });
+});
+
+test.describe('375px phone layout', () => {
+  test.use({ viewport: { width: 375, height: 812 }, hasTouch: true });
+
+  test('header CTA + speed trigger visible, 5 sections reachable, no horizontal overflow, 40px targets', async ({ page }) => {
+    test.setTimeout(300_000);
+    await launchFranchise(page);
+    await closeOverlays(page);
+    await noHorizontalOverflow(page);
+
+    const sections = ['dashboard', 'roster', 'transactions', 'league', 'gameplan'];
+    const bar = page.locator('.mobile-bottom-bar');
+    await expect(bar).toBeVisible();
+    expect(['auto', 'scroll']).toContain(await bar.evaluate((el) => getComputedStyle(el).overflowX));
+    for (const id of sections) {
+      const button = page.getByTestId(`mobile-nav-${id}`);
+      await button.scrollIntoViewIfNeeded();
+      await expect(button).toBeVisible();
+      expect((await button.boundingBox()).height).toBeGreaterThanOrEqual(40);
+      await button.click();
+      await expect(content(page)).toHaveAttribute('data-active-section', id);
+      await noHorizontalOverflow(page);
+      if (id !== 'dashboard') {
+        // Every sub-tab is reachable: nothing overflows to the left of the row,
+        // where scrolling can never reach (a centred, non-wrapping row does).
+        const reach = await page.getByTestId('dashboard-subtab-row').evaluate((row) => {
+          row.scrollLeft = 0;
+          const left = row.getBoundingClientRect().left;
+          return Math.min(...[...row.querySelectorAll('button')].map((b) => b.getBoundingClientRect().left)) - left;
+        });
+        expect(reach, `${id} sub-tabs overflow to the left`).toBeGreaterThanOrEqual(-1);
+      }
+    }
+
+    // Off HQ: the header primary CTA and the speed trigger are visible.
+    await page.getByTestId('mobile-nav-roster').click();
+    const cta = page.getByTestId('header-primary-cta');
+    const trigger = page.getByTestId('header-speed-trigger');
+    for (const el of [cta, trigger]) {
+      await expect(el).toBeVisible();
+      await expect(el).toBeInViewport();
+      expect((await el.boundingBox()).height).toBeGreaterThanOrEqual(40);
+    }
+    const ctaBox = await cta.boundingBox();
+    expect(ctaBox.x + ctaBox.width).toBeLessThanOrEqual(375);
+
+    // Sub-tabs scroll horizontally and every one is clickable.
+    const row = page.getByTestId('dashboard-subtab-row');
+    await expect(row).toBeVisible();
+    expect(['auto', 'scroll']).toContain(await row.evaluate((el) => getComputedStyle(el).overflowX));
+    const subTabs = row.locator('button');
+    const count = await subTabs.count();
+    const last = subTabs.nth(count - 1);
+    await last.scrollIntoViewIfNeeded();
+    await last.click();
+    expect((await last.boundingBox()).height).toBeGreaterThanOrEqual(40);
+    await noHorizontalOverflow(page);
+
+    // Speed menu stays on screen at 375px.
+    await trigger.click();
+    const menu = page.getByTestId('header-speed-menu');
+    await expect(menu).toBeVisible();
+    const box = await menu.boundingBox();
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(375);
+    expect(box.y + box.height).toBeLessThanOrEqual(812);
+    expect(overlaps(box, await cta.boundingBox())).toBe(false);
+    for (const item of await menu.getByRole('menuitem').all()) expect((await item.boundingBox()).height).toBeGreaterThanOrEqual(40);
+    await page.keyboard.press('Escape');
+    await expect(menu).toHaveCount(0);
+    await noHorizontalOverflow(page);
+  });
+});

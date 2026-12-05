@@ -101,7 +101,7 @@ export async function goToTab(page, name) {
     if (await desktop.isVisible().catch(() => false)) {
       await desktop.click({ force: true });
     } else {
-      await page.getByRole('button', { name: /^HQ$/i }).first().click();
+      await page.getByTestId('mobile-nav-dashboard').click();
     }
     await expect(page.getByTestId('franchise-hq')).toBeVisible({ timeout: 20000 });
     return;
@@ -117,19 +117,25 @@ export async function goToTab(page, name) {
     return;
   }
 
+  // Five shell sections: Dashboard (nav-hq), Roster, Transactions, League, Game Plan.
   const sectionByTab = {
-    team: 'team',
-    roster: 'team',
-    'game-plan': 'team',
+    team: 'roster',
+    roster: 'roster',
+    'roster-hub': 'roster',
+    injuries: 'roster',
+    'game-plan': 'gameplan',
+    'depth-chart': 'gameplan',
     standings: 'league',
     schedule: 'league',
     stats: 'league',
     'league-leaders': 'league',
     'weekly-results': 'league',
-    draft: 'league',
-    transactions: 'league',
-    'free-agency': 'league',
+    news: 'league',
     'history-hub': 'league',
+    draft: 'transactions',
+    transactions: 'transactions',
+    'free-agency': 'transactions',
+    'contract-center': 'transactions',
   };
   const primary = sectionByTab[tab];
   if (primary) {
@@ -137,9 +143,7 @@ export async function goToTab(page, name) {
     if (await primaryLocator.isVisible().catch(() => false)) {
       await primaryLocator.click({ force: true });
     } else {
-      const labels = { hq: /^HQ$/i, team: /^Team$/i, league: /^League$/i, news: /^News$/i };
-      const pattern = labels[primary];
-      if (pattern) await page.getByRole('button', { name: pattern }).first().click();
+      await page.getByTestId(`mobile-nav-${primary}`).click();
     }
   }
   const sectionTab = page.locator(`[data-testid="section-tab-${tab}"]`).first();

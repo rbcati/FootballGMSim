@@ -5,6 +5,12 @@ import { buildTeamIntelligence } from '../../src/ui/utils/teamIntelligence.js';
 import { rankTradePartners } from '../../src/ui/utils/tradeFinder.js';
 
 test.setTimeout(120000);
+// Update Notes stay up until the user closes them (dismissal is keyed to the
+// app version and recorded only on an explicit close), so close them after a load.
+async function closeUpdateNotes(page) {
+  const close=page.getByLabel('Close changelog');
+  if(await close.waitFor({state:'visible',timeout:3000}).then(()=>true,()=>false)){await close.click();await expect(close).toBeHidden();}
+}
 async function launch(page,year) {
   await page.goto('/');
   await page.getByTestId('start-new-franchise-cta').first().click();
@@ -16,8 +22,10 @@ async function launch(page,year) {
   await page.getByTestId('onboarding-continue-button').click();
   await page.getByTestId('start-dynasty-button').click();
   await expect(page.getByTestId('franchise-hq')).toBeVisible({timeout:60000});
+  await closeUpdateNotes(page);
   await page.reload();
   await expect(page.getByTestId('franchise-hq')).toBeVisible({timeout:60000});
+  await closeUpdateNotes(page);
   return read(page);
 }
 async function read(page) {
@@ -42,6 +50,7 @@ async function patchFresh(page,snapshot,patch) {
   },{name:snapshot.name,patch});
   await page.goto('/');
   await expect(page.getByTestId('franchise-hq')).toBeVisible({timeout:60000});
+  await closeUpdateNotes(page);
 }
 const core=p=>({id:p.id,name:p.name,pos:p.pos,age:p.age,teamId:p.teamId,ratings:p.ratings,contract:p.contract,stats:p.stats,careerStats:p.careerStats});
 function stableOthers(before,after,changed) {
@@ -49,7 +58,7 @@ function stableOthers(before,after,changed) {
   for(const p of after)if(!changed.includes(p.id))expect(core(p)).toEqual(old.get(p.id));
 }
 async function teamTab(page,tab) {
-  await page.locator('[data-testid="nav-team"], [data-testid="primary-nav-team"]').first().click();
+  await page.locator('[data-testid="nav-roster"], [data-testid="primary-nav-roster"]').first().click();
   await page.getByTestId(`section-tab-${tab}`).click();
 }
 
