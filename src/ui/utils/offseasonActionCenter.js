@@ -2,6 +2,7 @@ import { Constants } from '../../core/constants.js';
 import { normalizeLeagueEconomy } from '../../core/economy.js';
 import { normalizeLeagueSettings } from '../../core/leagueSettings.js';
 import { validateLeagueTeamLegality } from '../../core/teamValidation.js';
+import { RECOMMITTED_DECISIONS } from '../../core/contracts/contractExpiry.js';
 
 const PHASE_SEQUENCE = ['offseason_resign', 'free_agency', 'trades', 'draft', 'post_draft', 'preseason'];
 
@@ -78,8 +79,25 @@ export function isKeyExpiringPlayer(p) {
   return toNumber(p?.ovr, 0) >= 74 || ['QB', 'LT', 'EDGE', 'CB'].includes(String(p?.pos ?? '').toUpperCase());
 }
 
+/**
+ * An expiring decision is resolved when contract expiry will act on it
+ * deterministically: a re-commitment the expiry step keeps (extension, tag,
+ * franchise tag, RFA tender — the same RECOMMITTED_DECISIONS set it uses) or an
+ * explicit Let Walk. Everything else (Pending, Decide Later) carries into free
+ * agency and is named by the Advance gate.
+ */
+export function isResolvedExpiringDecision(decision) {
+  const value = String(decision ?? 'pending');
+  return RECOMMITTED_DECISIONS.has(value) || value === 'let_walk';
+}
+
+/** True when the re-commitment keeps the player under contract past expiry. */
+export function isRecommittedExpiringDecision(decision) {
+  return RECOMMITTED_DECISIONS.has(String(decision ?? ''));
+}
+
 export function isUnresolvedExpiringDecision(p) {
-  return !['extended', 'let_walk', 'tagged'].includes(String(p?.extensionDecision ?? 'pending'));
+  return !isResolvedExpiringDecision(p?.extensionDecision);
 }
 
 /**

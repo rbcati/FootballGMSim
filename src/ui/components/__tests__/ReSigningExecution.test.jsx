@@ -10,8 +10,9 @@ afterEach(cleanup);
 
 const terms = { years: 4, yearsTotal: 4, baseAnnual: 14.2, signingBonus: 5, guaranteedPct: 0.6 };
 
-function setup({ quote = { canCommit: true, terms, capHitDelta: 3.1, capRoom: 20 }, extend = { type: 'EXTENSION_RESPONSE', payload: { status: 'accepted' } } } = {}) {
+function setup({ quote = { canCommit: true, terms, capHitDelta: 3.1, capRoom: 20 }, extend = { type: 'EXTENSION_RESPONSE', payload: { status: 'accepted' } }, extraPlayers = [] } = {}) {
   const players = [
+    ...extraPlayers,
     { id: 'p-qb', name: 'Raymond Bridges', pos: 'QB', age: 27, ovr: 84, teamId: 0, contract: { years: 1, yearsTotal: 3, baseAnnual: 10 } },
     { id: 'p-wr', name: 'Gardner', pos: 'WR', age: 29, ovr: 66, teamId: 0, contract: { years: 1, yearsTotal: 2, baseAnnual: 3 }, extensionDecision: 'deferred' },
     { id: 'p-lb', name: 'Lester', pos: 'LB', age: 26, ovr: 70, teamId: 0, contract: { years: 1, yearsTotal: 2, baseAnnual: 2 } },
@@ -76,6 +77,27 @@ describe('Re-signing Center execution', () => {
     await waitFor(() => expect(view.getByRole('status').textContent).toContain('Let Walk recorded for 3 players'));
     expect(actions.updatePlayerManagement.mock.calls.map((c) => c[0]).sort()).toEqual(['p-lb', 'p-qb', 'p-wr']);
     for (const call of actions.updatePlayerManagement.mock.calls) expect(call[2]).toEqual({ extensionDecision: 'let_walk' });
+  });
+
+  it('treats franchise-tagged and RFA-tendered players as resolved: not leaving, not key-unresolved, untouched by Let all remaining walk', async () => {
+    const extraPlayers = [
+      { id: 'p-cb-tag', name: 'Tagged Corner', pos: 'CB', age: 27, ovr: 86, teamId: 0, contract: { years: 1, yearsTotal: 1, baseAnnual: 18 }, extensionDecision: 'franchise_tagged', isTagged: true },
+      { id: 'p-te-rfa', name: 'Tendered End', pos: 'TE', age: 24, ovr: 76, teamId: 0, contract: { years: 1, yearsTotal: 1, baseAnnual: 4 }, extensionDecision: 'rfa_tendered' },
+    ];
+    const { view, actions } = setup({ extraPlayers });
+    const gate = view.getByTestId('resign-advance-gate');
+    expect(gate.textContent).not.toContain('Tagged Corner');
+    expect(gate.textContent).not.toContain('Tendered End');
+    // Only the Pending QB is a key unresolved player; the tagged CB and tendered TE (key positions/OVR) are resolved.
+    expect(view.getByTestId('unresolved-key-expirings').textContent).toBe('1');
+    expect(view.container.textContent).toContain('Franchise Tagged');
+    expect(view.container.textContent).toContain('RFA Tendered');
+    fireEvent.click(view.getByTestId('resign-let-all-walk'));
+    await waitFor(() => expect(view.getByRole('status').textContent).toContain('Let Walk recorded for 3 players'));
+    const touched = actions.updatePlayerManagement.mock.calls.map((c) => c[0]).sort();
+    expect(touched).toEqual(['p-lb', 'p-qb', 'p-wr']);
+    expect(touched).not.toContain('p-cb-tag');
+    expect(touched).not.toContain('p-te-rfa');
   });
 
   it('no longer reserves projected cap room for deferred players', () => {

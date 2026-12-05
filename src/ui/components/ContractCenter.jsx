@@ -1,5 +1,5 @@
 import { sameEntityId } from '../../core/referenceIntegrity.js';
-import { isKeyExpiringPlayer } from '../utils/offseasonActionCenter.js';
+import { isKeyExpiringPlayer, isResolvedExpiringDecision, isRecommittedExpiringDecision } from '../utils/offseasonActionCenter.js';
 import { buildLeagueCacheScopeKey } from "../utils/requestLoopGuard.js";
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
@@ -82,6 +82,8 @@ function decisionLabel(decision) {
   if (decision === 'let_walk') return 'Let Walk';
   if (decision === 'deferred') return 'Decide Later';
   if (decision === 'tagged') return 'Tagged';
+  if (decision === 'franchise_tagged') return 'Franchise Tagged';
+  if (decision === 'rfa_tendered') return 'RFA Tendered';
   return 'Pending';
 }
 
@@ -193,7 +195,7 @@ function ReSigningCenter({ league, team, actions, onNavigate, statusMessage, set
       const rec = evaluateResignRecommendation(player, { team, roster });
       const decision = String(player?.extensionDecision ?? 'pending');
       const premium = PREMIUM_POSITIONS.has(String(player?.pos ?? '').toUpperCase());
-      const unresolved = !['extended', 'let_walk', 'tagged'].includes(decision);
+      const unresolved = !isResolvedExpiringDecision(decision);
       const insight = buildContractOfferInsight(player, { capRoom: capSnapshot.capRoom, team }, { contract: demand });
       return {
         player,
@@ -228,12 +230,15 @@ function ReSigningCenter({ league, team, actions, onNavigate, statusMessage, set
   }, [rows, sortPreset]);
 
   const unresolvedKey = rows.filter((row) => row.unresolved && isKeyPlayer(row.player)).length;
-  const premiumAtRisk = rows.filter((row) => row.premium && row.decision !== 'extended' && row.decision !== 'tagged').length;
+  const premiumAtRisk = rows.filter((row) => row.premium && !isRecommittedExpiringDecision(row.decision)).length;
   // Only committed extensions change the cap; they are already in capRoom.
   // Deferred/Pending players enter free agency when the window closes, so they
   // must not reserve projected room (they previously did, forever).
   const projectedCapRoom = capSnapshot.capRoom;
-  const carryIntoFreeAgency = rows.filter((row) => row.decision !== 'extended' && row.decision !== 'tagged' && row.decision !== 'let_walk');
+  // Exactly the players contract expiry will release as unresolved: never a
+  // re-committed (extended / tagged / franchise-tagged / RFA-tendered) player,
+  // so "Let all remaining walk" cannot overwrite a valid tag or tender.
+  const carryIntoFreeAgency = rows.filter((row) => !isResolvedExpiringDecision(row.decision));
   const recommendedNextMove = sortedRows.find((row) => row.unresolved)
     ? `Decide ${sortedRows.find((row) => row.unresolved)?.player?.name} (${sortedRows.find((row) => row.unresolved)?.player?.pos})`
     : 'All expiring decisions are resolved.';
