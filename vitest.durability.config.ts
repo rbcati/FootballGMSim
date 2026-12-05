@@ -13,6 +13,10 @@ export default defineConfig({
   },
   test: {
     include: ['tests/durability/**/*.test.{js,ts}'],
+    // Multi-season runs (~18 min) belong to the nightly/manual tier, like
+    // durability:5; they would blow the required tier's 15-minute budget.
+    // Run with `npm run durability:dynasty3` (vitest.dynasty3.config.ts).
+    exclude: ['**/node_modules/**', 'tests/durability/dynastyThreeSeasonIdentity.worker.test.js'],
     environment: 'node',
     // The bounded real-lifecycle smoke boots the real worker + sims to playoffs.
     testTimeout: 200_000,

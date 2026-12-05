@@ -82,7 +82,9 @@ function normalizeIncentives(incentives = []) {
 
 export function normalizeContractDetails(contract = {}, player = {}) {
   const yearsTotal = Math.max(1, Math.round(n(contract?.yearsTotal ?? contract?.years ?? player?.yearsTotal ?? player?.years, 1)));
-  const yearsRemaining = clamp(Math.round(n(contract?.yearsRemaining ?? contract?.years ?? player?.years ?? yearsTotal, yearsTotal)), 1, yearsTotal);
+  // contract.years is the authority (core/contracts/contractYears.js); a stale
+  // yearsRemaining copy must not override it in the roster view (D4).
+  const yearsRemaining = clamp(Math.round(n(contract?.years ?? contract?.yearsRemaining ?? player?.years ?? yearsTotal, yearsTotal)), 1, yearsTotal);
   const baseAnnual = Math.max(0, n(contract?.baseAnnual ?? player?.baseAnnual ?? contract?.salary ?? player?.salary, 0));
   const signingBonus = Math.max(0, n(contract?.signingBonus ?? player?.signingBonus, 0));
   const guaranteedPct = clamp(n(contract?.guaranteedPct ?? player?.guaranteedPct, 0), 0, 1);

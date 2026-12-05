@@ -17,6 +17,7 @@
 
 import React, { useState, useEffect, useMemo, useCallback } from "react";
 import { getRestructureSummaryForUI } from "../../core/contracts/restructureEngine.js";
+import { contractYearsRemainingOf } from "../utils/contractFormatting.js";
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 
@@ -45,8 +46,7 @@ function fmtSalary(annual) {
 
 function fmtYears(contract) {
   if (!contract) return "—";
-  const yrs = contract.yearsTotal ?? contract.years ?? 1;
-  const rem = contract.yearsRemaining ?? yrs;
+  const rem = contractYearsRemainingOf(contract) ?? 1;
   return `${rem}yr`;
 }
 

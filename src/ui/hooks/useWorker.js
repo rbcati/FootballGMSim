@@ -27,7 +27,7 @@ import {
   withRequestId,
   handleWorkerMessage,
 } from '../../worker/workerApi.js';
-import { applyLeagueDelta } from '../../worker/serialization.js';
+import { applyLeagueDelta, decodeWorkerPayload } from '../../worker/serialization.js';
 import { getLeagueIdentity } from '../utils/leagueIdentity.js';
 import { isScopedSimulationMessage, shouldAcceptSimulationScope } from '../../worker/simulationScope.js';
 
@@ -425,7 +425,9 @@ export function useWorker() {
     workerRef.current = worker;
 
     worker.onmessage = (event) => {
-      const { type, payload = {}, id } = event.data;
+      const { type, payload: rawPayload = {}, id } = event.data;
+      // Large non-state replies arrive JSON-wrapped (serializePayloadForPost).
+      const payload = decodeWorkerPayload(rawPayload) ?? {};
       const staleSimulationMessage = isScopedSimulationMessage(type) && !shouldAcceptSimulationScope(payload, {
         stateEpoch: lastAcceptedEpochRef.current,
         activeLeagueId: acceptedSimulationLeagueIdRef.current,

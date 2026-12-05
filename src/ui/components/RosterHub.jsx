@@ -16,7 +16,7 @@ import PlayerCardGrid from "./PlayerCardGrid.jsx";
 import DragAndDropDepthChart from "./DragAndDropDepthChart.jsx";
 import { ScreenHeader, SectionCard, EmptyState, StickySubnav } from "./ScreenSystem.jsx";
 import { applyRangeFilter, inTier, cycleSort } from "../utils/managementList.js";
-import { derivePlayerContractFinancials, formatContractMoney } from "../utils/contractFormatting.js";
+import { derivePlayerContractFinancials, formatContractMoney, contractYearsRemaining } from "../utils/contractFormatting.js";
 import { evaluateResignRecommendation, classifyTeamDirection } from "../utils/contractInsights.js";
 import RosterDecisionBoard from "./RosterDecisionBoard.jsx";
 import LineupCommandCenter from "./LineupCommandCenter.jsx";
@@ -151,7 +151,7 @@ function PlayerRow({ player, isUser, onSelect, schemeName }) {
   const pos = player.pos || player.position;
   const posColor = POS_COLORS[pos] || "#9ca3af";
   const salary = derivePlayerContractFinancials(player).annualSalary ?? 0;
-  const yearsLeft = player.years ?? player.contract?.years ?? 0;
+  const yearsLeft = contractYearsRemaining(player) ?? 0;
   const isInjured = (player.injuryWeeksRemaining || 0) > 0;
   const isExpiring = yearsLeft <= 1;
   const fit = computeSchemeFit(player, schemeName);
@@ -357,7 +357,7 @@ export default function RosterHub({ league, actions, onPlayerSelect, onNavigate,
     }
     players = players.filter((p) => applyRangeFilter(p.age ?? 0, ageRange));
     players = players.filter((p) => inTier(p.ovr || p.displayOvr || 0, overallTier));
-    if (expiringOnly) players = players.filter((p) => (p.years ?? p.contract?.years ?? 0) <= 1);
+    if (expiringOnly) players = players.filter((p) => (contractYearsRemaining(p) ?? 0) <= 1);
     if (injuredOnly) players = players.filter((p) => (p.injuryWeeksRemaining || 0) > 0);
 
     // Sort
@@ -608,7 +608,7 @@ export default function RosterHub({ league, actions, onPlayerSelect, onNavigate,
                 {filtered.map((player) => {
                   const fit = computeSchemeFit(player, schemeName);
                   const salary = derivePlayerContractFinancials(player).annualSalary ?? 0;
-                  const yearsLeft = player.years ?? player.contract?.years ?? 0;
+                  const yearsLeft = contractYearsRemaining(player) ?? 0;
                   const injuryWeeks = player.injuryWeeksRemaining || 0;
                   return (
                     <tr key={player.id}>

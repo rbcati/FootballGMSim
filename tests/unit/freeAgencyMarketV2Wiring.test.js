@@ -10,6 +10,7 @@ import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { toWorker } from '../../src/worker/protocol.js';
+import { isFreeAgentPoolMember } from '../../src/core/freeAgency/membership.js';
 
 const read = (rel) => readFileSync(resolve(process.cwd(), rel), 'utf8');
 
@@ -65,7 +66,14 @@ describe('ADVANCE_FREE_AGENCY_DAY sequencing', () => {
     const getFreeAgentsBody = workerSrc.slice(getFreeAgentsStart, getFreeAgentsStart + 2000);
     // Regression: `!p.teamId` treated the default user team (id 0) as unsigned,
     // so players it signed stayed in the GET_FREE_AGENTS pool.
-    expect(getFreeAgentsBody).toContain("p.teamId == null || p.status === 'free_agent'");
+    // The pool now goes through the canonical predicate (which also excludes
+    // retired players and draft prospects that a reload hydrates back with
+    // teamId null — D1). That predicate keeps the `== null` membership test.
+    expect(getFreeAgentsBody).toContain('isFreeAgentPoolMember(p)');
     expect(getFreeAgentsBody).not.toContain('!p.teamId');
+    expect(isFreeAgentPoolMember({ teamId: 0, status: 'active' })).toBe(false);
+    expect(isFreeAgentPoolMember({ teamId: null, status: 'free_agent' })).toBe(true);
+    expect(isFreeAgentPoolMember({ teamId: null, status: 'retired' })).toBe(false);
+    expect(isFreeAgentPoolMember({ teamId: null, status: 'draft_eligible' })).toBe(false);
   });
 });

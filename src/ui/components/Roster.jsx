@@ -56,7 +56,7 @@ import { buildDirectionGuidance, buildTeamIntelligence } from "../utils/teamInte
 import ReSignPriorityBadges from "./resign/ReSignPriorityBadges.jsx";
 import { normalizeManagement, TRADE_STATUSES, TRADE_STATUS_LABELS, CONTRACT_PLAN_LABELS, toggleContractPlan } from "../utils/playerManagement.js";
 import { deriveTeamCapSnapshot, formatMoneyM, toFiniteNumber } from "../utils/numberFormatting.js";
-import { derivePlayerContractFinancials } from "../utils/contractFormatting.js";
+import { derivePlayerContractFinancials, contractYearsRemainingOf } from "../utils/contractFormatting.js";
 import { describePlayerMoraleContext } from "../utils/teamChemistry.js";
 import { buildDevelopmentNotes, summarizeRosterDevelopment } from "../utils/playerDevelopmentSignals.js";
 import { getDepthRows, autoBuildDepthChart, depthWarnings } from "../../core/depthChart.js";
@@ -99,8 +99,7 @@ function fmtSalary(annual) {
 
 function fmtYears(contract) {
   if (!contract) return "—";
-  const rem =
-    contract.yearsRemaining ?? contract.yearsTotal ?? contract.years ?? 1;
+  const rem = contractYearsRemainingOf(contract) ?? 1;
   return `${rem}yr`;
 }
 

@@ -9,10 +9,11 @@ import {
   shouldShowGroupForPosition,
 } from '../../core/footballCompare';
 import { buildPlayerEvaluation, deriveAttributeBuckets, getPositionGroup } from '../../core/playerEvaluation.js';
+import { contractYearsRemaining } from '../utils/contractFormatting.js';
 
 function formatContract(player) {
   const amount = Number(player?.contract?.baseAnnual ?? player?.contractAmount ?? player?.askingPrice ?? 0);
-  const years = player?.contract?.yearsRemaining ?? player?.contract?.years ?? player?.contract?.yearsTotal;
+  const years = contractYearsRemaining(player);
   if (!amount && !years) return '—';
   return `$${amount.toFixed(1)}M${years ? ` · ${years}y` : ''}`;
 }

@@ -25,6 +25,7 @@
 
 import { cache }        from '../db/cache.js';
 import { Transactions } from '../db/index.js';
+import { contractRemainingYears } from './contracts/contractYears.js';
 import NewsEngine       from './news-engine.js';
 import { Constants }    from './constants.js';
 import { Utils as U }   from './utils.js';
@@ -500,6 +501,10 @@ function playerSnapshot(player) {
       baseAnnual: Number(player?.contract?.baseAnnual ?? player?.baseAnnual ?? 0),
       signingBonus: Number(player?.contract?.signingBonus ?? player?.signingBonus ?? 0),
       yearsTotal: Number(player?.contract?.yearsTotal ?? player?.yearsTotal ?? 1),
+      // Remaining years travel with the snapshot so trade records never fall
+      // back to the deal's original length (D14).
+      years: contractRemainingYears(player?.contract),
+      yearsRemaining: contractRemainingYears(player?.contract),
     },
   };
 }

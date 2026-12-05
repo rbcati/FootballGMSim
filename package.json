@@ -17,6 +17,7 @@
     "audit:engine-soak": "tsx scripts/engineSoak.js",
     "audit:blitz-strategy": "tsx scripts/blitzStrategySweep.ts",
     "durability:test": "vitest run --config vitest.durability.config.ts",
+    "durability:dynasty3": "vitest run --config vitest.dynasty3.config.ts",
     "durability:smoke": "tsx scripts/long-save-durability.mjs 1-season",
     "durability:5": "tsx scripts/long-save-durability.mjs 5-season",
     "durability:10": "tsx scripts/long-save-durability.mjs 10-season",

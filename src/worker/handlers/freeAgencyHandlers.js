@@ -24,7 +24,7 @@ import {
   marketHeatLabel,
 } from '../../core/contract-market.js';
 import { getTeamContextForNegotiation } from '../../core/teamContext/negotiationContext.js';
-import { isSignableFreeAgent } from '../../core/freeAgency/membership.js';
+import { isSignableFreeAgent, isFreeAgentPoolMember } from '../../core/freeAgency/membership.js';
 import { evaluateContractOffer, summarizeNegotiationStance } from '../../core/contracts/negotiation.js';
 import { summarizePlayerMood } from '../../core/mood/playerMood.js';
 import { getPlayerMoraleSummary } from '../../core/mood/playerMoraleEngine.js';
@@ -59,7 +59,9 @@ export async function handleGetFreeAgents(payload, id, ctx) {
   const userTeamId = meta.userTeamId;
   // teamId 0 is a valid franchise (the default user team) — only a null/undefined
   // teamId means unsigned, so accepted players never linger in the FA pool.
-  const allFreeAgents = cache.getAllPlayers().filter((p) => p.teamId == null || p.status === 'free_agent');
+  // Retired players and draft prospects also carry teamId null; they are not
+  // free agents (a reload hydrates retirees back into the cache).
+  const allFreeAgents = cache.getAllPlayers().filter((p) => isFreeAgentPoolMember(p));
   const userTeam = cache.getTeam(userTeamId);
   // Display-only evaluation before producing compact DTOs. Negotiation and
   // valuation below continue to consume the original stored player data.
@@ -75,6 +77,20 @@ export async function handleGetFreeAgents(payload, id, ctx) {
     const games = wins + losses + ties;
     return games > 0 ? (wins + ties * 0.5) / games : 0.5;
   })()));
+
+  // Per-request invariants: computed once, not once per free agent (the pool
+  // grows every offseason, and these each walk the whole league).
+  const faCurrentSeason = Number(meta?.season ?? 0);
+  const faUserTeam = cache.getTeam(Number(userTeamId ?? 0));
+  const faInstability = getCoachingInstabilityPenalty(faUserTeam?.coachHistory ?? [], 3);
+  const fReputation = computeFranchiseReputation(meta, { userTeamId: Number(userTeamId ?? 0), currentSeason: faCurrentSeason, coachingInstabilityPenalty: faInstability });
+  const userNeeds = AiLogic.calculateTeamNeeds(userTeamId) ?? {};
+  const userRoster = cache.getPlayersByTeam(userTeamId);
+  const heatByPos = new Map();
+  const marketHeatFor = (pos) => {
+    if (!heatByPos.has(pos)) heatByPos.set(pos, computeMarketHeat(pos, allFreeAgents));
+    return heatByPos.get(pos);
+  };
 
   const freeAgents = allFreeAgents
     .map(p => {
@@ -92,7 +108,7 @@ export async function handleGetFreeAgents(payload, id, ctx) {
         const offers = p.offers || [];
         const userOffer = offers.find(o => o.teamId === userTeamId);
         const profile = buildContractProfile(p);
-        const heat = computeMarketHeat(p.pos, allFreeAgents);
+        const heat = marketHeatFor(p.pos);
         const baseAsk = inflateContract(buildDemandFromProfile(p, profile, {
           marketHeat: heat,
           morale: p.morale ?? 68,
@@ -102,11 +118,7 @@ export async function handleGetFreeAgents(payload, id, ctx) {
         // V2: apply negotiation modifiers (morale, awards, franchise reputation)
         const pMoraleSummary = getPlayerMoraleSummary(p);
         const pAwardSummary = getPlayerAwardSummary(p);
-        const faCurrentSeason = Number(meta?.season ?? 0);
         const pLeverage = computePlayerLeverage(p, { moraleSummary: pMoraleSummary, awardSummary: pAwardSummary, currentSeason: faCurrentSeason });
-        const faUserTeam = cache.getTeam(Number(userTeamId ?? 0));
-        const faInstability = getCoachingInstabilityPenalty(faUserTeam?.coachHistory ?? [], 3);
-        const fReputation = computeFranchiseReputation(meta, { userTeamId: Number(userTeamId ?? 0), currentSeason: faCurrentSeason, coachingInstabilityPenalty: faInstability });
         const ask = applyNegotiationModifiers(baseAsk, pLeverage, fReputation);
         const pNegCtx = getNegotiationContext(p, meta, { moraleSummary: pMoraleSummary, awardSummary: pAwardSummary, currentSeason: faCurrentSeason, userTeamId: Number(userTeamId ?? 0) });
         const reSignInsight = evaluateReSignPriority(p, {
@@ -187,8 +199,8 @@ export async function handleGetFreeAgents(payload, id, ctx) {
 
         const teamNegotiationContext = getTeamContextForNegotiation(p, userTeam, null, {
           teamDirection: userDirection,
-          needsAtPosition: AiLogic.calculateTeamNeeds(userTeamId)?.[p.pos] ?? 1,
-          rosterAtPosition: cache.getPlayersByTeam(userTeamId).filter((rp) => rp?.pos === p?.pos),
+          needsAtPosition: userNeeds?.[p.pos] ?? 1,
+          rosterAtPosition: userRoster.filter((rp) => rp?.pos === p?.pos),
         });
         const userOfferEval = evaluateContractOffer(p, {
           ...teamNegotiationContext,
@@ -307,8 +319,7 @@ export async function handleGetFreeAgents(payload, id, ctx) {
   // AI bids live on player.offers (not in the pending ledger), so count there.
   // Amounts are NOT included — the UI only shows the count before resolution.
   const aiOfferCountByPlayerId = {};
-  for (const p of cache.getAllPlayers()) {
-    if (p.teamId != null && p.status !== 'free_agent') continue;
+  for (const p of allFreeAgents) {
     if (!Array.isArray(p.offers) || p.offers.length === 0) continue;
     const aiCount = p.offers.filter((o) => Number(o?.teamId) !== Number(userTeamId)).length;
     if (aiCount > 0) aiOfferCountByPlayerId[String(p.id)] = aiCount;
