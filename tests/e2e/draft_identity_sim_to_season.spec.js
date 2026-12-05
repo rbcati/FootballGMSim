@@ -16,6 +16,7 @@
  * before and after a reload.
  */
 import { test, expect } from '@playwright/test';
+import { openSpeedMenuItem } from './helpers/speedMenu.js';
 
 test.setTimeout(3_600_000);
 test.use({ actionTimeout: 30_000 });
@@ -159,9 +160,9 @@ test('three drafts: manual early picks, then Sim to Season — Draft History mat
       await expect.poll(() => phase(page), { timeout: 120_000 }).toBe('draft');
       await page.evaluate((uid) => window.gameController.fillRosterToMinimum(uid), USER);
       await closeOverlays(page);
-      await page.locator('[data-testid="nav-league"], [data-testid="primary-nav-league"]').first().click();
+      await page.locator('[data-testid="nav-transactions"], [data-testid="primary-nav-transactions"]').first().click();
       await page.getByTestId('section-tab-draft').click();
-      await expect(page.getByRole('button', { name: /Sim to my pick|Sim to Season/i }).first()).toBeVisible({ timeout: 60_000 });
+      await expect(page.getByRole('button', { name: /Sim to my pick/i }).first()).toBeVisible({ timeout: 60_000 });
     });
 
     let draftYear = null;
@@ -177,7 +178,7 @@ test('three drafts: manual early picks, then Sim to Season — Draft History mat
         await dismissPickGrade(page);
       }
       const startSim = async () => {
-        await page.getByRole('button', { name: 'Sim to Season' }).first().click({ timeout: 10_000 });
+        await openSpeedMenuItem(page, 'Sim to Season');
         const confirm = page.getByTestId('sim-confirm-proceed');
         if (await confirm.isVisible({ timeout: 5_000 }).catch(() => false)) await confirm.click();
       };
@@ -192,7 +193,7 @@ test('three drafts: manual early picks, then Sim to Season — Draft History mat
         console.log(`[D10] ${D}: cancelled at pick ${(await draftState(page)).index} (phase ${await phase(page)})`);
         await reloadApp(page);
         if ((await phase(page)) === 'draft') {
-          await page.locator('[data-testid="nav-league"], [data-testid="primary-nav-league"]').first().click().catch(() => {});
+          await page.locator('[data-testid="nav-transactions"], [data-testid="primary-nav-transactions"]').first().click().catch(() => {});
           await page.getByTestId('section-tab-draft').click().catch(() => {});
           await startSim();
         }

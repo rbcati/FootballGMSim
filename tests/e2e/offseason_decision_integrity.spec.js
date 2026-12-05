@@ -30,7 +30,7 @@ async function openCenter(page, expectSplash = true) {
     await page.keyboard.press('Escape');
     await expect(briefing).toBeHidden();
   }
-  await page.locator('[data-testid="nav-team"], [data-testid="primary-nav-team"]').first().click();
+  await page.locator('[data-testid="nav-transactions"], [data-testid="primary-nav-transactions"]').first().click();
   await page.getByTestId('section-tab-contract-center').click();
   console.info('Contract Center opened');
   await expect(page.getByText('Re-signing Center', { exact: true })).toBeVisible();

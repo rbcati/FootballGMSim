@@ -49,7 +49,7 @@ function stableOthers(before,after,changed) {
   for(const p of after)if(!changed.includes(p.id))expect(core(p)).toEqual(old.get(p.id));
 }
 async function teamTab(page,tab) {
-  await page.locator('[data-testid="nav-team"], [data-testid="primary-nav-team"]').first().click();
+  await page.locator('[data-testid="nav-roster"], [data-testid="primary-nav-roster"]').first().click();
   await page.getByTestId(`section-tab-${tab}`).click();
 }
 

@@ -35,7 +35,7 @@ test('mobile weekly-result navigation and Game Book remain single-owner', async 
   await expect(page.getByTestId('franchise-hq')).toBeVisible({ timeout: 90000 });
   await expectNoFloatingHelp(page);
   await expectTargetCenterUnobstructed(page.getByTestId('advance-week-cta'));
-  await expectTargetCenterUnobstructed(page.getByRole('button', { name: 'HQ', exact: true }).last());
+  await expectTargetCenterUnobstructed(page.getByRole('button', { name: 'Dashboard', exact: true }).last());
 
   const seasonPulse = page.getByTestId('season-pulse');
   const gameBookEntry = seasonPulse.getByRole('button', { name: /view game book/i });
@@ -45,9 +45,9 @@ test('mobile weekly-result navigation and Game Book remain single-owner', async 
     await expect(page.getByTestId('return-to-hq')).toHaveCount(1);
     await expectNoFloatingHelp(page);
     await expectTargetCenterUnobstructed(page.getByTestId('return-to-hq'));
-    await expectTargetCenterUnobstructed(page.getByRole('button', { name: 'Team', exact: true }).last());
+    await expectTargetCenterUnobstructed(page.getByRole('button', { name: 'Roster', exact: true }).last());
 
-    await page.getByRole('button', { name: 'Team', exact: true }).last().click();
+    await page.getByRole('button', { name: 'Roster', exact: true }).last().click();
     await expect(page.getByTestId('game-book')).toHaveCount(0);
     await expect(page.locator('.mobile-bottom-bar')).toBeVisible();
     await expect(page.getByRole('button', { name: 'Open navigation menu' })).toBeVisible();
