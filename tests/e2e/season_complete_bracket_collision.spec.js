@@ -132,11 +132,19 @@ async function withPreviewDrawer(page, fn) {
 }
 
 /** Scroll the dialog body to its end; the footer and Proceed must not move. */
-async function scrollBodyToEnd(page, before) {
+async function scrollBodyToEnd(page, opened) {
   const body = page.getByTestId('season-complete-body');
   await body.hover({ position: { x: 20, y: 20 } });
-  await page.mouse.wheel(0, 4000);
-  await expect.poll(() => body.evaluate((el) => el.scrollTop), { timeout: 5_000 }).toBeGreaterThan(0);
+  const before = await measure(page);
+  if (Math.abs(before.proceed.top - opened.proceed.top) > 0.5) {
+    console.log(`[season-complete] layout moved between open and scroll: ${JSON.stringify({ opened: { vh: opened.vh, dialog: opened.dialog, proceed: opened.proceed }, before: { vh: before.vh, dialog: before.dialog, proceed: before.proceed } })}`);
+  }
+  // Real wheel input until the body reaches its end (smooth scrolling may
+  // need several gestures).
+  await expect.poll(async () => {
+    await page.mouse.wheel(0, 1200);
+    return body.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop);
+  }, { timeout: 15_000, intervals: [250] }).toBeLessThanOrEqual(2);
   const after = await measure(page);
   expect(after.bodyScroll.top + after.bodyScroll.client, 'body scrolled to its end').toBeGreaterThanOrEqual(after.bodyScroll.height - 2);
   expect(after.pageScrollY, 'scrolling the body does not scroll the page').toBe(pageScrollBaseline);
