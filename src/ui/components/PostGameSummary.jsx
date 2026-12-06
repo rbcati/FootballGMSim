@@ -8,6 +8,7 @@
  */
 
 import React, { useRef, useMemo } from 'react';
+import { createPortal } from 'react-dom';
 import useModalLayer from '../hooks/useModalLayer.js';
 import { buildPostgameEmotionalFrame } from '../utils/postgameEmotionalFrame.js';
 import GameResultSummaryCard from './GameResultSummaryCard.jsx';
@@ -60,6 +61,8 @@ function InjuryItem({ player }) {
     </div>
   );
 }
+
+const renderIntoBody = (node) => (typeof document !== 'undefined' ? createPortal(node, document.body) : node);
 
 export default function PostGameSummary({
   gameResult,
@@ -126,7 +129,9 @@ export default function PostGameSummary({
 
   const injuryList = briefing.injuries;
 
-  return (
+  // Rendered into <body> like the other modal layers, so its fixed overlay
+  // and z-index are relative to the viewport, not a transformed ancestor.
+  return renderIntoBody(
     <div
       role="dialog"
       aria-modal="true"

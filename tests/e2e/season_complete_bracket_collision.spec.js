@@ -99,8 +99,12 @@ function measure(page) {
   });
 }
 
+// Where the page was scrolled when Season Complete opened: reaching Proceed
+// must never require scrolling the page from there.
+let pageScrollBaseline = 0;
+
 function expectProceedFullyVisible(m, label) {
-  expect(m.pageScrollY, `${label}: the page itself is not scrolled`).toBe(0);
+  expect(m.pageScrollY, `${label}: the page itself is not scrolled`).toBe(pageScrollBaseline);
   expect(m.pageScrollX, `${label}: no horizontal page scroll`).toBe(0);
   expect(m.proceed.left, `${label}: Proceed not clipped left`).toBeGreaterThanOrEqual(0);
   expect(m.proceed.right, `${label}: Proceed not clipped right`).toBeLessThanOrEqual(m.vw);
@@ -135,7 +139,7 @@ async function scrollBodyToEnd(page, before) {
   await expect.poll(() => body.evaluate((el) => el.scrollTop), { timeout: 5_000 }).toBeGreaterThan(0);
   const after = await measure(page);
   expect(after.bodyScroll.top + after.bodyScroll.client, 'body scrolled to its end').toBeGreaterThanOrEqual(after.bodyScroll.height - 2);
-  expect(after.pageScrollY, 'scrolling the body does not scroll the page').toBe(0);
+  expect(after.pageScrollY, 'scrolling the body does not scroll the page').toBe(pageScrollBaseline);
   expect(Math.abs(after.proceed.top - before.proceed.top), 'Proceed stays pinned while the body scrolls').toBeLessThanOrEqual(0.5);
   expect(Math.abs(after.footer.top - before.footer.top)).toBeLessThanOrEqual(0.5);
   return after;
@@ -157,6 +161,13 @@ for (const vp of VIEWPORTS) {
       await expect(bracketGo(page), 'bracket opens for the playoffs').toBeVisible({ timeout: 60_000 });
       await expect(bracketTitle(page)).toBeVisible();
 
+      // The page under the modals is scrolled, as after reading a long screen:
+      // the overlays must still cover the viewport from its top edge.
+      await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+      const bracketBox = await page.getByTestId('playoff-bracket-backdrop').evaluate((el) => ({ ...el.getBoundingClientRect().toJSON(), parentIsBody: el.parentElement === document.body }));
+      expect(bracketBox.parentIsBody, 'bracket rendered into <body>').toBe(true);
+      expect(bracketBox.top, 'bracket backdrop pinned to the viewport').toBe(0);
+
       // Simulate the rest of the season with the bracket still open.
       await page.evaluate(() => window.gameController.simToPhase('offseason'));
       await expect.poll(() => phase(page), { timeout: 600_000, intervals: [2_000] }).toBe('offseason_resign');
@@ -169,6 +180,11 @@ for (const vp of VIEWPORTS) {
       await expect(bracketTitle(page)).toHaveCount(0);
       await expect(page.getByRole('dialog', { name: 'Playoff Bracket' })).toHaveCount(0);
       expect(await page.getByRole('dialog', { name: 'Season Complete' }).count()).toBe(1);
+
+      pageScrollBaseline = await page.evaluate(() => window.scrollY);
+      const placement = await page.getByTestId('season-complete-backdrop').evaluate((el) => ({ top: el.getBoundingClientRect().top, left: el.getBoundingClientRect().left, parentIsBody: el.parentElement === document.body }));
+      expect(placement.parentIsBody, 'Season Complete rendered into <body>').toBe(true);
+      expect([placement.top, placement.left], 'backdrop pinned to the viewport, whatever the page scroll').toEqual([0, 0]);
 
       // ── Opaque, high-contrast surfaces. ──
       const surface = await page.evaluate(() => {

@@ -12,6 +12,7 @@
  */
 
 import React, { useState, useEffect, useRef } from "react";
+import { createPortal } from "react-dom";
 import { teamColor } from "../../data/team-utils.js";
 import { deriveFranchisePressure } from "../utils/pressureModel.js";
 import { buildCoachingNarrativeCards } from "../utils/coachingIdentity.js";
@@ -21,6 +22,14 @@ import { deriveSuperBowlResult } from "../utils/superBowlResult.js";
 import { getLeagueIdentity } from "../utils/leagueIdentity.js";
 import { isDismissed, markDismissed, seasonCompleteDismissalKey } from "../utils/dismissalStore.js";
 import useModalLayer from "../hooks/useModalLayer.js";
+
+// Modal layers render into <body>: inside the app shell an ancestor keeps a
+// `transform` from its entrance animation, which would make these "fixed"
+// overlays position against that ancestor (moving with the page) and trap
+// their z-index in its stacking context.
+function renderModalLayer(node) {
+  return typeof document !== "undefined" ? createPortal(node, document.body) : node;
+}
 
 // ── Playoff Bracket Modal ────────────────────────────────────────────────────
 
@@ -40,7 +49,7 @@ function PlayoffBracketModal({ playoffSeeds, teams, onDismiss }) {
   const confKeys = Object.keys(playoffSeeds);
   const confLabels = { 0: "AFC", 1: "NFC", AFC: "AFC", NFC: "NFC" };
 
-  return (
+  return renderModalLayer(
     <div
       data-testid="playoff-bracket-backdrop"
       onClick={onDismiss}
@@ -322,7 +331,7 @@ function SeasonCompleteSplash({ championTeamId, teams, onProceed, league, superB
     recap = `Closed the year with a ${champ.ovr} OVR title run.`;
   }
 
-  return (
+  return renderModalLayer(
     // Opaque backdrop: nothing underneath (e.g. the Playoff Bracket or the
     // page) shows through or takes pointer input. The bottom padding keeps the
     // dialog, and so its footer, well clear of the screen edge and of anything

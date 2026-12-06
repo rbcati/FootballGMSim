@@ -64,6 +64,7 @@ describe('Playoff Bracket focus management and modal ownership', () => {
     opener.focus();
     fireEvent.click(opener); // phase → playoffs: the bracket opens
     expect(bracket()).not.toBeNull();
+    expect(screen.getByTestId('playoff-bracket-backdrop').parentElement, 'portaled into <body>').toBe(document.body);
     expect(document.activeElement).toBe(letsGo());
     for (let i = 0; i < 6; i += 1) {
       tab(i % 2 === 0);

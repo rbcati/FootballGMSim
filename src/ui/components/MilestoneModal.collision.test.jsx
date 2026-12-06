@@ -63,6 +63,9 @@ describe('Season Complete vs Playoff Bracket', () => {
     const backdrop = screen.getByTestId('season-complete-backdrop');
     // Opaque at both levels: nothing underneath shows through.
     expect(backdrop.style.backgroundColor).toBe('rgb(6, 8, 13)');
+    // Rendered into <body>: no app ancestor (e.g. one left with a transform)
+    // can become its containing block or stacking context.
+    expect(backdrop.parentElement).toBe(document.body);
     expect(backdrop.style.position).toBe('fixed');
     expect(backdrop.contains(dialog)).toBe(true);
     expect(dialog.style.backgroundColor).toBe('rgb(11, 16, 24)');
