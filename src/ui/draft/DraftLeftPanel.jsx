@@ -114,6 +114,7 @@ export function DraftLeftPanel({
                   <span style={{ minWidth: 24, textAlign: "center", fontSize: "var(--text-xs)", color: "var(--text-subtle)" }}>{pk.overall}</span>
                   <span style={{ flex: 1, fontSize: "var(--text-xs)", color: pk.isUser ? "var(--accent)" : "var(--text)", fontWeight: pk.isUser ? 700 : 400 }}>
                     {pk.teamAbbr}{pk.isUser && <span style={{ marginLeft: 4 }}>★</span>}
+                    {pk.originalTeamAbbr && <span style={{ marginLeft: 4, color: "var(--text-subtle)", fontWeight: 400 }}>via {pk.originalTeamAbbr}</span>}
                   </span>
                   <span style={{ fontSize: "var(--text-xs)", color: "var(--text-subtle)" }}>R{pk.round}{pk.isCompensatory ? " · COMP" : ""}</span>
                 </div>

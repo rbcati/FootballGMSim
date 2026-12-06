@@ -51,6 +51,8 @@ export function normalizeDraftPickRow(rawTx, ctx = {}) {
   const overall = d.overall != null ? num(d.overall) : null;
   const round = d.round != null ? num(d.round) : null;
   const pickInRound = d.pickInRound != null ? num(d.pickInRound) : null;
+  const originalTeamId = teamIdOrNull(d.originalTeamId);
+  const viaTeamId = originalTeamId !== null && originalTeamId !== draftTeamId ? originalTeamId : null;
   let originalPickLabel = '';
   if (overall > 0) originalPickLabel = `#${overall}`;
   else if (round > 0) originalPickLabel = `R${round}${pickInRound > 0 ? ` · ${pickInRound}` : ''}`;
@@ -67,6 +69,10 @@ export function normalizeDraftPickRow(rawTx, ctx = {}) {
     originalPickLabel: originalPickLabel || null,
     seasonId: rawTx?.seasonId != null ? str(rawTx.seasonId) : null,
     _originalTeamId: d.originalTeamId != null ? num(d.originalTeamId) : null,
+    // Provenance for a traded pick: the team it originated from ("via BUF").
+    pickId: d.pickId != null ? str(d.pickId) : null,
+    viaTeamId: viaTeamId,
+    viaTeamAbbr: viaTeamId !== null ? (teamAbbrFromCtx(viaTeamId, ctx) || null) : null,
   };
 }
 
@@ -208,6 +214,11 @@ export function mergePlayerFieldFallbackPicks(draftYear, players, existingPlayer
         ? `#${num(p?.draftOverall ?? p?.draftOverallPick)}`
         : (num(p?.draftRound) > 0 ? `R${num(p?.draftRound)}` : null),
       seasonId: null,
+      pickId: p?.draftPickId != null ? str(p.draftPickId) : null,
+      viaTeamId: teamIdOrNull(p?.draftOriginalTeamId) !== null && teamIdOrNull(p?.draftOriginalTeamId) !== tid
+        ? teamIdOrNull(p.draftOriginalTeamId) : null,
+      viaTeamAbbr: teamIdOrNull(p?.draftOriginalTeamId) !== null && teamIdOrNull(p?.draftOriginalTeamId) !== tid
+        ? (teamAbbrFromCtx(p.draftOriginalTeamId, ctx) || null) : null,
       _fromPlayerFields: true,
     });
   }
@@ -482,6 +493,9 @@ export function buildDraftClassModel(input) {
       pickInRound: p.pickInRound,
       overall: p.overall,
       originalPickLabel: p.originalPickLabel,
+      pickId: p.pickId ?? null,
+      viaTeamId: p.viaTeamId ?? null,
+      viaTeamAbbr: p.viaTeamAbbr ?? null,
       currentTeamId: p.currentTeamId,
       currentTeamAbbr: p.currentTeamAbbr,
       careerSummary: p.careerSummary,
