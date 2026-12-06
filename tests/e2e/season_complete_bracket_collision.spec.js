@@ -83,6 +83,8 @@ function measure(page) {
       vh: window.innerHeight,
       pageScrollY: window.scrollY,
       pageScrollX: window.scrollX,
+      docHeight: document.documentElement.scrollHeight,
+      docMaxScrollY: document.documentElement.scrollHeight - window.innerHeight,
       dialog: r(dialog),
       body: r(body),
       footer: r(footer),
@@ -100,10 +102,25 @@ function measure(page) {
 
 // Where the page was scrolled when Season Complete opened: reaching Proceed
 // must never require scrolling the page from there.
-let pageScrollBaseline = 0;
+let pageScrollBaseline = { y: 0, height: 0 };
+
+/**
+ * Nothing scrolled the page. The dashboard behind the backdrop can still
+ * reflow on its own after the phase change (e.g. a 50px element above the fold
+ * collapsing), and Chrome's scroll anchoring then shifts scrollY by exactly the
+ * document's height change; or the browser clamps scrollY when the page can no
+ * longer scroll that far. Those are not scrolls; any other change in scrollY is.
+ */
+function expectPageNotScrolled(m, label) {
+  const dy = m.pageScrollY - pageScrollBaseline.y;
+  const dHeight = m.docHeight - pageScrollBaseline.height;
+  const anchored = dy !== 0 && dy === dHeight;
+  const clamped = dy < 0 && m.pageScrollY === m.docMaxScrollY;
+  expect(dy === 0 || anchored || clamped, `${label}: the page itself is not scrolled ${JSON.stringify({ baseline: pageScrollBaseline, now: { y: m.pageScrollY, height: m.docHeight, max: m.docMaxScrollY } })}`).toBe(true);
+}
 
 function expectProceedFullyVisible(m, label) {
-  expect(m.pageScrollY, `${label}: the page itself is not scrolled`).toBe(pageScrollBaseline);
+  expectPageNotScrolled(m, label);
   expect(m.pageScrollX, `${label}: no horizontal page scroll`).toBe(0);
   expect(m.proceed.left, `${label}: Proceed not clipped left`).toBeGreaterThanOrEqual(0);
   expect(m.proceed.right, `${label}: Proceed not clipped right`).toBeLessThanOrEqual(m.vw);
@@ -146,7 +163,7 @@ async function scrollBodyToEnd(page, opened) {
   }, { timeout: 15_000, intervals: [250] }).toBeLessThanOrEqual(2);
   const after = await measure(page);
   expect(after.bodyScroll.top + after.bodyScroll.client, 'body scrolled to its end').toBeGreaterThanOrEqual(after.bodyScroll.height - 2);
-  expect(after.pageScrollY, 'scrolling the body does not scroll the page').toBe(pageScrollBaseline);
+  expectPageNotScrolled(after, 'scrolling the body does not scroll the page');
   // The footer and the dialog do not move, and Proceed keeps its place in the
   // footer. (Its bounding box alone can shift by the 1-2px hover/press lift the
   // shared .btn styles apply, which is not a layout change.)
@@ -195,7 +212,7 @@ for (const vp of VIEWPORTS) {
       await expect(page.getByRole('dialog', { name: 'Playoff Bracket' })).toHaveCount(0);
       expect(await page.getByRole('dialog', { name: 'Season Complete' }).count()).toBe(1);
 
-      pageScrollBaseline = await page.evaluate(() => window.scrollY);
+      pageScrollBaseline = await page.evaluate(() => ({ y: window.scrollY, height: document.documentElement.scrollHeight }));
       const placement = await page.getByTestId('season-complete-backdrop').evaluate((el) => ({ top: el.getBoundingClientRect().top, left: el.getBoundingClientRect().left, parentIsBody: el.parentElement === document.body }));
       expect(placement.parentIsBody, 'Season Complete rendered into <body>').toBe(true);
       expect([placement.top, placement.left], 'backdrop pinned to the viewport, whatever the page scroll').toEqual([0, 0]);
