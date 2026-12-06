@@ -57,6 +57,39 @@ describe('Season Complete vs Playoff Bracket', () => {
     expect(bracketButton()).toBeNull();
   });
 
+  it('keeps the bracket (and focus in it) between the phase change and the champion, then hands over to Season Complete', () => {
+    const behind = document.createElement('button');
+    behind.textContent = 'Sim';
+    behind.setAttribute('data-focus-target', 'sim-menu');
+    document.body.appendChild(behind);
+    const focusedBehind = [];
+    const onFocusIn = (e) => { if (!e.target.closest('[aria-modal="true"]')) focusedBehind.push(e.target); };
+    document.addEventListener('focusin', onFocusIn);
+    try {
+      const { rerender } = render(<MilestoneModal league={league()} />);
+      expect(document.activeElement).toBe(bracketButton());
+      // The worker reports offseason_resign first, the champion ~0.7s later.
+      rerender(<MilestoneModal league={league({ phase: 'offseason_resign', championTeamId: null })} />);
+      expect(bracketButton(), 'bracket waits for Season Complete').not.toBeNull();
+      expect(document.activeElement).toBe(bracketButton());
+      rerender(<MilestoneModal league={league({ phase: 'offseason_resign', championTeamId: 1 })} />);
+      expect(seasonComplete()).not.toBeNull();
+      expect(bracketButton()).toBeNull();
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: /Proceed to Offseason/ }));
+      expect(focusedBehind, 'nothing behind the modals took focus').toEqual([]);
+    } finally {
+      document.removeEventListener('focusin', onFocusIn);
+      behind.remove();
+    }
+  });
+
+  it('closes the bracket at the phase change when Season Complete was already dismissed for the season', () => {
+    localStorage.setItem(seasonCompleteDismissalKey('lg_bracket', 2026), '1');
+    const { rerender } = render(<MilestoneModal league={league()} />);
+    rerender(<MilestoneModal league={league({ phase: 'offseason_resign', championTeamId: null })} />);
+    expect(bracketButton()).toBeNull();
+  });
+
   it('has an opaque backdrop and dialog, a scrolling body and a pinned footer with a focused Proceed', () => {
     render(<MilestoneModal league={league({ phase: 'offseason_resign', championTeamId: 1 })} />);
     const dialog = seasonComplete();

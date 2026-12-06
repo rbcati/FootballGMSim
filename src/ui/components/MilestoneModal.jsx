@@ -681,10 +681,16 @@ export default function MilestoneModal({
 
   // The bracket belongs to the playoffs. When the phase moves on (e.g. Sim to
   // Offseason finishes with the bracket still open) it closes, so the Season
-  // Complete splash owns the screen alone.
+  // Complete splash owns the screen alone. The worker reports the re-signing
+  // phase before the champion; while the splash is still due, the bracket
+  // stays up until the splash replaces it, so focus never drops behind the
+  // modals in that gap (it would land on the page, then jump to the splash).
+  const seasonCompleteDue = league?.phase === "offseason_resign"
+    && sessionSeasonKey !== shownSeasonKey
+    && !isDismissed(seasonCompleteKey);
   useEffect(() => {
-    if (showPlayoffs && league?.phase && league.phase !== "playoffs") setShowPlayoffs(false);
-  }, [league?.phase, showPlayoffs]);
+    if (showPlayoffs && league?.phase && league.phase !== "playoffs" && !seasonCompleteDue) setShowPlayoffs(false);
+  }, [league?.phase, showPlayoffs, seasonCompleteDue]);
   // Season Complete is exclusive: opening it closes the bracket.
   useEffect(() => {
     if (showChampion && showPlayoffs) setShowPlayoffs(false);
