@@ -10,10 +10,12 @@
  * viewport, and kept clear of the primary CTA.
  *
  * Closes on Escape (focus returns to the trigger), outside pointerdown, item
- * selection, tab change and phase change. ArrowUp/ArrowDown/Home/End move between items.
+ * selection, tab change, phase change and when a modal layer opens; it does not
+ * open while one owns the screen. ArrowUp/ArrowDown/Home/End move between items.
  */
 
-import React, { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { canLaunchFrom, getModalLayersVersion, isModalLayerActive, subscribeModalLayers } from "../utils/modalLayers.js";
 import { createPortal } from "react-dom";
 
 const VIEWPORT_MARGIN = 8;
@@ -168,15 +170,25 @@ export default function HeaderSpeedMenu({
     }
   };
 
+  // A background control: while a modal layer (Playoff Bracket, Season
+  // Complete, …) owns the screen the menu neither opens nor launches anything,
+  // and an open menu closes when such a layer appears.
+  const modalLayersVersion = useSyncExternalStore(subscribeModalLayers, getModalLayersVersion, getModalLayersVersion);
+  useEffect(() => {
+    if (open && isModalLayerActive()) setOpen(false);
+  }, [open, modalLayersVersion]);
+  const canOpen = () => canLaunchFrom(triggerRef.current);
+
   const onTriggerKeyDown = (event) => {
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
-      setOpen(true);
+      if (canOpen()) setOpen(true);
     }
   };
 
   const selectSim = (item) => {
     if (item.disabled) return;
+    if (!canLaunchFrom(menuRef.current)) return;
     close({ restoreFocus: true });
     onSimItem?.(item);
   };
@@ -268,7 +280,7 @@ export default function HeaderSpeedMenu({
         aria-haspopup="menu"
         aria-expanded={open}
         aria-controls={open ? menuId : undefined}
-        onClick={() => setOpen((prev) => !prev)}
+        onClick={() => setOpen((prev) => (prev ? false : canOpen()))}
         onKeyDown={onTriggerKeyDown}
       >
         <span aria-hidden="true">{triggerLabel}</span>

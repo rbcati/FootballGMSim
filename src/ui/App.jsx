@@ -45,6 +45,7 @@ import LeagueDashboard     from './components/LeagueDashboard.jsx';
 import LiveGame            from './components/LiveGame.jsx';
 import LiveGameView        from './components/LiveGameView.jsx';
 import PostGameScreen, { buildPostGameArchivePayload } from './components/PostGameScreen.jsx';
+import { isModalLayerActive } from './utils/modalLayers.js';
 import PostGameSummary    from './components/PostGameSummary.jsx';
 import SaveSlotManager     from './components/SaveSlotManager.jsx';
 import NewLeagueSetup      from './components/NewLeagueSetup.jsx';
@@ -641,6 +642,11 @@ function AppContent() {
 
   const handleRequestSimToPhase = useCallback((targetPhase) => {
     if (busy || simulating || advancingRef.current || isBatchSimBlocking) return;
+    // The confirmation is a page-level surface launched from page controls
+    // (the header speed menu). While a modal layer owns the screen those
+    // controls are blocked, so the request is refused rather than opening a
+    // confirmation underneath the modal.
+    if (isModalLayerActive()) return;
     setSimConfirmTarget(targetPhase);
   }, [busy, simulating, isBatchSimBlocking]);
 
@@ -830,6 +836,9 @@ function AppContent() {
       if (['INPUT','TEXTAREA','SELECT','BUTTON'].includes(tag)) return;
       // Skip if any modal/overlay is open (postGame, skipSummary, userGamePrompt, etc.)
       if (postGameResult || skipGameSummary || promptUserGame || userGameLogs) return;
+      // …or a modal layer (Playoff Bracket, Season Complete, GM briefing) owns
+      // the screen, or the key was already handled inside one.
+      if (e.defaultPrevented || isModalLayerActive()) return;
       // Skip if not in an active league
       if (!league) return;
 
