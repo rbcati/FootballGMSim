@@ -322,7 +322,7 @@ export async function simulateSingleWeek(page, options = {}) {
     (baseline) => {
       const week = window?.state?.league?.week ?? baseline;
       const phase = window?.state?.league?.phase;
-      return week > baseline || phase === 'offseason' || phase === 'free_agency' || phase === 'draft';
+      return week > baseline || phase === 'offseason_resign' || phase === 'offseason' || phase === 'free_agency' || phase === 'draft';
     },
     startWeek,
     { timeout: 90000 },

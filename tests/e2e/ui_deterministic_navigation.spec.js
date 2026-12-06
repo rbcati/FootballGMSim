@@ -101,7 +101,7 @@ test.describe('5-section navigation map', () => {
         const boundary = content(page).locator(`[data-tab-boundary="${BOUNDARY[tab] ?? tab}"]`).first();
         await expect(boundary, `${tab} renders its ${BOUNDARY[tab] ?? tab} block`).toHaveCount(1);
         await expect(page.getByText(/encountered a render error/)).toHaveCount(0);
-        expect((await content(page).innerText()).trim().length, `${tab} rendered content`).toBeGreaterThan(0);
+        await expect.poll(async () => (await content(page).innerText()).trim().length, { message: `${tab} rendered content` }).toBeGreaterThan(0);
         await closeOverlays(page);
       }
     }
@@ -565,6 +565,8 @@ for (const vp of JOURNEY_VIEWPORTS) {
 
       // ── Sim menu → Sim to Playoffs → Sim anyway, from the Roster tab. ──
       await press(page.getByTestId(touch ? 'mobile-nav-roster' : NAV_TEST_IDS.roster));
+      await expect(content(page)).toHaveAttribute('data-active-section', 'roster');
+      const simTab = await activeTab(page);
       const cta = page.getByTestId('header-primary-cta');
       const trigger = page.getByTestId('header-speed-trigger');
       if (touch) { await expectTapTarget(cta, 'header CTA'); await expectTapTarget(trigger, 'Sim trigger'); }
@@ -580,7 +582,8 @@ for (const vp of JOURNEY_VIEWPORTS) {
       await expect(go, 'bracket opens on its own').toBeVisible({ timeout: 60_000 });
       await press(go);
       await expect(go).toHaveCount(0);
-      await expect(content(page), 'the sim did not move the tab').toHaveAttribute('data-active-tab', 'Roster');
+      await expect(content(page), 'the sim did not move the tab').toHaveAttribute('data-active-tab', simTab);
+      await expect(content(page)).toHaveAttribute('data-active-section', 'roster');
       if (!touch) {
         const f = await page.evaluate(() => document.activeElement?.dataset?.testid ?? document.activeElement?.tagName);
         expect(f, 'focus returns to the Sim trigger after the bracket').toBe('header-speed-trigger');
