@@ -23,9 +23,11 @@
  * - Compensatory picks are not in the draft order; each is slotted by its own
  *   id at the end of its round.
  *
- * Every board slot carries `id` = `inventoryPickId` = the inventory record id,
- * `teamId` = `currentOwner` (the drafting franchise) and `originalTeamId`
- * (provenance, e.g. "via BUF").
+ * Every board slot carries `inventoryPickId` = the inventory record id (its
+ * canonical identity), `teamId` = `currentOwner` (the drafting franchise) and
+ * `originalTeamId` (provenance, e.g. "via BUF"). The slot's own `id` keeps its
+ * established form (`${season}-${round}-${originalTeam}-${pickInRound}` for
+ * regular slots, the pick id for compensatory ones).
  */
 
 export class DraftPickInventoryError extends Error {
@@ -249,7 +251,12 @@ export function resolveDraftSlotsFromInventory({ teams = [], season, rounds, dra
     const owner = resolvePickOwner(row.pick, row.holderTeamId);
     const original = resolvePickOriginalTeam(row.pick, row.holderTeamId);
     return {
-      id: row.pickId,
+      // Board slot id: the established `${season}-${round}-${team}-${n}` form
+      // for regular slots, the pick's own id for compensatory slots (as
+      // before). Pick identity is `inventoryPickId`; match on that.
+      id: row.pick?.isCompensatory
+        ? row.pickId
+        : `${season}-${round}-${teamIdOf(original)}-${pickInRound}`,
       inventoryPickId: row.pickId,
       season: Number(season),
       overall,

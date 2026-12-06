@@ -1813,7 +1813,9 @@ function syncActiveDraftSlotOwners(pickIds = [], toTeamId) {
   const ids = new Set(pickIds.map(String));
   let changed = false;
   for (const slot of draftState.picks) {
-    const slotPickId = String(slot?.inventoryPickId ?? slot?.id);
+    // Slots from before inventory ids were stored only match compensatory
+    // picks (whose slot id was always the pick id).
+    const slotPickId = String(slot?.inventoryPickId ?? (slot?.isCompensatory ? slot?.id : ''));
     if (!ids.has(slotPickId) || slot.playerId != null) continue;
     slot.teamId = toTeamId;
     slot.currentOwner = toTeamId;
@@ -9251,7 +9253,7 @@ function evaluateDraftBoardQbProtection(teamId, outgoingPickIds = []) {
   const draftState = meta.draftState;
   const idxNow = Number(draftState.currentPickIndex ?? 0);
   const pickLeverage = targetPicks.some((pk) => {
-    const idx = draftState.picks.findIndex((row) => String(row?.id) === String(pk?.id));
+    const idx = draftState.picks.findIndex((row) => String(row?.inventoryPickId ?? row?.id) === String(pk?.id));
     return idx >= idxNow && idx <= (idxNow + 7);
   });
   const inRange = targetPicks.some((pk) => Number(pk?.round ?? 99) <= 2);
@@ -10749,7 +10751,7 @@ async function logDraftPickTransaction(meta, pickSlot, playerIdResolved) {
         pickInRound: pickSlot.pickInRound ?? null,
         // Pick identity and provenance: the inventory pick id, the team that
         // owned and used it (teamId above) and the team it originated from.
-        pickId: pickSlot.inventoryPickId ?? pickSlot.id ?? null,
+        pickId: pickSlot.inventoryPickId ?? (pickSlot.isCompensatory ? pickSlot.id : null) ?? null,
         originalTeamId: pickSlot.originalTeamId ?? pickSlot.teamId ?? null,
         isCompensatory: !!pickSlot.isCompensatory,
         draftYear: Number(meta?.year ?? 0) || null,

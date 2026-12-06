@@ -46,11 +46,12 @@ describe('resolveDraftSlotsFromInventory', () => {
 
     expect(slots).toHaveLength(8);
     expect(slots.map((s) => s.overall)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
-    expect(slots[1]).toMatchObject({ id: 'p-2-1', inventoryPickId: 'p-2-1', round: 1, pickInRound: 2, teamId: 0, currentOwner: 0, originalTeamId: 2, isTraded: true });
-    expect(slots[3]).toMatchObject({ id: 'p-0-1', teamId: 0, originalTeamId: 0, isTraded: false });
+    expect(slots[1]).toMatchObject({ id: '2030-1-2-2', inventoryPickId: 'p-2-1', round: 1, pickInRound: 2, teamId: 0, currentOwner: 0, originalTeamId: 2, isTraded: true });
+    expect(slots[3]).toMatchObject({ id: '2030-1-0-4', inventoryPickId: 'p-0-1', teamId: 0, originalTeamId: 0, isTraded: false });
     expect(slots.filter((s) => s.round === 1 && s.teamId === 0)).toHaveLength(2);
     expect(slots.some((s) => s.round === 1 && s.teamId === 2)).toBe(false);
     expect(new Set(slots.map((s) => s.id)).size).toBe(8);
+    expect(new Set(slots.map((s) => s.inventoryPickId)).size).toBe(8);
     expect(audit).toMatchObject({ inventoryCount: 8, slotCount: 8, tradedSlotCount: 1, voided: [] });
   });
 
@@ -82,7 +83,7 @@ describe('resolveDraftSlotsFromInventory', () => {
     const teams = league(['opaque-a', 'opaque-b'], 1);
     trade(teams, 'p-opaque-a-1', 'opaque-b');
     const { slots } = resolveDraftSlotsFromInventory({ teams, season: SEASON, rounds: 1, draftOrder: ['opaque-a', 'opaque-b'] });
-    expect(slots.map((s) => [s.id, s.teamId, s.originalTeamId])).toEqual([
+    expect(slots.map((s) => [s.inventoryPickId, s.teamId, s.originalTeamId])).toEqual([
       ['p-opaque-a-1', 'opaque-b', 'opaque-a'],
       ['p-opaque-b-1', 'opaque-b', 'opaque-b'],
     ]);

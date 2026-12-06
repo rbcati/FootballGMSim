@@ -109,7 +109,7 @@ function expectBoardMatchesInventory(inventory, slots) {
   const seen = new Set();
   for (const slot of slots) {
     const id = String(slot.inventoryPickId);
-    expect(String(slot.id)).toBe(id);
+    expect(String(slot.id)).toBe(slot.isCompensatory ? id : `${slot.season}-${slot.round}-${slot.originalTeamId}-${slot.pickInRound}`);
     expect(seen.has(id), `slot id ${id} used twice`).toBe(false);
     seen.add(id);
     const rec = inventory.get(id);
@@ -194,14 +194,14 @@ describe.sequential('draft board honours traded pick ownership', () => {
     expectBoardMatchesInventory(preDraftInventory, ds.picks);
     expect(ds.inventoryAudit).toMatchObject({ slotCount: preDraftInventory.size, voided: [], generatedPickCount: 0 });
 
-    const tradedSlot = ds.picks.find((s) => String(s.id) === trade.pickId);
+    const tradedSlot = ds.picks.find((s) => String(s.inventoryPickId) === trade.pickId);
     expect(tradedSlot).toMatchObject({ teamId: USER, currentOwner: USER, originalTeamId: SELLER, round: 1, isTraded: true });
     const userRound1 = ds.picks.filter((s) => s.round === 1 && s.teamId === USER);
     expect(userRound1).toHaveLength(2);
     expect(ds.picks.filter((s) => s.round === 1 && s.teamId === SELLER)).toHaveLength(0);
     // Picks the user traded away draft for the seller now.
     for (const gaveId of trade.gaveIds) {
-      const slot = ds.picks.find((s) => String(s.id) === gaveId);
+      const slot = ds.picks.find((s) => String(s.inventoryPickId) === gaveId);
       if (slot) expect(slot).toMatchObject({ teamId: SELLER, originalTeamId: USER });
     }
     // The draft room shows the provenance.
@@ -225,20 +225,20 @@ describe.sequential('draft board honours traded pick ownership', () => {
         .sort((a, b) => (b.ovr ?? 0) - (a.ovr ?? 0))[0];
       const res = await dispatchWorker(toWorker.MAKE_DRAFT_PICK, { playerId: prospect.id }, { timeoutMs: 180000 });
       expect(res.type).toBe(toUI.DRAFT_STATE);
-      if (String(slot.id) === trade.pickId) chosen = { id: prospect.id, name: prospect.name };
+      if (String(slot.inventoryPickId) === trade.pickId) chosen = { id: prospect.id, name: prospect.name };
     }
     expect(chosen).toBeTruthy();
-    const made = cache.getMeta().draftState.picks.find((s) => String(s.id) === trade.pickId);
+    const made = cache.getMeta().draftState.picks.find((s) => String(s.inventoryPickId) === trade.pickId);
     expect(made).toMatchObject({ teamId: USER, originalTeamId: SELLER, playerId: chosen.id, playerName: chosen.name });
     expect(cache.getPlayer(chosen.id)).toMatchObject({ teamId: USER, draftTeamId: USER, draftOriginalTeamId: SELLER });
 
     const seasonId = cache.getMeta().currentSeasonId;
     await dispatchWorker(toWorker.SAVE_NOW);
-    expect((await Meta.load())?.draftState?.picks?.find((s) => String(s.id) === trade.pickId)?.playerId).toBe(chosen.id);
+    expect((await Meta.load())?.draftState?.picks?.find((s) => String(s.inventoryPickId) === trade.pickId)?.playerId).toBe(chosen.id);
     await dispatchWorker(toWorker.LOAD_SAVE, { leagueId });
     expect(cache.getMeta().phase).toBe('draft');
     const reloaded = cache.getMeta().draftState;
-    expect(reloaded.picks.find((s) => String(s.id) === trade.pickId)).toMatchObject({ teamId: USER, originalTeamId: SELLER, playerId: chosen.id, playerName: chosen.name });
+    expect(reloaded.picks.find((s) => String(s.inventoryPickId) === trade.pickId)).toMatchObject({ teamId: USER, originalTeamId: SELLER, playerId: chosen.id, playerName: chosen.name });
     expect(cache.getTeam(USER).picks.find((pk) => String(pk.id) === trade.pickId)).toMatchObject({ currentOwner: USER, originalOwner: SELLER });
     await expectTradedPickAttribution({ trade, seasonId, draftYear: season });
     expect(workerErrors).toEqual([]);
@@ -269,7 +269,7 @@ describe.sequential('draft board honours traded pick ownership', () => {
     const started = await dispatchWorker(toWorker.START_DRAFT, {}, { timeoutMs: 180000 });
     expect(started.type).toBe(toUI.DRAFT_STATE);
     const ds = cache.getMeta().draftState;
-    expect(ds.picks.find((sl) => String(sl.id) === String(moved.id))).toMatchObject({ teamId: 12, originalTeamId: 11, isTraded: true });
+    expect(ds.picks.find((sl) => String(sl.inventoryPickId) === String(moved.id))).toMatchObject({ teamId: 12, originalTeamId: 11, isTraded: true });
     expect(ds.inventoryAudit.ownerFieldRepairs).toEqual([{ pickId: String(moved.id), holderTeamId: 12, currentOwner: 11 }]);
     expect(cache.getTeam(12).picks.find((pk) => pk.id === moved.id).currentOwner).toBe(12);
     expectBoardMatchesInventory(seasonInventory(season), ds.picks);
