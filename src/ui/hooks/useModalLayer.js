@@ -41,7 +41,7 @@ export default function useModalLayer(ref, {
     if (!open) return undefined;
     const node = ref.current;
     const opener = resolveOpener(node);
-    pushModalLayer({ id, getNode: () => ref.current, baseZIndex, opener });
+    pushModalLayer({ id, getNode: () => ref.current, baseZIndex, opener, getOnEscape: () => onEscapeRef.current });
     if (node && !node.contains(document.activeElement)) {
       const target = initialFocusRef?.current ?? getTabbables(node)[0] ?? node;
       target.focus({ preventScroll: true });

@@ -205,4 +205,57 @@ describe('useModalLayer', () => {
     expect(screen.queryByRole('dialog', { name: 'Lower' }), 'Escape closes only the top layer').not.toBeNull();
     expect(document.activeElement, 'focus returns to the opener in the lower layer').toBe(btn('Open upper'));
   });
+
+  it('keys pressed with focus outside every layer still go to the top layer', () => {
+    function Stray() {
+      const [lower, setLower] = useState(true);
+      const [upper, setUpper] = useState(true);
+      return (
+        <div>
+          {lower && (
+            <Layer label="Lower" onEscape={() => setLower(false)}>
+              <button type="button">Lower button</button>
+            </Layer>
+          )}
+          {upper && (
+            <Layer label="Upper" onEscape={() => setUpper(false)}>
+              <button type="button">Upper button</button>
+            </Layer>
+          )}
+        </div>
+      );
+    }
+    render(<Stray />);
+    act(() => document.activeElement.blur());
+    expect(document.activeElement).toBe(document.body);
+    // Tab from <body> lands inside the top layer, not the background.
+    fireEvent.keyDown(document.body, { key: 'Tab' });
+    expect(document.activeElement).toBe(btn('Upper button'));
+    act(() => document.activeElement.blur());
+    // Escape from <body> (or the document) dismisses only the top layer.
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.queryByRole('dialog', { name: 'Upper' })).toBeNull();
+    expect(screen.queryByRole('dialog', { name: 'Lower' })).not.toBeNull();
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    expect(screen.queryByRole('dialog', { name: 'Lower' })).toBeNull();
+    expect(isModalLayerActive()).toBe(false);
+  });
+
+  it('a layer without an Escape exit ignores Escape from anywhere', () => {
+    function NoEscape() {
+      const ref = useRef(null);
+      const layer = useModalLayer(ref);
+      return (
+        <div ref={ref} role="dialog" aria-label="Locked" tabIndex={-1} onKeyDown={layer.onKeyDown}>
+          <button type="button">Only</button>
+        </div>
+      );
+    }
+    render(<NoEscape />);
+    fireEvent.keyDown(document.activeElement, { key: 'Escape' });
+    act(() => document.activeElement.blur());
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.queryByRole('dialog', { name: 'Locked' })).not.toBeNull();
+    expect(isModalLayerActive()).toBe(true);
+  });
 });

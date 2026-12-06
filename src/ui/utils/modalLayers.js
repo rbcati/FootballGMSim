@@ -18,7 +18,7 @@
  * top layer.
  */
 
-const layers = []; // { id, getNode, baseZIndex, opener, lastFocused }
+const layers = []; // { id, getNode, baseZIndex, opener, lastFocused, getOnEscape }
 const listeners = new Set();
 let version = 0;
 
@@ -162,16 +162,46 @@ function onFocusIn(event) {
   focusInto(top);
 }
 
+// Keys pressed while focus is outside every layer (on <body>, e.g. after the
+// focused control was removed) still belong to the top layer: Tab moves focus
+// into it and Escape dismisses it when it allows that. Keys from inside a layer
+// are handled by that layer's own onKeyDown, so a lower layer never acts.
+function onStrayKeyDown(event) {
+  if (event.defaultPrevented) return;
+  if (event.key !== 'Tab' && event.key !== 'Escape') return;
+  const target = event.target;
+  const insideLayer = target instanceof Node && layers.some((entry) => entry.getNode()?.contains(target));
+  if (insideLayer) return;
+  const top = topEntry();
+  if (!top) return;
+  if (event.key === 'Tab') {
+    event.preventDefault();
+    focusInto(top);
+    return;
+  }
+  const onEscape = top.getOnEscape?.();
+  if (typeof onEscape === 'function') {
+    event.preventDefault();
+    onEscape();
+  }
+}
+
 function syncFocusGuard(wasActive) {
   if (typeof document === 'undefined') return;
   const active = layers.length > 0;
-  if (active && !wasActive) document.addEventListener('focusin', onFocusIn, true);
-  if (!active && wasActive) document.removeEventListener('focusin', onFocusIn, true);
+  if (active && !wasActive) {
+    document.addEventListener('focusin', onFocusIn, true);
+    document.addEventListener('keydown', onStrayKeyDown);
+  }
+  if (!active && wasActive) {
+    document.removeEventListener('focusin', onFocusIn, true);
+    document.removeEventListener('keydown', onStrayKeyDown);
+  }
 }
 
-export function pushModalLayer({ id, getNode, baseZIndex = 10000, opener = null }) {
+export function pushModalLayer({ id, getNode, baseZIndex = 10000, opener = null, getOnEscape = null }) {
   const wasActive = layers.length > 0;
-  layers.push({ id, getNode, baseZIndex, opener, lastFocused: null });
+  layers.push({ id, getNode, baseZIndex, opener, lastFocused: null, getOnEscape });
   syncFocusGuard(wasActive);
   emit();
 }
