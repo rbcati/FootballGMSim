@@ -1,8 +1,10 @@
 import { describe, it, expect } from 'vitest';
 import {
   DraftPickInventoryError,
+  applyPickOwnershipRepairs,
   buildUngeneratedRegularPicks,
-  findOwnerFieldMismatches,
+  findPickOwnershipRepairs,
+  resolvePickOwner,
   resolveDraftSlotsFromInventory,
   verifyDraftSlotConservation,
 } from '../draftPickInventory.js';
@@ -128,11 +130,54 @@ describe('resolveDraftSlotsFromInventory', () => {
 });
 
 describe('inventory repair helpers', () => {
-  it('finds records whose currentOwner was not rewritten when they moved', () => {
-    const teams = league();
-    teams[1].picks.push({ ...teams[0].picks[0] });
-    teams[0].picks.shift();
-    expect(findOwnerFieldMismatches(teams)).toEqual([{ pickId: 'p-0-1', holderTeamId: 1, currentOwner: 0 }]);
+  it('resolves a missing currentOwner to the holding team before originalOwner', () => {
+    expect(resolvePickOwner({ originalOwner: 4 }, 7)).toBe('7');
+    expect(resolvePickOwner({ originalOwner: 4, currentOwner: null }, 7)).toBe('7');
+    expect(resolvePickOwner({ originalOwner: 4, currentOwner: 5 }, 7)).toBe('5');
+    expect(resolvePickOwner({ originalOwner: 4 }, null)).toBe('4');
+  });
+
+  it('slots a legacy record without currentOwner for the team holding it', () => {
+    const teams = league([0, 1], 1);
+    // Legacy AI-to-AI move: record keyed by teamId, never given currentOwner.
+    const { currentOwner, ...legacy } = teams[0].picks[0];
+    teams[0].picks = [];
+    teams[1].picks.push({ ...legacy, currentTeamId: 1, teamId: 1 });
+    const { slots } = resolveDraftSlotsFromInventory({ teams, season: SEASON, rounds: 1, draftOrder: [0, 1] });
+    expect(slots[0]).toMatchObject({ inventoryPickId: 'p-0-1', teamId: 1, originalTeamId: 0, isTraded: true });
+  });
+
+  it('classifies legacy ownership records by the code path that produced them', () => {
+    const teams = league([0, 1, 2], 1);
+    const [a] = teams[0].picks;
+    teams[0].picks = [];
+    // AI-to-AI move without currentOwner rewrite (marker = holder).
+    teams[1].picks.push({ ...a, currentTeamId: 1, teamId: 1 });
+    // Commissioner reassignment in place: record left on team 2, owner says 0.
+    teams[2].picks[0] = { ...teams[2].picks[0], currentOwner: 0 };
+    // Record with no currentOwner at all.
+    const { currentOwner, ...bare } = teams[1].picks[0];
+    teams[1].picks[0] = bare;
+    expect(findPickOwnershipRepairs(teams)).toEqual([
+      { pickId: 'p-1-1', holderTeamId: 1, currentOwner: null, reason: 'missing_current_owner', resolvedOwner: 1 },
+      { pickId: 'p-0-1', holderTeamId: 1, currentOwner: 0, reason: 'stale_current_owner', resolvedOwner: 1 },
+      { pickId: 'p-2-1', holderTeamId: 2, currentOwner: 0, reason: 'unmoved_owner_reassignment', resolvedOwner: 0 },
+    ]);
+    const snapshot = JSON.stringify(teams);
+    const repaired = applyPickOwnershipRepairs(teams);
+    expect(JSON.stringify(teams)).toBe(snapshot); // inputs untouched
+    expect(repaired.teams[0].picks.map((pk) => [pk.id, pk.currentOwner])).toEqual([['p-2-1', 0]]);
+    expect(repaired.teams[1].picks.map((pk) => [pk.id, pk.currentOwner])).toEqual([['p-1-1', 1], ['p-0-1', 1]]);
+    expect(repaired.teams[2].picks).toEqual([]);
+    expect([...repaired.changedTeamIds].sort()).toEqual(['0', '1', '2']);
+    expect(findPickOwnershipRepairs(repaired.teams)).toEqual([]);
+  });
+
+  it('leaves a reassignment to a team outside the league for the resolver to reject', () => {
+    const teams = league([0, 1], 1);
+    teams[1].picks[0] = { ...teams[1].picks[0], currentOwner: 99 };
+    expect(findPickOwnershipRepairs(teams)).toEqual([]);
+    expectCode(() => resolveDraftSlotsFromInventory({ teams, season: SEASON, rounds: 1, draftOrder: [0, 1] }), 'pick_owner_mismatch');
   });
 
   it('generates only rounds no team has any regular record for', () => {

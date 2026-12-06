@@ -16,7 +16,7 @@ import 'fake-indexeddb/auto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { loadWorkerModule, dispatchWorker } from '../../src/testSupport/dynastySoakRunner.js';
 import { cache } from '../../src/db/cache.js';
-import { Meta, Transactions } from '../../src/db/index.js';
+import { Meta, Teams, Transactions } from '../../src/db/index.js';
 import { DEFAULT_TEAMS } from '../../src/data/default-teams.js';
 import { toWorker, toUI } from '../../src/worker/protocol.js';
 
@@ -244,9 +244,9 @@ describe.sequential('draft board honours traded pick ownership', () => {
     expect(workerErrors).toEqual([]);
   }, 900000);
 
-  it('Scenario C — START_DRAFT fails loudly on an ambiguous inventory and re-owns legacy AI-to-AI records', async () => {
+  it('Scenario C — START_DRAFT fails loudly on an ambiguous inventory; legacy ownership records keep their owner', async () => {
     workerErrors.length = 0;
-    await bootLeague('save_slot_5', 4613);
+    const leagueId = await bootLeague('save_slot_5', 4613);
     const season = Number(cache.getMeta().year);
     cache.setMeta({ phase: 'draft', draftState: null });
     const prospectsBefore = cache.getAllPlayers().filter((p) => p.status === 'draft_eligible').length;
@@ -260,19 +260,137 @@ describe.sequential('draft board honours traded pick ownership', () => {
     expect(cache.getAllPlayers().filter((p) => p.status === 'draft_eligible').length).toBe(prospectsBefore);
     cache.updateTeam(6, { picks: cache.getTeam(6).picks.filter((pk) => pk.id !== 'ambiguous-r1') });
 
-    // Older saves: the AI-to-AI path moved records without rewriting
-    // currentOwner. The holder (where every trade path puts the record) wins.
-    const moved = pickOf(11, season, 1);
-    cache.updateTeam(11, { picks: cache.getTeam(11).picks.filter((pk) => pk.id !== moved.id) });
-    cache.updateTeam(12, { picks: [...cache.getTeam(12).picks, { ...moved }] });
-    expect(moved.currentOwner).toBe(11);
+    const move = (pick, from, to, record) => {
+      cache.updateTeam(from, { picks: cache.getTeam(from).picks.filter((pk) => pk.id !== pick.id) });
+      cache.updateTeam(to, { picks: [...cache.getTeam(to).picks, record] });
+    };
+    // (1) Legacy AI-to-AI move: record pushed to the buyer with the engine's
+    //     currentTeamId/teamId marker but currentOwner still the seller.
+    const stale = pickOf(11, season, 1);
+    move(stale, 11, 12, { ...stale, currentTeamId: 12, teamId: 12 });
+    // (2) Legacy record with NO currentOwner, held by a team other than its
+    //     originalOwner (the AI-to-AI engine keys legacy records by teamId and
+    //     never adds currentOwner). The holding team keeps it.
+    const bare = pickOf(13, season, 2);
+    const { currentOwner: _dropped, ...bareRecord } = bare;
+    move(bare, 13, 14, { ...bareRecord, currentTeamId: 14, teamId: 14 });
+    expect(cache.getTeam(14).picks.find((pk) => pk.id === bare.id).currentOwner).toBeUndefined();
+    // (3) Commissioner reassignment now moves the record like a trade.
+    const reassigned = pickOf(15, season, 3);
+    cache.setMeta({ commissionerMode: true });
+    await dispatchWorker(toWorker.APPLY_COMMISSIONER_ACTIONS, { actions: [{ entityType: 'draftPick', entityId: reassigned.id, value: 16 }] });
+    expect(cache.getTeam(15).picks.some((pk) => pk.id === reassigned.id)).toBe(false);
+    expect(cache.getTeam(16).picks.find((pk) => pk.id === reassigned.id)).toMatchObject({ currentOwner: 16, originalOwner: 15 });
+    // (4) A legacy in-place commissioner edit (record never moved): the
+    //     explicit currentOwner wins and the record is moved to it.
+    const unmoved = pickOf(17, season, 4);
+    cache.updateTeam(17, { picks: cache.getTeam(17).picks.map((pk) => (pk.id === unmoved.id ? { ...pk, currentOwner: 18 } : pk)) });
+
     const started = await dispatchWorker(toWorker.START_DRAFT, {}, { timeoutMs: 180000 });
     expect(started.type).toBe(toUI.DRAFT_STATE);
     const ds = cache.getMeta().draftState;
-    expect(ds.picks.find((sl) => String(sl.inventoryPickId) === String(moved.id))).toMatchObject({ teamId: 12, originalTeamId: 11, isTraded: true });
-    expect(ds.inventoryAudit.ownerFieldRepairs).toEqual([{ pickId: String(moved.id), holderTeamId: 12, currentOwner: 11 }]);
-    expect(cache.getTeam(12).picks.find((pk) => pk.id === moved.id).currentOwner).toBe(12);
+    const slotOf = (pk) => ds.picks.find((sl) => String(sl.inventoryPickId) === String(pk.id));
+    expect(slotOf(stale)).toMatchObject({ teamId: 12, originalTeamId: 11, isTraded: true, round: 1 });
+    expect(slotOf(bare)).toMatchObject({ teamId: 14, originalTeamId: 13, isTraded: true, round: 2 });
+    expect(slotOf(reassigned)).toMatchObject({ teamId: 16, originalTeamId: 15, isTraded: true, round: 3 });
+    expect(slotOf(unmoved)).toMatchObject({ teamId: 18, originalTeamId: 17, isTraded: true, round: 4 });
+    expect(ds.inventoryAudit.ownerFieldRepairs).toEqual(expect.arrayContaining([
+      { pickId: String(stale.id), holderTeamId: 12, currentOwner: 11, reason: 'stale_current_owner', resolvedOwner: 12 },
+      { pickId: String(bare.id), holderTeamId: 14, currentOwner: null, reason: 'missing_current_owner', resolvedOwner: 14 },
+      { pickId: String(unmoved.id), holderTeamId: 17, currentOwner: 18, reason: 'unmoved_owner_reassignment', resolvedOwner: 18 },
+    ]));
+    expect(ds.inventoryAudit.ownerFieldRepairs).toHaveLength(3);
     expectBoardMatchesInventory(seasonInventory(season), ds.picks);
+
+    // The repairs are persisted: after a reload the holders still own them.
+    await dispatchWorker(toWorker.SAVE_NOW);
+    await dispatchWorker(toWorker.LOAD_SAVE, { leagueId });
+    const ownerOf = (pk) => cache.getAllTeams().filter((t) => t.picks.some((r) => r.id === pk.id))
+      .map((t) => [t.id, t.picks.find((r) => r.id === pk.id).currentOwner]);
+    expect(ownerOf(stale)).toEqual([[12, 12]]);
+    expect(ownerOf(bare)).toEqual([[14, 14]]);
+    expect(ownerOf(reassigned)).toEqual([[16, 16]]);
+    expect(ownerOf(unmoved)).toEqual([[18, 18]]);
+    expect(slotOf(bare)).toMatchObject({ teamId: 14 });
+    expect(cache.getMeta().draftState.picks.find((sl) => String(sl.inventoryPickId) === String(bare.id))).toMatchObject({ teamId: 14, originalTeamId: 13 });
+    expect(workerErrors).toEqual([]);
+  }, 600000);
+
+  it('Scenario D — a failed START_DRAFT with eligible compensatory awards changes nothing; a valid retry awards them once', async () => {
+    workerErrors.length = 0;
+    await bootLeague('save_slot_4', 5719);
+    const season = Number(cache.getMeta().year);
+    // Two qualifying departures from team 3 (no offsetting signing) are
+    // eligible for compensatory picks that START_DRAFT will award.
+    const movement = (playerId, aav, years, ovr) => ({
+      id: `comp-move-${playerId}`, playerId, playerName: `Departed ${playerId}`, pos: 'WR',
+      prevTeamId: 3, newTeamId: 8, aav, years, ovrAtDeparture: ovr,
+      contract: { yearsTotal: years, years, baseAnnual: aav, signingBonus: 0 },
+      qualifying: true, externalSigning: true, compSeason: season,
+    });
+    cache.setMeta({
+      phase: 'draft',
+      draftState: null,
+      offseasonFaMovements: [movement('dep-a', 20, 4, 85), movement('dep-b', 3, 2, 70)],
+      compPicksGeneratedForSeason: [],
+      compPickAwardsHistory: [],
+    });
+    // Invalid inventory: a duplicate regular round-2 pick originating from team 5.
+    cache.updateTeam(9, { picks: [...cache.getTeam(9).picks, { id: 'dup-r2-5', season, round: 2, originalOwner: 5, currentOwner: 9, isCompensatory: false }] });
+    await dispatchWorker(toWorker.SAVE_NOW);
+
+    const capture = async () => JSON.parse(JSON.stringify({
+      cachePicks: cache.getAllTeams().map((t) => [t.id, t.picks]).sort((a, b) => a[0] - b[0]),
+      dbPicks: (await Teams.loadAll()).map((t) => [t.id, t.picks]).sort((a, b) => a[0] - b[0]),
+      cacheComp: [cache.getMeta().compPicksGeneratedForSeason ?? null, cache.getMeta().compPickAwardsHistory ?? null],
+      dbComp: await Meta.load().then((m) => [m?.compPicksGeneratedForSeason ?? null, m?.compPickAwardsHistory ?? null]),
+      cacheDraftState: cache.getMeta().draftState ?? null,
+      dbDraftState: (await Meta.load())?.draftState ?? null,
+      prospects: cache.getAllPlayers().filter((p) => p.status === 'draft_eligible').length,
+      cachePlayers: cache.getAllPlayers().length,
+    }));
+    const before = await capture();
+    expect(before.cacheComp).toEqual([[], []]);
+
+    await expect(dispatchWorker(toWorker.START_DRAFT, {}, { timeoutMs: 180000 })).rejects.toThrow(/round 2 pick originating from team 5 exists twice/);
+    expect(await capture()).toEqual(before);
+    await dispatchWorker(toWorker.SAVE_NOW);
+    expect(await capture()).toEqual(before);
+    // Retrying while still invalid changes nothing either.
+    await expect(dispatchWorker(toWorker.START_DRAFT, {}, { timeoutMs: 180000 })).rejects.toThrow(/exists twice/);
+    expect(await capture()).toEqual(before);
+
+    // Fix the inventory: the retry awards the compensatory picks exactly once.
+    cache.updateTeam(9, { picks: cache.getTeam(9).picks.filter((pk) => pk.id !== 'dup-r2-5') });
+    const started = await dispatchWorker(toWorker.START_DRAFT, {}, { timeoutMs: 180000 });
+    expect(started.type).toBe(toUI.DRAFT_STATE);
+    const meta = cache.getMeta();
+    expect(meta.compPicksGeneratedForSeason).toEqual([season]);
+    expect(meta.compPickAwardsHistory).toHaveLength(1);
+    const awards = meta.compPickAwardsHistory[0].awards;
+    expect(awards.map((a) => [a.teamId, a.round, a.playerName])).toEqual([[3, 5, 'Departed dep-a'], [3, 7, 'Departed dep-b']]);
+    const comps = cache.getTeam(3).picks.filter((pk) => pk.isCompensatory && Number(pk.season) === season);
+    expect(comps.map((pk) => pk.id).sort()).toEqual(awards.map((a) => a.pickId).sort());
+    const ds = meta.draftState;
+    expect(ds.inventoryAudit).toMatchObject({ compensatoryAwardCount: 2, compensatoryCount: 2 });
+    for (const award of awards) {
+      const slot = ds.picks.find((sl) => String(sl.inventoryPickId) === String(award.pickId));
+      expect(slot).toMatchObject({ isCompensatory: true, round: award.round, teamId: 3, originalTeamId: 3, compensatoryForName: award.playerName });
+      // Placed after every regular pick of its round.
+      const roundSlots = ds.picks.filter((sl) => sl.round === award.round);
+      expect(roundSlots.slice(0, 32).every((sl) => !sl.isCompensatory)).toBe(true);
+      expect(roundSlots.indexOf(slot)).toBeGreaterThanOrEqual(32);
+    }
+    expectBoardMatchesInventory(seasonInventory(season), ds.picks);
+    expect(ds.picks).toHaveLength(226);
+
+    // Idempotent: another START_DRAFT neither re-awards nor rebuilds.
+    const again = await dispatchWorker(toWorker.START_DRAFT, {}, { timeoutMs: 180000 });
+    expect(again.type).toBe(toUI.DRAFT_STATE);
+    expect(cache.getMeta().compPickAwardsHistory).toHaveLength(1);
+    expect(cache.getTeam(3).picks.filter((pk) => pk.isCompensatory && Number(pk.season) === season)).toHaveLength(2);
+    expect(cache.getMeta().draftState.picks).toHaveLength(226);
+    expect(workerErrors).toEqual([]);
   }, 600000);
 
   it('Scenario B — Sim to Season auto-draft credits the traded pick to its current owner', async () => {

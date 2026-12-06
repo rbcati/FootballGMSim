@@ -81,41 +81,103 @@ export function collectSeasonInventory(teams = [], season) {
 }
 
 /**
- * The pick's drafting owner: `currentOwner`, else `originalOwner`, else the
- * team holding the record.
+ * The pick's drafting owner: `currentOwner`; when a legacy record has none,
+ * the team HOLDING the record (every trade path moves the record, so the
+ * holder is where its last transfer put it), and only then `originalOwner`.
  */
 export function resolvePickOwner(pick, holderTeamId = null) {
-  return teamKey(pick?.currentOwner) ?? teamKey(pick?.originalOwner) ?? teamKey(holderTeamId);
+  return teamKey(pick?.currentOwner) ?? teamKey(holderTeamId) ?? teamKey(pick?.originalOwner);
 }
 
 /**
  * The pick's original team: `originalOwner`, else (records that never carried
- * one, e.g. legacy compensatory awards) the owner.
+ * one, e.g. legacy compensatory awards) the owner. A traded regular pick that
+ * lost its `originalOwner` cannot be mis-slotted silently: it then collides
+ * with its new owner's own pick (`duplicate_regular_pick`) and leaves its
+ * original team's slot empty (`missing_regular_pick`).
  */
 export function resolvePickOriginalTeam(pick, holderTeamId = null) {
   return teamKey(pick?.originalOwner) ?? resolvePickOwner(pick, holderTeamId);
 }
 
 /**
- * Picks whose `currentOwner` disagrees with the team that holds the record.
- * Both trade paths move the record between `team.picks` arrays; the AI-to-AI
- * path historically did not rewrite `currentOwner`, so older saves can hold
- * records whose field still names the team that traded them away.
+ * Legacy pick records whose ownership field and storage disagree, each with the
+ * owner it resolves to and the code path that produced it:
  *
- * @returns {Array<{ pickId: string, holderTeamId: number|string, currentOwner: number|string }>}
+ * - `missing_current_owner`: no `currentOwner` at all (legacy records that
+ *   predate the field; the AI-to-AI path moved such records, keyed by their
+ *   legacy `teamId`, without adding one). Resolved to the holding team.
+ * - `stale_current_owner`: `currentOwner` names another team but the record
+ *   carries the AI-to-AI move marker (`currentTeamId`/`teamId` = the holding
+ *   team): that path moved the record without rewriting `currentOwner`.
+ *   Resolved to the holding team.
+ * - `unmoved_owner_reassignment`: `currentOwner` names another team and the
+ *   record has no move marker: the commissioner draft-pick edit rewrote
+ *   `currentOwner` in place without moving the record. Resolved to
+ *   `currentOwner` (the record is moved there), when that is a league team;
+ *   otherwise it is left for resolveDraftSlotsFromInventory to reject.
+ *
+ * @returns {Array<{ pickId: string, holderTeamId: number|string, currentOwner: number|string|null,
+ *   reason: string, resolvedOwner: number|string|null }>}
  */
-export function findOwnerFieldMismatches(teams = []) {
+export function findPickOwnershipRepairs(teams = []) {
+  const list = Array.isArray(teams) ? teams : [];
+  const teamByKey = new Map(list.map((t) => [teamKey(t?.id), t]));
   const out = [];
-  for (const team of Array.isArray(teams) ? teams : []) {
+  for (const team of list) {
     const holderKey = teamKey(team?.id);
+    if (holderKey == null) continue;
     for (const pick of Array.isArray(team?.picks) ? team.picks : []) {
+      if (pick?.id == null || pick.id === '') continue;
       const ownerKey = teamKey(pick?.currentOwner);
-      if (ownerKey != null && holderKey != null && ownerKey !== holderKey) {
-        out.push({ pickId: String(pick?.id), holderTeamId: team.id, currentOwner: pick.currentOwner });
+      const base = { pickId: String(pick.id), holderTeamId: team.id, currentOwner: pick?.currentOwner ?? null };
+      if (ownerKey == null) {
+        out.push({ ...base, reason: 'missing_current_owner', resolvedOwner: team.id });
+        continue;
+      }
+      if (ownerKey === holderKey) continue;
+      const marker = teamKey(pick?.currentTeamId ?? pick?.teamId);
+      if (marker === holderKey) {
+        out.push({ ...base, reason: 'stale_current_owner', resolvedOwner: team.id });
+      } else if (teamByKey.has(ownerKey)) {
+        out.push({ ...base, reason: 'unmoved_owner_reassignment', resolvedOwner: teamByKey.get(ownerKey).id });
       }
     }
   }
   return out;
+}
+
+/**
+ * Apply findPickOwnershipRepairs to copies of the teams (inputs are not
+ * mutated): each repaired record ends up in its resolved owner's array with
+ * `currentOwner` set to that owner.
+ *
+ * @returns {{ teams: object[], repairs: object[], changedTeamIds: Set<string> }}
+ */
+export function applyPickOwnershipRepairs(teams = []) {
+  const repairs = findPickOwnershipRepairs(teams);
+  const byId = new Map(repairs.map((r) => [r.pickId, r]));
+  const out = (Array.isArray(teams) ? teams : []).map((t) => ({ ...t, picks: Array.isArray(t?.picks) ? [...t.picks] : [] }));
+  const byKey = new Map(out.map((t) => [teamKey(t.id), t]));
+  const changedTeamIds = new Set();
+  const moving = [];
+  for (const team of out) {
+    const kept = [];
+    for (const pk of team.picks) {
+      const repair = byId.get(String(pk?.id));
+      if (!repair) { kept.push(pk); continue; }
+      changedTeamIds.add(String(team.id));
+      if (teamKey(repair.resolvedOwner) === teamKey(team.id)) kept.push({ ...pk, currentOwner: team.id });
+      else moving.push({ pick: pk, repair });
+    }
+    team.picks = kept;
+  }
+  for (const { pick, repair } of moving) {
+    const owner = byKey.get(teamKey(repair.resolvedOwner));
+    owner.picks.push({ ...pick, currentOwner: owner.id });
+    changedTeamIds.add(String(owner.id));
+  }
+  return { teams: out, repairs, changedTeamIds };
 }
 
 /**

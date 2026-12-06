@@ -334,8 +334,8 @@ import {
 import { getScoutingRangeFromProfile, scoreDraftBoardEntry } from '../core/draft/draftScouting.js';
 import {
   DraftPickInventoryError,
+  applyPickOwnershipRepairs,
   buildUngeneratedRegularPicks,
-  findOwnerFieldMismatches,
   resolveDraftSlotsFromInventory,
 } from '../core/draft/draftPickInventory.js';
 import { generateDynamicEvents, calculateSeasonAwards } from '../core/events/eventSystem.js';
@@ -1698,10 +1698,17 @@ function recordOffseasonFaMovement({ player, oldTeamId, newTeamId, contract, sou
   });
 }
 
-function awardCompensatoryPicksForUpcomingDraft(metaObj = ensureCompMeta(cache.getMeta())) {
+/**
+ * Work out the compensatory awards for the upcoming draft WITHOUT touching the
+ * cache: the new pick records per team and the meta patch that marks the
+ * season as awarded. Ids come from Utils.id() in the same order as before, so
+ * seeded leagues award the same picks. Returns null when the season was
+ * already awarded (or has no year): awarding is idempotent.
+ */
+function stageCompensatoryAwards(metaObj = ensureCompMeta(cache.getMeta())) {
   const year = Number(metaObj?.year ?? 0);
-  if (!year) return [];
-  if ((metaObj?.compPicksGeneratedForSeason ?? []).includes(year)) return [];
+  if (!year) return null;
+  if ((metaObj?.compPicksGeneratedForSeason ?? []).includes(year)) return null;
 
   const allTeams = cache.getAllTeams().slice().sort((a, b) => stableIdCompare(a?.id, b?.id));
   const rows = (metaObj?.offseasonFaMovements ?? []).filter((row) =>
@@ -1720,6 +1727,7 @@ function awardCompensatoryPicksForUpcomingDraft(metaObj = ensureCompMeta(cache.g
   }
 
   const awards = [];
+  const picksByTeam = new Map(); // String(teamId) → new pick records, award order
   for (const team of allTeams) {
     const teamId = Number(team.id);
     const losses = (lossesByTeam.get(teamId) ?? []).slice().sort((a, b) => b.score - a.score);
@@ -1740,22 +1748,41 @@ function awardCompensatoryPicksForUpcomingDraft(metaObj = ensureCompMeta(cache.g
         compensatoryForName: loss.playerName,
         compensatoryScore: Math.round(loss.score * 10) / 10,
       };
-      const currentPicks = Array.isArray(team?.picks) ? [...team.picks] : [];
-      currentPicks.push(pick);
-      cache.updateTeam(teamId, { picks: currentPicks });
+      if (!picksByTeam.has(String(team.id))) picksByTeam.set(String(team.id), []);
+      picksByTeam.get(String(team.id)).push(pick);
       awards.push({ teamId, round, playerName: loss.playerName, score: pick.compensatoryScore, pickId: pick.id });
     }
   }
 
-  cache.setMeta({
-    compPicksGeneratedForSeason: [...(metaObj?.compPicksGeneratedForSeason ?? []), year],
-    compPickAwardsHistory: [...(metaObj?.compPickAwardsHistory ?? []), {
-      season: year,
-      generatedAt: Date.now(),
-      awards,
-    }].slice(-12),
-  });
-  return awards;
+  return {
+    year,
+    awards,
+    picksByTeam,
+    metaPatch: {
+      compPicksGeneratedForSeason: [...(metaObj?.compPicksGeneratedForSeason ?? []), year],
+      compPickAwardsHistory: [...(metaObj?.compPickAwardsHistory ?? []), {
+        season: year,
+        generatedAt: Date.now(),
+        awards,
+      }].slice(-12),
+    },
+  };
+}
+
+/** Write staged compensatory awards: pick records onto teams, then the meta patch. */
+function commitCompensatoryAwards(stage) {
+  if (!stage) return [];
+  for (const [teamKey, picks] of stage.picksByTeam) {
+    const team = cache.getAllTeams().find((t) => String(t.id) === teamKey);
+    if (!team) continue;
+    cache.updateTeam(team.id, { picks: [...(Array.isArray(team.picks) ? team.picks : []), ...picks] });
+  }
+  cache.setMeta(stage.metaPatch);
+  return stage.awards;
+}
+
+function awardCompensatoryPicksForUpcomingDraft(metaObj = ensureCompMeta(cache.getMeta())) {
+  return commitCompensatoryAwards(stageCompensatoryAwards(metaObj));
 }
 
 function calcAssetBundleValue({ playerIds = [], pickIds = [] } = {}, context = {}) {
@@ -9983,10 +10010,16 @@ async function handleApplyCommissionerActions({ actions = [] }, id) {
       cache.updateTeam(teamId, { [field]: action.value });
       appliedCount++;
     } else if (action?.entityType === 'draftPick') {
+      // Reassigning a pick moves its record to the new owner's inventory, as
+      // a trade does. Rewriting currentOwner in place left the record in the
+      // old team's picks, where the draft board could not tell who owned it.
       const pick = resolvePickById(action.entityId);
-      if (!pick) continue;
-      pick.currentOwner = Number(action.value);
-      cache.setDraftPick(pick);
+      const holder = pick ? cache.getAllTeams().find((t) => (t?.picks ?? []).includes(pick)) : null;
+      const newOwner = cache.getTeam(Number(action.value));
+      if (!pick || !holder || !newOwner || action.value == null || action.value === '') continue;
+      if (Number(holder.id) !== Number(newOwner.id)) transferPickOwnership([pick.id], holder.id, newOwner.id);
+      else cache.updateTeam(holder.id, { picks: holder.picks.map((pk) => (pk === pick ? { ...pk, currentOwner: holder.id } : pk)) });
+      cache.setDraftPick({ ...pick, currentOwner: Number(newOwner.id) });
       appliedCount++;
     } else if (action?.entityType === 'league') {
       if (action.field === 'revealHiddenRatingsForCommissioner') {
@@ -11364,30 +11397,40 @@ async function handleAssignMentor({ mentorId, menteeId, teamId }, id) {
 }
 
 /**
- * Validate the league pick inventory for `season` on a working copy and work
- * out the (benign) repairs it needs, without touching the cache:
- *  - records whose currentOwner disagrees with the team holding them (the
- *    AI-to-AI trade path used to move records without rewriting the field) are
- *    re-owned by the holding team, which every trade path moves them to;
- *  - rounds no team has any regular record for (never generated: the league
- *    creates three seasons of picks) get one record per team, owned by it.
- * Throws DraftPickInventoryError if the inventory still cannot be mapped 1:1.
+ * Stage everything the draft start would write to the pick inventory, on a
+ * working copy, and validate the complete result before anything is written:
+ *  - ownership repairs for legacy records (findPickOwnershipRepairs: a missing
+ *    or stale currentOwner resolves to the holding team, an unmoved
+ *    commissioner reassignment to its currentOwner);
+ *  - the staged compensatory awards (stageCompensatoryAwards), if any;
+ *  - records for rounds no team holds any regular pick for (never generated:
+ *    the league creates three seasons of picks).
+ * The provisional order holds every team plus the champion id (as
+ * buildDraftOrder appends it), so the later resolve in real draft order can
+ * only reorder slots, never fail. Throws DraftPickInventoryError, with the
+ * cache and meta untouched, if the inventory cannot be mapped 1:1.
  */
-function prepareDraftPickInventory(season, rounds) {
-  const teams = cache.getAllTeams();
-  const mismatches = findOwnerFieldMismatches(teams);
-  const mismatchIds = new Set(mismatches.map((m) => m.pickId));
-  const working = teams.map((team) => ({
-    ...team,
-    picks: (Array.isArray(team?.picks) ? team.picks : []).map((pk) => (
-      mismatchIds.has(String(pk?.id)) ? { ...pk, currentOwner: team.id } : pk
-    )),
-  }));
+function prepareDraftPickInventory(season, rounds, { compStage = null, championTeamId = null } = {}) {
+  const repaired = applyPickOwnershipRepairs(cache.getAllTeams());
+  const working = repaired.teams;
+  const changedTeamIds = new Set(repaired.changedTeamIds);
+  if (compStage) {
+    for (const [teamKey, picks] of compStage.picksByTeam) {
+      const team = working.find((t) => String(t.id) === teamKey);
+      if (!team) continue;
+      team.picks = [...team.picks, ...picks];
+      changedTeamIds.add(teamKey);
+    }
+  }
   const provisionalOrder = working.map((team) => team.id);
-  const created = buildUngeneratedRegularPicks({ teams: working, season, rounds, draftOrder: provisionalOrder });
+  if (championTeamId != null && !provisionalOrder.some((tid) => String(tid) === String(championTeamId))) {
+    provisionalOrder.push(championTeamId);
+  }
+  const created = buildUngeneratedRegularPicks({ teams: working, season, rounds, draftOrder: working.map((team) => team.id) });
   for (const pick of created) {
     const team = working.find((t) => String(t.id) === String(pick.originalOwner));
     team.picks = [...team.picks, pick];
+    changedTeamIds.add(String(team.id));
   }
   let provisional;
   try {
@@ -11398,27 +11441,27 @@ function prepareDraftPickInventory(season, rounds) {
     }
     throw err;
   }
-  const changedTeamIds = new Set([
-    ...mismatches.map((m) => String(m.holderTeamId)),
-    ...created.map((pk) => String(pk.originalOwner)),
-  ]);
   return {
     working,
     changedTeamIds,
+    compStage,
     slotCount: provisional.slots.length,
     repairs: {
-      ownerFieldRepairs: mismatches,
+      ownerFieldRepairs: repaired.repairs,
       generatedPickCount: created.length,
+      compensatoryAwardCount: compStage?.awards?.length ?? 0,
     },
   };
 }
 
+/** Commit a validated prepareDraftPickInventory result: team inventories, then comp-award meta. */
 function commitDraftPickInventory(prep) {
   for (const team of prep.working) {
     if (prep.changedTeamIds.has(String(team.id))) cache.updateTeam(team.id, { picks: team.picks });
   }
+  if (prep.compStage) cache.setMeta(prep.compStage.metaPatch);
   if (prep.repairs.ownerFieldRepairs.length) {
-    console.warn(`[Worker] Re-owned ${prep.repairs.ownerFieldRepairs.length} draft pick record(s) to the team holding them.`, prep.repairs.ownerFieldRepairs.slice(0, 10));
+    console.warn(`[Worker] Repaired ownership of ${prep.repairs.ownerFieldRepairs.length} draft pick record(s).`, prep.repairs.ownerFieldRepairs.slice(0, 10));
   }
 }
 
@@ -11442,12 +11485,16 @@ async function handleStartDraft(payload, id) {
   const settings = normalizeLeagueSettings(meta?.settings ?? {});
   const ROUNDS    = Math.max(1, Math.min(12, Number(settings?.draftRounds ?? 7)));
   const teams     = cache.getAllTeams();
-  awardCompensatoryPicksForUpcomingDraft(meta);
   // The board is built from the league pick inventory (team.picks), so traded
-  // picks draft for their current owner. Validate it before anything else is
-  // written: a corrupt inventory fails the draft start loudly instead of
-  // crediting a pick to the wrong team.
-  const inventoryPrep = prepareDraftPickInventory(Number(meta.year), ROUNDS);
+  // picks draft for their current owner. Compensatory awards, ownership repairs
+  // and never-generated rounds are staged and the complete inventory validated
+  // BEFORE anything is written: a corrupt inventory fails the draft start
+  // loudly, with the cache and meta exactly as they were.
+  const compStage = stageCompensatoryAwards(meta);
+  const inventoryPrep = prepareDraftPickInventory(Number(meta.year), ROUNDS, {
+    compStage,
+    championTeamId: meta.championTeamId ?? null,
+  });
   commitDraftPickInventory(inventoryPrep);
   // Four extra prospects per team go undrafted; at the season rollover they
   // become undrafted free agents (minimum-salary camp bodies), the league's
