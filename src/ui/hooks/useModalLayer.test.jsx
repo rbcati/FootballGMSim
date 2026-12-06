@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import useModalLayer from './useModalLayer.js';
 import { canLaunchFrom, isModalLayerActive, resetModalLayers } from '../utils/modalLayers.js';
+import { createFocusReturn } from '../utils/focusReturn.js';
 
 function Layer({ label, baseZIndex = 10000, onEscape, children }) {
   const ref = useRef(null);
@@ -11,6 +12,18 @@ function Layer({ label, baseZIndex = 10000, onEscape, children }) {
   return (
     <div ref={ref} role="dialog" aria-label={label} tabIndex={-1} onKeyDown={layer.onKeyDown} data-z={layer.zIndex} data-top={String(layer.isTop)}>
       {children}
+    </div>
+  );
+}
+
+/** A modal that stays mounted and renders only while `open`. */
+function ReturnModal({ label, open = true, restoreFocus = true, returnFocus = null, buttons }) {
+  const ref = useRef(null);
+  const layer = useModalLayer(ref, { open, restoreFocus, returnFocus });
+  if (!open) return null;
+  return (
+    <div ref={ref} role="dialog" aria-label={label} tabIndex={-1} onKeyDown={layer.onKeyDown}>
+      {buttons.map(([name, onClick]) => <button key={name} type="button" onClick={onClick}>{name}</button>)}
     </div>
   );
 }
@@ -104,21 +117,20 @@ describe('useModalLayer', () => {
     expect(document.activeElement).toBe(btn('Open'));
   });
 
-  it('restores focus to the last control the user was on when the modal opened by itself', () => {
-    // E.g. the bracket opens when a simulation reaches the playoffs: the CTA the
-    // user had focused was disabled while it ran, so focus sat on <body>.
+  it('an auto-opened modal returns focus to the explicit target recorded where the user acted', () => {
+    // E.g. the bracket opens when a simulation reaches the playoffs: the control
+    // the user used was disabled while it ran, so focus sat on <body> when the
+    // modal opened. The target was recorded at click time and handed over.
     function AutoOpen() {
       const [busy, setBusy] = useState(false);
       const [open, setOpen] = useState(false);
+      const [focusReturn, setFocusReturn] = useState(null);
       return (
         <div>
-          <button type="button" disabled={busy} onClick={() => setBusy(true)}>Sim</button>
+          <button type="button">Toggle sound effects</button>
+          <button type="button" disabled={busy} onClick={(e) => { setFocusReturn(createFocusReturn({ element: e.currentTarget })); setBusy(true); }}>Sim</button>
           <button type="button" onClick={() => { setBusy(false); setOpen(true); }}>Finish</button>
-          {open && (
-            <Layer label="Auto">
-              <button type="button" onClick={() => setOpen(false)}>Done</button>
-            </Layer>
-          )}
+          {open && <ReturnModal label="Auto" returnFocus={focusReturn} buttons={[['Done', () => setOpen(false)]]} />}
         </div>
       );
     }
@@ -132,7 +144,54 @@ describe('useModalLayer', () => {
     fireEvent.click(btn('Finish')); // programmatic: focus stays on <body>
     expect(document.activeElement).toBe(btn('Done'));
     fireEvent.click(btn('Done'));
-    expect(document.activeElement, 'focus returns to the control the user was on').toBe(btn('Sim'));
+    expect(document.activeElement, 'focus returns to the recorded control').toBe(btn('Sim'));
+  });
+
+  it('with no usable return target, falls back to the phase-aware primary action, then the Sim menu, never <body>', () => {
+    function Fallback({ primaryDisabled = false }) {
+      const [open, setOpen] = useState(true);
+      return (
+        <div>
+          <button type="button">Toggle sound effects</button>
+          <button type="button" data-focus-target="sim-menu">Sim</button>
+          <button type="button" data-focus-target="primary-action" disabled={primaryDisabled}>Advance</button>
+          {open && <ReturnModal label="Modal" returnFocus={null} buttons={[['Close', () => setOpen(false)]]} />}
+        </div>
+      );
+    }
+    const { unmount } = render(<Fallback />);
+    // Opened with nothing focused (auto-open): no opener at all.
+    fireEvent.click(btn('Close'));
+    expect(document.activeElement, 'primary action first').toBe(btn('Advance'));
+    unmount();
+    resetModalLayers();
+    render(<Fallback primaryDisabled />);
+    fireEvent.click(btn('Close'));
+    expect(document.activeElement, 'disabled primary action: the Sim menu').toBe(btn('Sim'));
+    expect(document.activeElement).not.toBe(document.body);
+  });
+
+  it('a replaced layer (restoreFocus false) leaves focus for the modal that replaces it', () => {
+    function Replace() {
+      const [phase, setPhase] = useState('first');
+      return (
+        <div>
+          <button type="button" data-focus-target="sim-menu">Sim</button>
+          {/* Stays mounted; its last render says it is being replaced. */}
+          <ReturnModal label="First" open={phase === 'first'} restoreFocus={phase !== 'second'} returnFocus={createFocusReturn({ target: 'sim-menu' })} buttons={[['Replace', () => setPhase('second')]]} />
+          <ReturnModal label="Second" open={phase === 'second'} buttons={[['Proceed', () => {}]]} />
+        </div>
+      );
+    }
+    render(<Replace />);
+    const sim = btn('Sim');
+    const focusedSim = [];
+    sim.addEventListener('focus', () => focusedSim.push(true));
+    expect(document.activeElement).toBe(btn('Replace'));
+    fireEvent.click(btn('Replace'));
+    expect(screen.queryByRole('dialog', { name: 'First' })).toBeNull();
+    expect(document.activeElement).toBe(btn('Proceed'));
+    expect(focusedSim, 'focus never went behind the new modal').toEqual([]);
   });
 
   it('does not restore focus to an opener that is gone or disabled', () => {

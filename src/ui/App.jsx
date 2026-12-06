@@ -46,6 +46,7 @@ import LiveGame            from './components/LiveGame.jsx';
 import LiveGameView        from './components/LiveGameView.jsx';
 import PostGameScreen, { buildPostGameArchivePayload } from './components/PostGameScreen.jsx';
 import { isModalLayerActive } from './utils/modalLayers.js';
+import { createFocusReturn, FOCUS_TARGETS, resolveFocusReturn } from './utils/focusReturn.js';
 import PostGameSummary    from './components/PostGameSummary.jsx';
 import SaveSlotManager     from './components/SaveSlotManager.jsx';
 import NewLeagueSetup      from './components/NewLeagueSetup.jsx';
@@ -252,6 +253,12 @@ function AppContent() {
   const [showChangelog, setShowChangelog] = useState(false);
   const [showWeeklyEventModal, setShowWeeklyEventModal] = useState(false);
   const [simConfirmTarget, setSimConfirmTarget] = useState(null);
+  // Where focus returns after a progression action the user started (Sim menu
+  // item → confirmation → simulation, header CTA, HQ CTA). Recorded while the
+  // control still exists and handed to the modals that open when the
+  // simulation lands (Playoff Bracket, Season Complete): see utils/focusReturn.js.
+  const simConfirmReturnRef = useRef(null);
+  const [progressionFocusReturn, setProgressionFocusReturn] = useState(null);
   // The mounted draft room publishes its own "Sim to My Pick" handler and the
   // state that gates it, so the header CTA reuses it (see Draft.jsx).
   const [draftControls, setDraftControls] = useState(null);
@@ -640,15 +647,39 @@ function AppContent() {
     actions.simToPhase(targetPhase);
   }, [busy, simulating, isBatchSimBlocking, actions]);
 
-  const handleRequestSimToPhase = useCallback((targetPhase) => {
+  const handleRequestSimToPhase = useCallback((targetPhase, focusReturn = null) => {
     if (busy || simulating || advancingRef.current || isBatchSimBlocking) return;
     // The confirmation is a page-level surface launched from page controls
     // (the header speed menu). While a modal layer owns the screen those
     // controls are blocked, so the request is refused rather than opening a
     // confirmation underneath the modal.
     if (isModalLayerActive()) return;
+    // The menu that asked has already closed; keep its return target through
+    // the confirmation and, if confirmed, through the simulation.
+    simConfirmReturnRef.current = focusReturn;
     setSimConfirmTarget(targetPhase);
   }, [busy, simulating, isBatchSimBlocking]);
+
+  const handleConfirmSimToPhase = useCallback(() => {
+    setProgressionFocusReturn(simConfirmReturnRef.current);
+    simConfirmReturnRef.current = null;
+    handleSimToPhase(simConfirmTarget);
+    setSimConfirmTarget(null);
+  }, [handleSimToPhase, simConfirmTarget]);
+
+  const handleCancelSimToPhase = useCallback(() => {
+    const focusReturn = simConfirmReturnRef.current;
+    simConfirmReturnRef.current = null;
+    setSimConfirmTarget(null);
+    resolveFocusReturn(focusReturn)?.focus({ preventScroll: true });
+  }, []);
+
+  // The HQ week-control CTA (rendered by FranchiseHQ) is the primary action
+  // wherever HQ owns progression.
+  const handleDashboardAdvanceWeek = useCallback((...args) => {
+    setProgressionFocusReturn(createFocusReturn({ target: FOCUS_TARGETS.primaryAction }));
+    return handleAdvanceWeek(...args);
+  }, [handleAdvanceWeek]);
 
   // The draft room picks on its own (CPU picks, pick clock). It must not while
   // a Sim to Season is being confirmed or is running: the UI pauses its timers,
@@ -1227,6 +1258,7 @@ function AppContent() {
   });
   const handlePrimaryHeaderAction = () => {
     if (primaryHeaderAction.disabled) return;
+    setProgressionFocusReturn(createFocusReturn({ element: primaryCtaRef.current, target: FOCUS_TARGETS.primaryAction }));
     switch (primaryHeaderAction.kind) {
       case 'navigate':
         // Navigation only: nothing is simulated.
@@ -1380,6 +1412,7 @@ function AppContent() {
                 type="button"
                 className="btn btn-primary app-advance-btn app-action-primary"
                 data-testid="header-primary-cta"
+                data-focus-target="primary-action"
                 data-cta-kind={primaryHeaderAction.kind}
                 onClick={handlePrimaryHeaderAction}
                 disabled={primaryHeaderAction.disabled}
@@ -1398,7 +1431,10 @@ function AppContent() {
               triggerLabel={speedMenuItems.length ? '⏩ Sim' : ACTION_LABELS.more}
               simItems={isBatchSimBlocking ? [] : speedMenuItems}
               utilityItems={utilityMenuItems}
-              onSimItem={(item) => handleRequestSimToPhase(item.target)}
+              onSimItem={(item, origin) => handleRequestSimToPhase(
+                item.target,
+                createFocusReturn({ element: origin?.trigger, target: FOCUS_TARGETS.simMenu }),
+              )}
               activeTab={dashboardTab}
               phase={league?.phase ?? null}
               avoidRef={primaryCtaRef}
@@ -1435,7 +1471,7 @@ function AppContent() {
             <button
               className="btn btn-primary app-banner-btn"
               data-testid="sim-confirm-proceed"
-              onClick={() => { handleSimToPhase(simConfirmTarget); setSimConfirmTarget(null); }}
+              onClick={handleConfirmSimToPhase}
             >
               Sim anyway
             </button>
@@ -1444,7 +1480,7 @@ function AppContent() {
               autoFocus
               className="btn app-banner-btn"
               data-testid="sim-confirm-cancel"
-              onClick={() => setSimConfirmTarget(null)}
+              onClick={handleCancelSimToPhase}
             >
               Cancel
             </button>
@@ -1758,7 +1794,7 @@ function AppContent() {
              draft then, and a draft-room pick loop could not be cancelled. */
           draftAutomationPaused={draftAutomationPaused}
           actions={actions}
-          onAdvanceWeek={handleAdvanceWeek}
+          onAdvanceWeek={handleDashboardAdvanceWeek}
           onActiveTabChange={setDashboardTab}
           notifications={notifications}
           onDismissNotification={actions.dismissNotification}
@@ -1789,7 +1825,7 @@ function AppContent() {
 
       {/* ── Milestone modals (playoff bracket, season complete) ─────── */}
       {leagueReady && league && (
-        <MilestoneModal league={league} seasonFinale={state.seasonFinale} />
+        <MilestoneModal league={league} seasonFinale={state.seasonFinale} returnFocus={progressionFocusReturn} />
       )}
 
       {/* ── Simulation Progress Spinner (CSS-only, prevents frozen-UI appearance) ── */}

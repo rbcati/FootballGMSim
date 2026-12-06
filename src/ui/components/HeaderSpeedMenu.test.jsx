@@ -108,7 +108,11 @@ describe('HeaderSpeedMenu', () => {
     render(<Harness onSimItem={onSimItem} />);
     fireEvent.click(screen.getByRole('button', { name: 'Action menu' }));
     fireEvent.click(screen.getByRole('menuitem', { name: /Sim to Offseason/ }));
-    expect(onSimItem).toHaveBeenCalledWith(expect.objectContaining({ target: 'offseason' }));
+    const trigger = screen.getByRole('button', { name: 'Action menu' });
+    // The trigger is handed over so focus can return to it after the confirm
+    // flow and the simulation it starts (utils/focusReturn.js).
+    expect(onSimItem).toHaveBeenCalledWith(expect.objectContaining({ target: 'offseason' }), { trigger });
+    expect(trigger.isConnected).toBe(true);
     expect(screen.queryByRole('menu')).toBeNull();
   });
 

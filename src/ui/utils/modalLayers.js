@@ -13,12 +13,13 @@
  *    anything while a layer is active: callers check `isModalLayerActive()` /
  *    `canLaunchFrom(node)` before opening a confirmation or other surface.
  *
- * When a layer closes, focus returns to the element that had it when the layer
- * opened, if that element is still connected and usable; otherwise to the new
- * top layer.
+ * When a layer closes, focus returns to its return target (see
+ * utils/focusReturn.js: an explicit target handed to the layer, else the
+ * element focused when it opened, else the phase-aware primary action), if
+ * that is still connected and usable; otherwise to the new top layer.
  */
 
-const layers = []; // { id, getNode, baseZIndex, opener, lastFocused, getOnEscape }
+const layers = []; // { id, getNode, baseZIndex, opener, getReturnFocus, lastFocused, getOnEscape }
 const listeners = new Set();
 let version = 0;
 
@@ -74,8 +75,10 @@ export function getTabbables(container) {
 export function isUsableFocusTarget(el) {
   if (!el || typeof el.focus !== 'function' || !el.isConnected) return false;
   if (el === document.body || el === document.documentElement) return false;
-  if (el.disabled) return false;
+  if (el.disabled || el.getAttribute('aria-disabled') === 'true') return false;
   if (el.closest('[hidden],[inert]')) return false;
+  // Hidden by an ancestor (display: none, visibility: hidden): browsers only.
+  if (typeof el.checkVisibility === 'function' && !el.checkVisibility({ visibilityProperty: true })) return false;
   return !isHiddenByStyle(el);
 }
 
@@ -122,31 +125,16 @@ function focusInto(entry) {
   target.focus({ preventScroll: true });
 }
 
-// The last element focused outside every layer. A modal that opens on its own
-// (e.g. the bracket when the playoffs start) often finds focus on <body>: the
-// control the user was on was disabled or re-rendered while the simulation
-// ran. That control is still the opener focus should go back to.
-let lastFocusedOutside = null;
-let trackingInstalled = false;
-
-function onTrackFocus(event) {
-  if (layers.length === 0 && event.target instanceof Element) lastFocusedOutside = event.target;
-}
-
-export function installFocusTracking() {
-  if (trackingInstalled || typeof document === 'undefined') return;
-  trackingInstalled = true;
-  if (document.activeElement && document.activeElement !== document.body) lastFocusedOutside = document.activeElement;
-  document.addEventListener('focusin', onTrackFocus, true);
-}
-
-/** The element a layer opening now should return focus to. */
+/**
+ * The element focused when a layer opens, if it is a real control outside the
+ * layer: a modal opened directly from a button returns to that button. A modal
+ * that opens on its own (after a simulation) gets an explicit return target
+ * instead; nothing here guesses from earlier focus history.
+ */
 export function resolveOpener(container) {
   if (typeof document === 'undefined') return null;
   const active = document.activeElement;
   if (active && active !== document.body && !(container && container.contains(active))) return active;
-  const remembered = lastFocusedOutside;
-  if (remembered && remembered.isConnected && !(container && container.contains(remembered))) return remembered;
   return null;
 }
 
@@ -199,17 +187,18 @@ function syncFocusGuard(wasActive) {
   }
 }
 
-export function pushModalLayer({ id, getNode, baseZIndex = 10000, opener = null, getOnEscape = null }) {
+export function pushModalLayer({ id, getNode, baseZIndex = 10000, opener = null, getReturnFocus = null, getOnEscape = null }) {
   const wasActive = layers.length > 0;
-  layers.push({ id, getNode, baseZIndex, opener, lastFocused: null, getOnEscape });
+  layers.push({ id, getNode, baseZIndex, opener, getReturnFocus, lastFocused: null, getOnEscape });
   syncFocusGuard(wasActive);
   emit();
 }
 
 /**
- * Remove a layer. With `restoreFocus`, focus goes back to the layer's opener
- * when usable (and not inside a layer that is no longer on top), else to the
- * new top layer.
+ * Remove a layer. With `restoreFocus`, focus goes back to the layer's return
+ * target (its `getReturnFocus()`, else its opener) when usable and not behind
+ * a layer that is still open; otherwise into the new top layer. Without it
+ * (the layer is being replaced by another modal), focus is left alone.
  */
 export function removeModalLayer(id, { restoreFocus = true } = {}) {
   const index = layers.findIndex((entry) => entry.id === id);
@@ -221,9 +210,9 @@ export function removeModalLayer(id, { restoreFocus = true } = {}) {
   if (!restoreFocus || !wasTop || typeof document === 'undefined') return;
   const top = topEntry();
   const topNode = top?.getNode() ?? null;
-  const opener = entry.opener;
-  const openerAllowed = isUsableFocusTarget(opener) && (!topNode || topNode.contains(opener));
-  if (openerAllowed) opener.focus({ preventScroll: true });
+  const target = entry.getReturnFocus ? entry.getReturnFocus() : entry.opener;
+  const allowed = isUsableFocusTarget(target) && (!topNode || topNode.contains(target));
+  if (allowed) target.focus({ preventScroll: true });
   else if (top) focusInto(top);
 }
 
@@ -264,11 +253,6 @@ export function handleModalLayerKeyDown(id, event, { onEscape = null } = {}) {
 export function resetModalLayers() {
   const wasActive = layers.length > 0;
   layers.length = 0;
-  lastFocusedOutside = null;
   syncFocusGuard(wasActive);
   emit();
 }
-
-// Track from app start: a layer's opener may have been focused long before the
-// layer's component mounted.
-installFocusTracking();

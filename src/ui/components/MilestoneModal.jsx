@@ -33,11 +33,15 @@ function renderModalLayer(node) {
 
 // ── Playoff Bracket Modal ────────────────────────────────────────────────────
 
-function PlayoffBracketModal({ playoffSeeds, teams, onDismiss }) {
+function PlayoffBracketModal({ playoffSeeds, teams, onDismiss, open: requested = true, replaced = false, returnFocus = null }) {
   const dialogRef = useRef(null);
   const goRef = useRef(null);
-  const open = Boolean(playoffSeeds && teams?.length);
-  const layer = useModalLayer(dialogRef, { open, initialFocusRef: goRef, onEscape: onDismiss });
+  const open = requested && Boolean(playoffSeeds && teams?.length);
+  // Closing hands focus back to the explicit return target (the control that
+  // started the simulation that opened the bracket) or the phase-aware primary
+  // action. When Season Complete replaces the bracket, focus is left for the
+  // new modal instead of being sent behind it.
+  const layer = useModalLayer(dialogRef, { open, initialFocusRef: goRef, onEscape: onDismiss, returnFocus, restoreFocus: !replaced });
   if (!open) return null;
 
   const teamMap = {};
@@ -303,13 +307,13 @@ function PlayoffBracketModal({ playoffSeeds, teams, onDismiss }) {
 
 // ── Season Complete Splash ──────────────────────────────────────────────────
 
-function SeasonCompleteSplash({ championTeamId, teams, onProceed, league, superBowl = null }) {
+function SeasonCompleteSplash({ championTeamId, teams, onProceed, league, superBowl = null, returnFocus = null }) {
   const dialogRef = useRef(null);
   const proceedRef = useRef(null);
   const ready = championTeamId != null && Boolean(teams?.length) && teams.some((t) => t.id === championTeamId);
   // A blocking layer: keyboard users land on the primary action and Tab stays
   // inside. No Escape: leaving requires the explicit (persisted) Proceed.
-  const layer = useModalLayer(dialogRef, { open: ready, initialFocusRef: proceedRef });
+  const layer = useModalLayer(dialogRef, { open: ready, initialFocusRef: proceedRef, returnFocus });
   if (championTeamId == null || !teams?.length) return null;
 
   const champ = teams.find((t) => t.id === championTeamId);
@@ -624,6 +628,9 @@ export default function MilestoneModal({
   seasonFinale = null,
   onDismissPlayoffs,
   onDismissChampion,
+  // Explicit focus return target from the action that started the simulation
+  // these milestones appear after (see utils/focusReturn.js).
+  returnFocus = null,
 }) {
   const [showPlayoffs, setShowPlayoffs] = useState(false);
   const [showChampion, setShowChampion] = useState(false);
@@ -685,23 +692,27 @@ export default function MilestoneModal({
 
   return (
     <>
-      {/* Never both: even in the render before the effects above settle. */}
-      {showPlayoffs && !showChampion && (
-        <PlayoffBracketModal
-          playoffSeeds={league?.playoffSeeds}
-          teams={league?.teams}
-          onDismiss={() => {
-            setShowPlayoffs(false);
-            onDismissPlayoffs?.();
-          }}
-        />
-      )}
+      {/* Stays mounted so its last render knows why it closes: dismissed
+          (focus returns) or replaced by Season Complete (focus moves on).
+          Never both open, even in the render before the effects settle. */}
+      <PlayoffBracketModal
+        open={showPlayoffs && !showChampion}
+        replaced={showChampion}
+        returnFocus={returnFocus}
+        playoffSeeds={league?.playoffSeeds}
+        teams={league?.teams}
+        onDismiss={() => {
+          setShowPlayoffs(false);
+          onDismissPlayoffs?.();
+        }}
+      />
       {showChampion && (
         <SeasonCompleteSplash
           championTeamId={league?.championTeamId}
           teams={league?.teams}
           league={league}
           superBowl={deriveSuperBowlResult(league, seasonFinale)}
+          returnFocus={returnFocus}
           onProceed={() => {
             // Explicit user dismissal: persist it for this league + season.
             markDismissed(seasonCompleteKey);

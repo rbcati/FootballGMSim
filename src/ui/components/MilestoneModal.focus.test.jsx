@@ -1,5 +1,5 @@
 /** @vitest-environment jsdom */
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import MilestoneModal from './MilestoneModal.jsx';
@@ -7,6 +7,7 @@ import PostGameSummary from './PostGameSummary.jsx';
 import HeaderSpeedMenu from './HeaderSpeedMenu.jsx';
 import { resetMemoryDismissals } from '../utils/dismissalStore.js';
 import { isModalLayerActive, resetModalLayers } from '../utils/modalLayers.js';
+import { createFocusReturn, FOCUS_TARGETS } from '../utils/focusReturn.js';
 
 const teams = Array.from({ length: 8 }, (_, i) => ({ id: i + 1, abbr: `T${i + 1}`, name: `Team ${i + 1}`, wins: 12 - i, losses: 5 + i }));
 const playoffSeeds = {
@@ -153,5 +154,151 @@ describe('Playoff Bracket focus management and modal ownership', () => {
     // No Escape exit: dismissal requires the explicit, persisted Proceed.
     fireEvent.keyDown(document.activeElement, { key: 'Escape' });
     expect(screen.queryByRole('dialog', { name: 'Season Complete' })).not.toBeNull();
+  });
+});
+
+/**
+ * The App's real sequence, end to end: Sim menu → "Sim to Playoffs" →
+ * "Confirm long simulation" → "Sim anyway" (the menu and the confirmation
+ * unmount, the primary action is disabled while the simulation runs) → the
+ * simulation lands in the playoffs and the bracket opens on its own.
+ */
+function AsyncFlow({ withMenu = true }) {
+  const [phase, setPhase] = useState('regular');
+  const [champion, setChampion] = useState(null);
+  const [confirmTarget, setConfirmTarget] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [menuMounted, setMenuMounted] = useState(withMenu);
+  const [focusReturn, setFocusReturn] = useState(null);
+  const pendingReturn = useRef(null);
+  return (
+    <div>
+      <header>
+        <button type="button">Toggle sound effects</button>
+        <button type="button" data-testid="primary" data-focus-target={FOCUS_TARGETS.primaryAction} disabled={busy}>Advance Week</button>
+        {menuMounted && (
+          <HeaderSpeedMenu
+            triggerLabel="Sim"
+            phase={phase}
+            simItems={[{ id: 'sim-to-playoffs', label: 'Sim to Playoffs', target: 'playoffs', requiresConfirm: true }]}
+            onSimItem={(item, origin) => {
+              pendingReturn.current = createFocusReturn({ element: origin?.trigger, target: FOCUS_TARGETS.simMenu });
+              setConfirmTarget(item.target);
+            }}
+            activeTab="HQ"
+          />
+        )}
+      </header>
+      {confirmTarget && (
+        <div role="dialog" aria-label="Confirm long simulation">
+          <button type="button" onClick={() => { setFocusReturn(pendingReturn.current); setConfirmTarget(null); setBusy(true); }}>Sim anyway</button>
+        </div>
+      )}
+      {/* Test controls standing in for the worker. */}
+      <div hidden>
+        <button type="button" data-testid="sim-lands" onClick={() => { setBusy(false); setPhase('playoffs'); }}>lands</button>
+        <button type="button" data-testid="remove-menu" onClick={() => setMenuMounted(false)}>remove</button>
+        <button type="button" data-testid="season-ends" onClick={() => { setPhase('offseason_resign'); setChampion(1); }}>ends</button>
+      </div>
+      <MilestoneModal league={league({ phase, championTeamId: champion })} returnFocus={focusReturn} />
+    </div>
+  );
+}
+
+const fire = (testId) => act(() => { screen.getByTestId(testId).click(); });
+
+/** Run the menu → confirm → Sim anyway → bracket sequence; returns the trigger. */
+function runToBracket() {
+  render(<AsyncFlow />);
+  const trigger = screen.getByTestId('header-speed-trigger');
+  // A mouse click focuses the control it lands on, as browsers do.
+  const press = (el) => { act(() => el.focus()); fireEvent.click(el); };
+  press(trigger);
+  press(screen.getByRole('menuitem', { name: /Sim to Playoffs/ }));
+  expect(screen.queryByTestId('header-speed-menu'), 'menu unmounted').toBeNull();
+  press(screen.getByRole('button', { name: 'Sim anyway' }));
+  expect(screen.queryByRole('dialog', { name: 'Confirm long simulation' }), 'confirmation unmounted').toBeNull();
+  // The simulation runs; whatever was focused is gone or disabled.
+  act(() => document.activeElement?.blur());
+  expect(document.activeElement).toBe(document.body);
+  fire('sim-lands');
+  expect(bracket()).not.toBeNull();
+  expect(document.activeElement).toBe(letsGo());
+  return trigger;
+}
+
+describe('Playoff Bracket focus return across the async Sim flow', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    resetMemoryDismissals();
+  });
+  afterEach(() => {
+    cleanup();
+    resetModalLayers();
+    vi.restoreAllMocks();
+  });
+
+  it('1. menu → confirm → Sim anyway → bracket auto-opens → close: focus returns to the Sim trigger, never body or the sound toggle', () => {
+    const trigger = runToBracket();
+    fireEvent.keyDown(document.activeElement, { key: 'Enter' });
+    fireEvent.click(letsGo()); // Enter on a button activates it
+    expect(bracket()).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+    expect(document.activeElement).not.toBe(document.body);
+    expect(document.activeElement).not.toBe(screen.getByRole('button', { name: 'Toggle sound effects' }));
+  });
+
+  it('2. "Let\'s Go!" restores focus to the opener', () => {
+    const trigger = runToBracket();
+    fireEvent.click(letsGo());
+    expect(document.activeElement).toBe(trigger);
+    expect(isModalLayerActive()).toBe(false);
+  });
+
+  it('3. Escape restores focus to the opener', () => {
+    const trigger = runToBracket();
+    fireEvent.keyDown(document.activeElement, { key: 'Escape' });
+    expect(bracket()).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it('4. a removed opener falls back to the phase-aware primary action', () => {
+    const trigger = runToBracket();
+    fire('remove-menu');
+    expect(trigger.isConnected).toBe(false);
+    fireEvent.click(letsGo());
+    expect(document.activeElement).toBe(screen.getByTestId('primary'));
+  });
+
+  it('5. a disabled opener falls back to the phase-aware primary action', () => {
+    const trigger = runToBracket();
+    act(() => { trigger.disabled = true; });
+    fireEvent.keyDown(document.activeElement, { key: 'Escape' });
+    expect(document.activeElement).toBe(screen.getByTestId('primary'));
+  });
+
+  it('6. Season Complete replacing the bracket keeps focus in the new modal, never behind it; Proceed then returns to the opener', () => {
+    const trigger = runToBracket();
+    const behind = [];
+    const record = (event) => { if (!event.target.closest?.('[aria-modal="true"]')) behind.push(event.target); };
+    document.addEventListener('focusin', record, true);
+    fire('season-ends');
+    document.removeEventListener('focusin', record, true);
+    expect(bracket()).toBeNull();
+    const proceed = screen.getByRole('button', { name: 'Proceed to Offseason' });
+    expect(document.activeElement).toBe(proceed);
+    expect(behind, 'nothing behind the new modal took focus').toEqual([]);
+    fireEvent.click(proceed);
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it('7. Tab and Shift+Tab stay trapped while the auto-opened bracket is open', () => {
+    runToBracket();
+    for (let i = 0; i < 8; i += 1) {
+      tab(i % 2 === 1);
+      expect(bracket().contains(document.activeElement), `press ${i + 1}`).toBe(true);
+    }
+    act(() => screen.getByRole('button', { name: 'Toggle sound effects' }).focus());
+    expect(bracket().contains(document.activeElement), 'background focus is pulled back').toBe(true);
   });
 });

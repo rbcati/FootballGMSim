@@ -190,7 +190,9 @@ export default function HeaderSpeedMenu({
     if (item.disabled) return;
     if (!canLaunchFrom(menuRef.current)) return;
     close({ restoreFocus: true });
-    onSimItem?.(item);
+    // Hand the caller the trigger, which outlives this menu, so focus can come
+    // back to it after whatever this item starts (see utils/focusReturn.js).
+    onSimItem?.(item, { trigger: triggerRef.current });
   };
 
   const selectUtility = (item) => {
@@ -276,6 +278,7 @@ export default function HeaderSpeedMenu({
         type="button"
         className="btn app-overflow-trigger header-speed-trigger"
         data-testid="header-speed-trigger"
+        data-focus-target="sim-menu"
         aria-label="Action menu"
         aria-haspopup="menu"
         aria-expanded={open}

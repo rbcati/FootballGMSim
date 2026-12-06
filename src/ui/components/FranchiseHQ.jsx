@@ -146,7 +146,7 @@ export default function FranchiseHQ({ league, onNavigate, onAdvanceWeek, onOpenB
     <header className="hq-v2-identity"><h1>{String(team.city ?? team.name ?? team.abbr ?? 'FRANCHISE').toUpperCase()}</h1><p aria-label={`Week ${league?.week ?? 1}`}>{formatHqRecord(team)} · {division?.title ?? 'LEAGUE'} · WEEK {league?.week ?? 1}</p></header>
     <HqNextActionCard action={action} onNavigate={onNavigate} disabled={busy || simulating} />
     {control && <section className="hq-v2-week-control" data-testid="hq-week-control">
-      <button type="button" className="hq-v2-primary" data-testid="advance-week-cta" aria-describedby={control.blocked ? 'hq-advance-reason' : undefined} disabled={busy || simulating || advanceDisabled || control.blocked} onClick={onAdvanceWeek}>{control.label} →</button>
+      <button type="button" className="hq-v2-primary" data-testid="advance-week-cta" data-focus-target="primary-action" aria-describedby={control.blocked ? 'hq-advance-reason' : undefined} disabled={busy || simulating || advanceDisabled || control.blocked} onClick={onAdvanceWeek}>{control.label} →</button>
       {control.blocked && <><p id="hq-advance-reason">{control.reason}</p>{(control.reviewEvent || control.destination !== action.destination) && <button type="button" className="hq-v2-text-link" onClick={() => control.reviewEvent ? onAdvanceWeek?.() : onNavigate?.(control.destination)}>{control.repairLabel} →</button>}</>}
       {control.blocked && /Roster minimum not met/.test(String(control.reason ?? '')) && actions?.fillRosterToMinimum ? (
         <button type="button" className="hq-v2-text-link" data-testid="fill-roster-to-minimum" disabled={busy || simulating} onClick={() => actions.fillRosterToMinimum(league?.userTeamId)}>
