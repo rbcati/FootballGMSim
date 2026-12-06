@@ -1,6 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import {
   resolvePrimaryHeaderAction,
+  resolvePrimaryActionOwner,
+  HQ_PROGRESSION_TABS,
   resolveSpeedMenuItems,
   getPhaseAdvanceLabel,
   HEADER_PHASES,
@@ -111,5 +113,33 @@ describe('speed menu items', () => {
 
   it('disables items when simulation is unavailable', () => {
     expect(resolveSpeedMenuItems({ phase: 'regular', canSimulate: false }).every((i) => i.disabled)).toBe(true);
+  });
+});
+
+describe('primary CTA ownership (one CTA on screen)', () => {
+  const tabs = ['HQ', 'Weekly Hub', 'Home', 'Roster', 'Transactions', 'League', 'Game Plan', 'Standings'];
+  const cases = [
+    ['preseason', 1], ['regular', 1], ['regular', 18],
+    ['playoffs', 19], ['playoffs', 20], ['playoffs', 21], ['playoffs', 22],
+  ];
+  it.each(cases)('%s week %s: HQ owns progression on the Dashboard, the header everywhere else', (phase, week) => {
+    for (const activeTab of tabs) {
+      const owner = resolvePrimaryActionOwner({ phase, week, activeTab });
+      expect(owner, `${phase} ${week} ${activeTab}`).toBe(HQ_PROGRESSION_TABS.includes(activeTab) ? 'hq' : 'header');
+    }
+  });
+
+  it('playoff rounds follow exactly the regular-season rule', () => {
+    for (const activeTab of tabs) {
+      const regular = resolvePrimaryActionOwner({ phase: 'regular', week: 1, activeTab });
+      for (const week of [19, 20, 21, 22]) {
+        expect(resolvePrimaryActionOwner({ phase: 'playoffs', week, activeTab })).toBe(regular);
+      }
+    }
+  });
+
+  it('the Dashboard tabs are exactly the ones LeagueDashboard renders FranchiseHQ on', () => {
+    expect([...HQ_PROGRESSION_TABS]).toEqual(['HQ', 'Weekly Hub', 'Home']);
+    expect(resolvePrimaryActionOwner({})).toBe('header');
   });
 });

@@ -34,6 +34,24 @@ function isDraftComplete({ draftLifecycleStatus, draftControls }) {
   return DRAFT_COMPLETE_STATUSES.includes(String(draftLifecycleStatus ?? '')) || Boolean(draftControls?.isDraftComplete);
 }
 
+/**
+ * Dashboard tabs whose own surface (FranchiseHQ's week control,
+ * `advance-week-cta`) carries the primary progression CTA.
+ */
+export const HQ_PROGRESSION_TABS = Object.freeze(['HQ', 'Weekly Hub', 'Home']);
+
+/**
+ * Who renders the one primary progression CTA: `'hq'` on the Dashboard, where
+ * HQ's week control is the CTA and the header shows none, `'header'` on every
+ * other tab. It deliberately ignores the phase: preseason, the regular season
+ * and every playoff round (Wild Card → Super Bowl) follow one rule, so the
+ * header and HQ never both show an advance CTA. App (header) and
+ * LeagueDashboard (HQ) both read it.
+ */
+export function resolvePrimaryActionOwner({ activeTab } = {}) {
+  return HQ_PROGRESSION_TABS.includes(activeTab) ? 'hq' : 'header';
+}
+
 /** Label of the advance action for a phase (also used by HQ/mobile surfaces). */
 export function getPhaseAdvanceLabel({ phase, week, isCutdownRequired = false }) {
   if (!phase) return 'Advance';

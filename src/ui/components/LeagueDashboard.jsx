@@ -13,13 +13,14 @@
  *  - Trades      — Side-by-side roster trade interface
  */
 
-import React, { useState, useMemo, useEffect, Component } from "react";
+import React, { useState, useMemo, useEffect, useLayoutEffect, Component } from "react";
 import DonutChart from "./DonutChart";
 import NotificationCenter from "./NotificationCenter.jsx";
 import DragAndDropDepthChart from "./DragAndDropDepthChart.jsx";
 import Roster from "./Roster.jsx";
 import RosterHub from "./RosterHub.jsx";
 import FranchiseHQ from "./FranchiseHQ.jsx";
+import { resolvePrimaryActionOwner } from "../utils/headerActionPlan.js";
 import CombineDashboard from "./CombineDashboard.jsx";
 import FranchiseSummaryPanel from "./FranchiseSummaryPanel.jsx";
 import Draft from "./Draft.jsx";
@@ -667,7 +668,11 @@ export default function LeagueDashboard({
   onDraftControlsChange,
 }) {
   const [activeTab, setActiveTab] = useState("HQ");
-  useEffect(() => { onActiveTabChange?.(activeTab); }, [activeTab, onActiveTabChange]);
+  // App decides from this tab whether the header renders its primary CTA
+  // (headerActionPlan.resolvePrimaryActionOwner). Report it before paint: with
+  // a passive effect, the commit that shows HQ's CTA could paint while the
+  // header still showed its own, i.e. two primary CTAs on the Dashboard.
+  useLayoutEffect(() => { onActiveTabChange?.(activeTab); }, [activeTab, onActiveTabChange]);
   const [weeklyResultsInitialWeek, setWeeklyResultsInitialWeek] = useState(null);
   const [selectedGameId, setSelectedGameId] = useState(null);
   const [lastGameTab, setLastGameTab] = useState("Schedule");
@@ -1065,7 +1070,7 @@ export default function LeagueDashboard({
           </div>
         ) : null}
         {TEAM_FACING_TABS.has(activeTab) ? <FranchiseSummaryPanel league={league} compact className="" /> : null}
-        {(activeTab === "HQ" || activeTab === "Weekly Hub" || activeTab === "Home") && (
+        {resolvePrimaryActionOwner({ activeTab }) === "hq" && (
           <TabErrorBoundary label="Franchise HQ" onNavigate={setActiveTab}>
               <FranchiseHQ
                 league={safeLeague}

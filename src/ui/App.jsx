@@ -55,7 +55,7 @@ import { DEFAULT_TEAMS }   from '../data/default-teams.js';
 import MilestoneModal      from './components/MilestoneModal.jsx';
 import ThemeToggle         from './components/ThemeToggle.jsx';
 import HeaderSpeedMenu     from './components/HeaderSpeedMenu.jsx';
-import { resolvePrimaryHeaderAction, resolveSpeedMenuItems } from './utils/headerActionPlan.js';
+import { resolvePrimaryActionOwner, resolvePrimaryHeaderAction, resolveSpeedMenuItems } from './utils/headerActionPlan.js';
 import EventDecisionModal from './components/EventDecisionModal.jsx';
 import { SettingsProvider, useSettings } from './context/SettingsContext.jsx';
 import { ACTION_LABELS } from './constants/navigationCopy.js';
@@ -243,7 +243,9 @@ function AppContent() {
 
   const [activeView, setActiveView] = useState('saves');
   const [dashboardTab, setDashboardTab] = useState('HQ');
-  const hqOwnsProgression = ['HQ', 'Weekly Hub', 'Home'].includes(dashboardTab);
+  // One primary CTA: HQ's on the Dashboard, the header's elsewhere, in every
+  // phase including each playoff round (headerActionPlan.resolvePrimaryActionOwner).
+  const hqOwnsProgression = resolvePrimaryActionOwner({ activeTab: dashboardTab }) === 'hq';
   const [activeSlot, setActiveSlot] = useState(() => readStoredActiveSlot());
   const [pendingNewSlot, setPendingNewSlot] = useState(null);
   const creationRequestRef = useRef(null);

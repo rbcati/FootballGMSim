@@ -519,3 +519,174 @@ for (const vp of [{ width: 375, height: 812 }, { width: 390, height: 844 }]) {
     });
   });
 }
+
+// ── Real-interaction journey at phone and desktop sizes (PR #1813 round 4). ──
+// Every step is driven by real input (tap / click / wheel / touch scroll /
+// keyboard); geometry is measured separately and logged under its own tag so
+// the PR can report interaction results apart from bounding-box checks.
+const JOURNEY_VIEWPORTS = [
+  { name: '375x812 touch', use: { viewport: { width: 375, height: 812 }, isMobile: true, hasTouch: true }, activate: 'touch' },
+  { name: '390x844 touch', use: { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true }, activate: 'touch' },
+  { name: '1280x600', use: { viewport: { width: 1280, height: 600 } }, activate: 'click' },
+  { name: '1920x1000', use: { viewport: { width: 1920, height: 1000 } }, activate: 'keyboard' },
+];
+
+const renderedPrimaryCtas = (page) => page.evaluate(() => [...document.querySelectorAll('[data-testid="header-primary-cta"], [data-testid="advance-week-cta"]')]
+  .filter((el) => el.getClientRects().length > 0)
+  .map((el) => ({ testid: el.dataset.testid, label: el.textContent.trim() })));
+
+for (const vp of JOURNEY_VIEWPORTS) {
+  test.describe(`real-interaction journey ${vp.name}`, () => {
+    test.use(vp.use);
+
+    test('5 sections, Sim menu → playoffs, one playoff CTA, Sim to Offseason, Season Complete scroll + Proceed', async ({ page }) => {
+      test.setTimeout(900_000);
+      const touch = vp.activate === 'touch';
+      const press = (locator) => (touch ? locator.tap() : locator.click());
+      const geometry = {};
+      const interaction = {};
+      const pageErrors = [];
+      page.on('pageerror', (err) => pageErrors.push(String(err)));
+
+      await launchFranchise(page);
+      await closeOverlays(page);
+      await noWindowOverflow(page);
+
+      // ── 5-section nav: each section opened by real input. ──
+      for (const id of ['roster', 'transactions', 'league', 'gameplan', 'dashboard']) {
+        const desktop = page.getByTestId(NAV_TEST_IDS[id]);
+        const button = (await desktop.isVisible().catch(() => false)) ? desktop : page.getByTestId(`mobile-nav-${id}`);
+        await press(button);
+        await expect(content(page)).toHaveAttribute('data-active-section', id);
+        await noWindowOverflow(page);
+      }
+      interaction.navSections = 'all 5 opened';
+      geometry.overflowAfterNav = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+
+      // ── Sim menu → Sim to Playoffs → Sim anyway, from the Roster tab. ──
+      await press(page.getByTestId(touch ? 'mobile-nav-roster' : NAV_TEST_IDS.roster));
+      const cta = page.getByTestId('header-primary-cta');
+      const trigger = page.getByTestId('header-speed-trigger');
+      if (touch) { await expectTapTarget(cta, 'header CTA'); await expectTapTarget(trigger, 'Sim trigger'); }
+      geometry.headerCta = await cta.boundingBox();
+      geometry.simTrigger = await trigger.boundingBox();
+      await press(trigger);
+      await press(page.getByRole('menuitem', { name: 'Sim to Playoffs', exact: true }));
+      const confirm = page.getByRole('dialog', { name: 'Confirm long simulation' });
+      await expect(confirm).toBeVisible();
+      await press(confirm.getByRole('button', { name: 'Sim anyway' }));
+      await expect.poll(() => phase(page), { timeout: 300_000, intervals: [1_000] }).toBe('playoffs');
+      const go = page.getByRole('button', { name: "Let's Go!", exact: true });
+      await expect(go, 'bracket opens on its own').toBeVisible({ timeout: 60_000 });
+      await press(go);
+      await expect(go).toHaveCount(0);
+      await expect(content(page), 'the sim did not move the tab').toHaveAttribute('data-active-tab', 'Roster');
+      if (!touch) {
+        const f = await page.evaluate(() => document.activeElement?.dataset?.testid ?? document.activeElement?.tagName);
+        expect(f, 'focus returns to the Sim trigger after the bracket').toBe('header-speed-trigger');
+      }
+      interaction.simToPlayoffs = 'menu → confirm → bracket closed';
+
+      // ── Playoffs Dashboard: exactly one primary CTA, and it works. ──
+      await press(page.getByTestId(touch ? 'mobile-nav-dashboard' : NAV_TEST_IDS.dashboard));
+      await expect(page.getByTestId('franchise-hq')).toBeVisible();
+      await expect.poll(() => renderedPrimaryCtas(page)).toHaveLength(1);
+      const [only] = await renderedPrimaryCtas(page);
+      expect(only.testid).toBe('advance-week-cta');
+      expect(only.label).toMatch(/^(Play (Wild Card|Divisional|Conference Championship|Super Bowl)|Advance Playoffs) →$/);
+      const hqCta = page.getByTestId('advance-week-cta');
+      if (touch) await expectTapTarget(hqCta, 'HQ playoff CTA');
+      geometry.playoffCta = await hqCta.boundingBox();
+      const week = await page.evaluate(() => window.state.league.week);
+      await press(hqCta);
+      await skipUserGamePrompt(page);
+      for (let k = 0; k < 4; k += 1) {
+        const back = page.getByRole('button', { name: /Back to Hub/ });
+        if (await back.isVisible().catch(() => false)) await press(back).catch(() => {});
+        const close = page.getByTestId('post-game-summary-close');
+        if (await close.isVisible().catch(() => false)) await press(close).catch(() => {});
+        await page.waitForTimeout(400);
+      }
+      await expect.poll(() => page.evaluate(() => window.state.league.week), { timeout: 120_000 }).toBeGreaterThan(week);
+      interaction.playoffCta = `${only.label} → week ${week} advanced`;
+      await expect.poll(() => renderedPrimaryCtas(page), { message: 'still one CTA next round' }).toHaveLength(1);
+
+      // ── Sim to Offseason through the menu. ──
+      await press(trigger);
+      await press(page.getByRole('menuitem', { name: 'Sim to Offseason', exact: true }));
+      await expect(confirm).toBeVisible();
+      await press(confirm.getByRole('button', { name: 'Sim anyway' }));
+      await expect.poll(() => phase(page), { timeout: 300_000, intervals: [1_000] }).toBe('offseason_resign');
+      const dialog = page.getByTestId('season-complete-dialog');
+      const proceed = page.getByTestId('season-complete-proceed');
+      await expect(proceed).toBeVisible({ timeout: 60_000 });
+      const tabBefore = await activeTab(page);
+
+      // ── Season Complete: real scroll to the end and back; the footer stays put. ──
+      const body = page.getByTestId('season-complete-body');
+      const footer = page.getByTestId('season-complete-actions');
+      const footerAt = () => footer.evaluate((el) => { const r = el.getBoundingClientRect(); return { top: r.top, bottom: r.bottom }; });
+      const remaining = () => body.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop);
+      const footerStart = await footerAt();
+      const bodyBox = await body.boundingBox();
+      const scrollBy = async (dy) => {
+        if (touch) {
+          const client = await page.context().newCDPSession(page);
+          await client.send('Input.synthesizeScrollGesture', {
+            x: Math.round(bodyBox.x + bodyBox.width / 2), y: Math.round(bodyBox.y + bodyBox.height / 2),
+            yDistance: -dy, gestureSourceType: 'touch', speed: 2000,
+          });
+          await client.detach();
+        } else {
+          await body.hover({ position: { x: 20, y: 20 } });
+          await page.mouse.wheel(0, dy);
+        }
+      };
+      const scrollable = await body.evaluate((el) => el.scrollHeight - el.clientHeight);
+      if (scrollable > 2) {
+        await expect.poll(async () => { await scrollBy(Math.min(600, bodyBox.height * 0.8)); return remaining(); }, { timeout: 30_000, intervals: [200] }).toBeLessThanOrEqual(2);
+        const footerEnd = await footerAt();
+        await expect.poll(async () => { await scrollBy(-Math.min(600, bodyBox.height * 0.8)); return body.evaluate((el) => el.scrollTop); }, { timeout: 30_000, intervals: [200] }).toBeLessThanOrEqual(1);
+        const footerBack = await footerAt();
+        for (const f of [footerEnd, footerBack]) {
+          expect(Math.abs(f.top - footerStart.top), 'footer stationary while the body scrolls').toBeLessThanOrEqual(0.5);
+          expect(Math.abs(f.bottom - footerStart.bottom)).toBeLessThanOrEqual(0.5);
+        }
+        interaction.seasonCompleteScroll = `${touch ? 'touch swipe' : 'wheel'} to end (${scrollable}px) and back, footer stationary`;
+      } else {
+        interaction.seasonCompleteScroll = 'body fits without scrolling at this size';
+      }
+      geometry.seasonComplete = await page.evaluate(() => {
+        const r = (sel) => { const b = document.querySelector(sel).getBoundingClientRect(); return { top: Math.round(b.top), bottom: Math.round(b.bottom), left: Math.round(b.left), right: Math.round(b.right) }; };
+        return { vw: window.innerWidth, vh: window.innerHeight, dialog: r('[data-testid="season-complete-dialog"]'), footer: r('[data-testid="season-complete-actions"]'), proceed: r('[data-testid="season-complete-proceed"]') };
+      });
+      expect(geometry.seasonComplete.proceed.bottom).toBeLessThanOrEqual(geometry.seasonComplete.vh);
+      if (touch) await expectTapTarget(proceed, 'Proceed');
+      await noWindowOverflow(page);
+
+      // ── Proceed by the viewport's real input; land in re-signing, no teleport. ──
+      if (vp.activate === 'keyboard') { await proceed.focus(); await page.keyboard.press('Enter'); }
+      else await press(proceed);
+      await expect(dialog).toHaveCount(0);
+      expect(await phase(page)).toBe('offseason_resign');
+      await expect(content(page), 'Proceed does not teleport the tab').toHaveAttribute('data-active-tab', tabBefore);
+      interaction.proceed = `${vp.activate} → offseason_resign, tab ${tabBefore} kept`;
+
+      // ── Header CTA and Sim menu usable afterwards; nav still reachable. ──
+      await press(page.getByTestId(touch ? 'mobile-nav-roster' : NAV_TEST_IDS.roster));
+      await expect(cta).toBeEnabled();
+      await expect(cta).toHaveText('▶ Advance');
+      await press(trigger);
+      await expect(page.getByRole('menuitem', { name: 'Sim to Season', exact: true })).toBeVisible();
+      await page.keyboard.press('Escape');
+      await expect(page.getByTestId('header-speed-menu')).toHaveCount(0);
+      await noWindowOverflow(page);
+      interaction.afterProceed = 'header CTA enabled, Sim menu opens/closes, nav reachable';
+      geometry.overflowEnd = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+
+      expect(pageErrors, 'no page errors').toEqual([]);
+      console.log(`[r4-interaction ${vp.name}] ${JSON.stringify(interaction)}`);
+      console.log(`[r4-geometry ${vp.name}] ${JSON.stringify(geometry)}`);
+    });
+  });
+}
