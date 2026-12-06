@@ -5,7 +5,10 @@
  *  1. Playoff Bracket Reveal — shows the 14-team bracket (7 per conference)
  *  2. Season Complete Splash — shows the champion after the Super Bowl
  *
- * Both are non-blocking overlays that dismiss on click or button press.
+ * Both are blocking modal layers (hooks/useModalLayer.js): focus stays inside
+ * the one on top, closing returns focus to its opener, and background
+ * controls cannot launch other surfaces while one is open. The bracket closes
+ * on its button, a backdrop click or Escape; Season Complete only on Proceed.
  */
 
 import React, { useState, useEffect, useRef } from "react";
@@ -17,11 +20,16 @@ import { franchiseInvestmentSummary } from "../utils/franchiseInvestments.js";
 import { deriveSuperBowlResult } from "../utils/superBowlResult.js";
 import { getLeagueIdentity } from "../utils/leagueIdentity.js";
 import { isDismissed, markDismissed, seasonCompleteDismissalKey } from "../utils/dismissalStore.js";
+import useModalLayer from "../hooks/useModalLayer.js";
 
 // ── Playoff Bracket Modal ────────────────────────────────────────────────────
 
 function PlayoffBracketModal({ playoffSeeds, teams, onDismiss }) {
-  if (!playoffSeeds || !teams?.length) return null;
+  const dialogRef = useRef(null);
+  const goRef = useRef(null);
+  const open = Boolean(playoffSeeds && teams?.length);
+  const layer = useModalLayer(dialogRef, { open, initialFocusRef: goRef, onEscape: onDismiss });
+  if (!open) return null;
 
   const teamMap = {};
   teams.forEach((t) => {
@@ -34,6 +42,7 @@ function PlayoffBracketModal({ playoffSeeds, teams, onDismiss }) {
 
   return (
     <div
+      data-testid="playoff-bracket-backdrop"
       onClick={onDismiss}
       style={{
         position: "fixed",
@@ -42,7 +51,7 @@ function PlayoffBracketModal({ playoffSeeds, teams, onDismiss }) {
         right: 0,
         bottom: 0,
         background: "rgba(0,0,0,0.85)",
-        zIndex: 10000,
+        zIndex: layer.zIndex,
         display: "flex",
         flexDirection: "column",
         alignItems: "center",
@@ -52,8 +61,16 @@ function PlayoffBracketModal({ playoffSeeds, teams, onDismiss }) {
       }}
     >
       <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Playoff Bracket"
+        data-testid="playoff-bracket-dialog"
+        tabIndex={-1}
+        onKeyDown={layer.onKeyDown}
         onClick={(e) => e.stopPropagation()}
         style={{
+          outline: "none",
           background: "var(--surface)",
           borderRadius: "var(--radius-lg)",
           padding: "var(--space-8)",
@@ -262,6 +279,7 @@ function PlayoffBracketModal({ playoffSeeds, teams, onDismiss }) {
 
         <div style={{ textAlign: "center", marginTop: "var(--space-6)" }}>
           <button
+            ref={goRef}
             className="btn btn-primary"
             onClick={onDismiss}
             style={{ minWidth: 200 }}
@@ -277,12 +295,12 @@ function PlayoffBracketModal({ playoffSeeds, teams, onDismiss }) {
 // ── Season Complete Splash ──────────────────────────────────────────────────
 
 function SeasonCompleteSplash({ championTeamId, teams, onProceed, league, superBowl = null }) {
+  const dialogRef = useRef(null);
   const proceedRef = useRef(null);
   const ready = championTeamId != null && Boolean(teams?.length) && teams.some((t) => t.id === championTeamId);
-  // Keyboard users land on the primary action.
-  useEffect(() => {
-    if (ready) proceedRef.current?.focus({ preventScroll: true });
-  }, [ready]);
+  // A blocking layer: keyboard users land on the primary action and Tab stays
+  // inside. No Escape: leaving requires the explicit (persisted) Proceed.
+  const layer = useModalLayer(dialogRef, { open: ready, initialFocusRef: proceedRef });
   if (championTeamId == null || !teams?.length) return null;
 
   const champ = teams.find((t) => t.id === championTeamId);
@@ -305,31 +323,69 @@ function SeasonCompleteSplash({ championTeamId, teams, onProceed, league, superB
   }
 
   return (
+    // Opaque backdrop: nothing underneath (e.g. the Playoff Bracket or the
+    // page) shows through or takes pointer input. The bottom padding keeps the
+    // dialog, and so its footer, well clear of the screen edge and of anything
+    // docked there (mobile bottom nav, home indicator, preview toolbars).
     <div
-      role="dialog"
-      aria-modal="true"
-      aria-label="Season Complete"
+      data-testid="season-complete-backdrop"
       style={{
         position: "fixed",
         top: 0,
         left: 0,
         right: 0,
         bottom: 0,
-        // Opaque: nothing underneath (e.g. the Playoff Bracket) can show through.
         backgroundColor: "#06080d",
-        backgroundImage: "radial-gradient(circle at top, rgba(214,178,94,0.18), rgba(6,8,13,0) 55%)",
-        zIndex: 10000,
+        backgroundImage: "radial-gradient(circle at top, rgba(214,178,94,0.16), rgba(6,8,13,0) 55%)",
+        zIndex: layer.zIndex,
         display: "flex",
         flexDirection: "column",
         alignItems: "center",
-        justifyContent: "safe center",
-        overflowY: "auto",
+        justifyContent: "center",
         boxSizing: "border-box",
-        gap: "var(--space-3)",
-        padding: "var(--space-5)",
-        paddingBottom: 0,
+        padding: "max(16px, var(--safe-top, 0px)) 16px 72px",
       }}
     >
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Season Complete"
+        data-testid="season-complete-dialog"
+        tabIndex={-1}
+        onKeyDown={layer.onKeyDown}
+        style={{
+          // Bounded flex column: the body scrolls, the footer never does.
+          display: "flex",
+          flexDirection: "column",
+          flex: "0 1 auto",
+          minHeight: 0,
+          width: "min(560px, 100%)",
+          maxHeight: "min(85dvh, 760px)",
+          boxSizing: "border-box",
+          overflow: "hidden",
+          outline: "none",
+          backgroundColor: "#0b1018",
+          border: "1px solid rgba(214,178,94,0.35)",
+          borderRadius: 16,
+          boxShadow: "0 24px 60px rgba(0,0,0,0.6)",
+        }}
+      >
+      <div
+        data-testid="season-complete-body"
+        style={{
+          flex: "1 1 auto",
+          minHeight: 0,
+          overflowY: "auto",
+          overscrollBehavior: "contain",
+          WebkitOverflowScrolling: "touch",
+          display: "flex",
+          flexDirection: "column",
+          alignItems: "center",
+          gap: "var(--space-3)",
+          padding: "var(--space-5) var(--space-4)",
+        }}
+      >
       <div
         style={{
           fontSize: 58,
@@ -518,19 +574,18 @@ function SeasonCompleteSplash({ championTeamId, teams, onProceed, league, superB
           <div style={{ fontSize: "0.78rem", color: "var(--text-muted)", marginTop: 4 }}>{coachingMoment.detail}</div>
         </div>
       )}
-      {/* The primary action stays on screen however long the recap is: a
-          sticky, opaque footer clear of the safe-area inset. */}
+      </div>
+      {/* The primary action is outside the scrolling body: always visible,
+          never overlapping the content, padded past the safe-area inset. */}
       <div
         data-testid="season-complete-actions"
         style={{
-          position: "sticky",
-          bottom: 0,
-          alignSelf: "stretch",
+          flexShrink: 0,
           display: "flex",
           justifyContent: "center",
-          marginTop: "var(--space-2)",
-          padding: "var(--space-3) 0 calc(var(--space-5) + env(safe-area-inset-bottom, 0px))",
-          background: "linear-gradient(180deg, rgba(6,8,13,0) 0%, #06080d 28%)",
+          padding: "var(--space-3) var(--space-4) calc(var(--space-4) + var(--safe-bottom, env(safe-area-inset-bottom, 0px)))",
+          backgroundColor: "#0b1018",
+          borderTop: "1px solid rgba(255,255,255,0.10)",
         }}
       >
         <button
@@ -547,6 +602,7 @@ function SeasonCompleteSplash({ championTeamId, teams, onProceed, league, superB
         >
           Proceed to Offseason
         </button>
+      </div>
       </div>
     </div>
   );

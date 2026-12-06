@@ -1,23 +1,34 @@
 /**
- * Season Complete vs Playoff Bracket (PR #1813 regression).
+ * Season Complete vs Playoff Bracket (PR #1813 regressions).
  *
  * The bracket opens when the playoffs start. If the season is simulated to the
  * offseason while it is still open, Season Complete must own the screen alone:
- * the bracket is dismissed (not stacked under it), the splash surface is opaque
- * and readable, "Proceed to Offseason" is visible and clickable inside the
- * viewport (never under the mobile bottom nav), and the dismissal survives a
- * reload. Run at desktop and at real phone viewports.
+ * the bracket is dismissed (not stacked under it), the backdrop and dialog are
+ * opaque and readable, and "Proceed to Offseason" is fully visible — without
+ * scrolling the page, with real bottom clearance (also with a 48px preview
+ * toolbar docked at the bottom, like the Netlify drawer), outside the dialog's
+ * independently scrolling body, past a simulated safe-area inset — and works
+ * with keyboard, touch and mouse. The dismissal survives a reload.
+ *
+ * Measurements are taken before any scroll-into-view: a button that is only
+ * reachable after scrolling, or only as a sliver, fails.
  */
 import { test, expect } from '@playwright/test';
 import { launchFranchise } from './helpers/franchise.js';
 
 test.setTimeout(900_000);
 
+// Each viewport activates Proceed a different way, so all three are covered.
 const VIEWPORTS = [
-  { name: 'desktop', use: {} },
-  { name: '375x812', use: { viewport: { width: 375, height: 812 }, isMobile: true, hasTouch: true } },
-  { name: '390x844', use: { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true } },
+  { name: '1920x1000', activate: 'keyboard', use: { viewport: { width: 1920, height: 1000 } } },
+  { name: '375x812', activate: 'touch', use: { viewport: { width: 375, height: 812 }, isMobile: true, hasTouch: true } },
+  { name: '390x844', activate: 'mouse', use: { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true } },
 ];
+
+// Height of the Netlify deploy-preview drawer docked at the bottom (measured).
+const PREVIEW_DRAWER_PX = 48;
+// Proceed must sit at least this far above the bottom edge.
+const MIN_BOTTOM_CLEARANCE_PX = PREVIEW_DRAWER_PX + 16;
 
 const phase = (page) => page.evaluate(() => window.state?.league?.phase ?? null);
 const bracketGo = (page) => page.getByRole('button', { name: "Let's Go!", exact: true });
@@ -43,37 +54,94 @@ function contrastRatio(fg, bg) {
   const [a, b] = [lum(fg), lum(bg)].sort((x, y) => y - x);
   return (a + 0.05) / (b + 0.05);
 }
+const alphaOf = (css) => (css.startsWith('rgba') ? Number(css.match(/[\d.]+/g)[3]) : 1);
 
-/** Proceed is inside the viewport and is the element actually hit at its center. */
-async function expectReachable(page, button) {
-  await button.scrollIntoViewIfNeeded();
-  const hit = await button.evaluate((el) => {
-    const r = el.getBoundingClientRect();
-    const x = r.left + r.width / 2;
-    const y = r.top + r.height / 2;
-    const top = document.elementFromPoint(x, y);
-    const bar = document.querySelector('.mobile-bottom-bar');
+/** Geometry of the dialog, its body, footer and Proceed — no scrolling first. */
+function measure(page) {
+  return page.evaluate(() => {
+    const dialog = document.querySelector('[data-testid="season-complete-dialog"]');
+    const body = document.querySelector('[data-testid="season-complete-body"]');
+    const footer = document.querySelector('[data-testid="season-complete-actions"]');
+    const proceed = document.querySelector('[data-testid="season-complete-proceed"]');
+    const r = (el) => el.getBoundingClientRect().toJSON();
+    const p = r(proceed);
+    const top = document.elementFromPoint(p.left + p.width / 2, p.top + p.height / 2);
+    // Probe the button's corners too: a sliver-only hit must fail.
+    const inset = 3;
+    const corners = [
+      [p.left + inset, p.top + inset], [p.right - inset, p.top + inset],
+      [p.left + inset, p.bottom - inset], [p.right - inset, p.bottom - inset],
+    ].map(([x, y]) => {
+      const el = document.elementFromPoint(x, y);
+      return Boolean(el && (el === proceed || proceed.contains(el)));
+    });
     return {
-      rect: { left: r.left, top: r.top, right: r.right, bottom: r.bottom, height: r.height },
-      viewport: { w: window.innerWidth, h: window.innerHeight },
-      hitsButton: Boolean(top && (top === el || el.contains(top))),
-      hitInsideBottomBar: Boolean(top && bar && bar.contains(top)),
+      vw: window.innerWidth,
+      vh: window.innerHeight,
+      pageScrollY: window.scrollY,
+      pageScrollX: window.scrollX,
+      dialog: r(dialog),
+      body: r(body),
+      footer: r(footer),
+      proceed: p,
+      footerPaddingBottom: parseFloat(getComputedStyle(footer).paddingBottom),
+      bodyScroll: { top: body.scrollTop, height: body.scrollHeight, client: body.clientHeight, overflowY: getComputedStyle(body).overflowY },
+      centerHit: Boolean(top && (top === proceed || proceed.contains(top))),
+      cornersHit: corners,
+      activeIsProceed: document.activeElement === proceed,
     };
   });
-  expect(hit.rect.left, 'Proceed not clipped left').toBeGreaterThanOrEqual(0);
-  expect(hit.rect.right, 'Proceed not clipped right').toBeLessThanOrEqual(hit.viewport.w);
-  expect(hit.rect.top, 'Proceed below the top edge').toBeGreaterThanOrEqual(0);
-  expect(hit.rect.bottom, 'Proceed above the bottom edge').toBeLessThanOrEqual(hit.viewport.h);
-  expect(hit.rect.height, 'Proceed touch target').toBeGreaterThanOrEqual(40);
-  expect(hit.hitsButton, 'nothing covers Proceed at its center').toBe(true);
-  expect(hit.hitInsideBottomBar, 'bottom nav does not cover Proceed').toBe(false);
+}
+
+function expectProceedFullyVisible(m, label) {
+  expect(m.pageScrollY, `${label}: the page itself is not scrolled`).toBe(0);
+  expect(m.pageScrollX, `${label}: no horizontal page scroll`).toBe(0);
+  expect(m.proceed.left, `${label}: Proceed not clipped left`).toBeGreaterThanOrEqual(0);
+  expect(m.proceed.right, `${label}: Proceed not clipped right`).toBeLessThanOrEqual(m.vw);
+  expect(m.proceed.top, `${label}: Proceed below the top edge`).toBeGreaterThanOrEqual(0);
+  expect(m.vh - m.proceed.bottom, `${label}: bottom clearance (px)`).toBeGreaterThanOrEqual(MIN_BOTTOM_CLEARANCE_PX);
+  expect(m.proceed.height, `${label}: Proceed touch target`).toBeGreaterThanOrEqual(40);
+  // Inside the footer, the footer inside the dialog, never over the body.
+  expect(m.proceed.top).toBeGreaterThanOrEqual(m.footer.top - 0.5);
+  expect(m.proceed.bottom).toBeLessThanOrEqual(m.footer.bottom + 0.5);
+  expect(m.footer.top, `${label}: footer does not overlap the body`).toBeGreaterThanOrEqual(m.body.bottom - 0.5);
+  expect(m.footer.bottom, `${label}: footer not clipped by the dialog`).toBeLessThanOrEqual(m.dialog.bottom + 0.5);
+  expect(m.centerHit, `${label}: nothing covers Proceed at its center`).toBe(true);
+  expect(m.cornersHit, `${label}: the whole button is exposed, not a sliver`).toEqual([true, true, true, true]);
+}
+
+/** Dock a 48px bar at the bottom, above everything, like the preview drawer. */
+async function withPreviewDrawer(page, fn) {
+  await page.evaluate((h) => {
+    const bar = document.createElement('div');
+    bar.id = 'fake-preview-drawer';
+    Object.assign(bar.style, { position: 'fixed', left: '0', right: '0', bottom: '0', height: `${h}px`, zIndex: '2147483647', background: 'rgba(255,0,0,0.5)' });
+    document.body.appendChild(bar);
+  }, PREVIEW_DRAWER_PX);
+  try { await fn(); } finally { await page.evaluate(() => document.getElementById('fake-preview-drawer')?.remove()); }
+}
+
+/** Scroll the dialog body to its end; the footer and Proceed must not move. */
+async function scrollBodyToEnd(page, before) {
+  const body = page.getByTestId('season-complete-body');
+  await body.hover({ position: { x: 20, y: 20 } });
+  await page.mouse.wheel(0, 4000);
+  await expect.poll(() => body.evaluate((el) => el.scrollTop), { timeout: 5_000 }).toBeGreaterThan(0);
+  const after = await measure(page);
+  expect(after.bodyScroll.top + after.bodyScroll.client, 'body scrolled to its end').toBeGreaterThanOrEqual(after.bodyScroll.height - 2);
+  expect(after.pageScrollY, 'scrolling the body does not scroll the page').toBe(0);
+  expect(Math.abs(after.proceed.top - before.proceed.top), 'Proceed stays pinned while the body scrolls').toBeLessThanOrEqual(0.5);
+  expect(Math.abs(after.footer.top - before.footer.top)).toBeLessThanOrEqual(0.5);
+  return after;
 }
 
 for (const vp of VIEWPORTS) {
   test.describe(`Season Complete with the Playoff Bracket still open (${vp.name})`, () => {
     test.use(vp.use);
 
-    test('Season Complete owns the screen; Proceed is readable, reachable and persists', async ({ page }) => {
+    test('Season Complete owns the screen; Proceed is fully visible, pinned, reachable and persists', async ({ page }) => {
+      const pageErrors = [];
+      page.on('pageerror', (e) => pageErrors.push(String(e)));
       await launchFranchise(page);
       await closeNonBracketOverlays(page);
 
@@ -88,44 +156,116 @@ for (const vp of VIEWPORTS) {
       await expect.poll(() => phase(page), { timeout: 600_000, intervals: [2_000] }).toBe('offseason_resign');
       await expect(page.locator('.app-batch-overlay')).toHaveCount(0, { timeout: 120_000 });
 
-      // Exclusive ownership: exactly one modal surface, the bracket is gone.
+      // ── Exclusive ownership: exactly one modal surface, the bracket is gone. ──
       const dialog = splash(page);
       await expect(dialog).toBeVisible({ timeout: 60_000 });
       await expect(bracketGo(page), 'bracket dismissed, not stacked underneath').toHaveCount(0);
       await expect(bracketTitle(page)).toHaveCount(0);
+      await expect(page.getByRole('dialog', { name: 'Playoff Bracket' })).toHaveCount(0);
       expect(await page.getByRole('dialog', { name: 'Season Complete' }).count()).toBe(1);
 
-      // Opaque, high-contrast surface.
-      const surface = await dialog.evaluate((el) => {
-        const cs = getComputedStyle(el);
-        const heading = [...el.querySelectorAll('div')].find((d) => d.textContent.trim() === 'Season Complete');
+      // ── Opaque, high-contrast surfaces. ──
+      const surface = await page.evaluate(() => {
+        const backdrop = document.querySelector('[data-testid="season-complete-backdrop"]');
+        const dlg = document.querySelector('[data-testid="season-complete-dialog"]');
+        const heading = [...dlg.querySelectorAll('div')].find((d) => d.textContent.trim() === 'Season Complete');
         return {
-          bg: cs.backgroundColor,
-          opacity: Number(cs.opacity),
+          backdropBg: getComputedStyle(backdrop).backgroundColor,
+          backdropOpacity: Number(getComputedStyle(backdrop).opacity),
+          backdropRect: backdrop.getBoundingClientRect().toJSON(),
+          dialogBg: getComputedStyle(dlg).backgroundColor,
+          dialogOpacity: Number(getComputedStyle(dlg).opacity),
           headingColor: heading ? getComputedStyle(heading).color : null,
-          rect: el.getBoundingClientRect().toJSON(),
-          viewport: { w: window.innerWidth, h: window.innerHeight },
+          vw: window.innerWidth,
+          vh: window.innerHeight,
         };
       });
-      const alpha = surface.bg.startsWith('rgba') ? Number(surface.bg.match(/[\d.]+/g)[3]) : 1;
-      expect(alpha, `splash background is opaque (${surface.bg})`).toBe(1);
-      expect(surface.opacity).toBe(1);
-      expect(surface.rect.width).toBeGreaterThanOrEqual(surface.viewport.w);
-      expect(surface.rect.height).toBeGreaterThanOrEqual(surface.viewport.h);
-      expect(contrastRatio(surface.headingColor, surface.bg), 'heading contrast').toBeGreaterThanOrEqual(7);
+      expect(alphaOf(surface.backdropBg), `backdrop is opaque (${surface.backdropBg})`).toBe(1);
+      expect(surface.backdropOpacity).toBe(1);
+      expect(surface.backdropRect.width).toBeGreaterThanOrEqual(surface.vw);
+      expect(surface.backdropRect.height).toBeGreaterThanOrEqual(surface.vh);
+      expect(alphaOf(surface.dialogBg), `dialog is opaque (${surface.dialogBg})`).toBe(1);
+      expect(surface.dialogOpacity).toBe(1);
+      expect(contrastRatio(surface.headingColor, surface.dialogBg), 'heading contrast').toBeGreaterThanOrEqual(7);
 
-      // Proceed is visible, unobstructed and clickable.
+      // ── Proceed fully visible as opened: no page scroll, real clearance. ──
+      const opened = await measure(page);
+      expectProceedFullyVisible(opened, 'as opened');
+      expect(opened.activeIsProceed, 'keyboard focus starts on Proceed').toBe(true);
+      // Bounded dialog: at most 85% of the viewport height (and 760px).
+      expect(opened.dialog.height).toBeLessThanOrEqual(Math.min(opened.vh * 0.85, 760) + 1);
+      expect(opened.bodyScroll.overflowY).toBe('auto');
+
+      // Same with a preview toolbar docked at the bottom.
+      await withPreviewDrawer(page, async () => {
+        const m = await measure(page);
+        expectProceedFullyVisible(m, 'with the preview drawer');
+        expect(m.vh - PREVIEW_DRAWER_PX - m.proceed.bottom, 'Proceed clears the drawer').toBeGreaterThanOrEqual(8);
+      });
+
+      // ── Body scrolls independently; the footer stays pinned. ──
+      if (opened.bodyScroll.height > opened.bodyScroll.client + 1) {
+        const scrolled = await scrollBodyToEnd(page, opened);
+        expectProceedFullyVisible(scrolled, 'body scrolled');
+      }
+      // Always exercise it on a short viewport, where the body must overflow.
+      const size = page.viewportSize();
+      await page.setViewportSize({ width: size.width, height: 560 });
+      const short = await measure(page);
+      expect(short.bodyScroll.height, 'body overflows on a short viewport').toBeGreaterThan(short.bodyScroll.client + 1);
+      expect(short.vh - short.proceed.bottom).toBeGreaterThanOrEqual(MIN_BOTTOM_CLEARANCE_PX);
+      expect(short.centerHit && short.cornersHit.every(Boolean), 'Proceed exposed on a short viewport').toBe(true);
+      await scrollBodyToEnd(page, short);
+      await page.setViewportSize(size);
+      await page.getByTestId('season-complete-body').evaluate((el) => { el.scrollTop = 0; });
+
+      // ── Safe-area inset (e.g. iPhone home indicator, 34px). ──
+      const base = await measure(page);
+      await page.evaluate(() => document.documentElement.style.setProperty('--safe-bottom', '34px'));
+      const inset = await measure(page);
+      expect(inset.footerPaddingBottom - base.footerPaddingBottom, 'footer pads past the inset').toBeCloseTo(34, 0);
+      expectProceedFullyVisible(inset, 'with a 34px safe-area inset');
+      // The scrolling body is not displaced by the inset.
+      if (inset.bodyScroll.height > inset.bodyScroll.client + 1) {
+        const scrolled = await scrollBodyToEnd(page, inset);
+        expectProceedFullyVisible(scrolled, 'safe-area + body scrolled');
+      }
+
+      // ── Keyboard: Tab / Shift+Tab stay on the only action. ──
       const proceed = dialog.getByRole('button', { name: 'Proceed to Offseason', exact: true });
-      await expect(proceed).toBeVisible();
-      await expectReachable(page, proceed);
+      await proceed.focus();
+      await page.keyboard.press('Tab');
+      await expect(proceed).toBeFocused();
+      await page.keyboard.press('Shift+Tab');
+      await expect(proceed).toBeFocused();
+      // Mouse and touch actionability (no activation): visible, stable, receives events.
+      await proceed.click({ trial: true });
+      if (vp.use.hasTouch) await proceed.tap({ trial: true });
+
+      // ── Activate (one real input per viewport) and verify a clean handoff. ──
       const key = await page.evaluate(() => `dismissed:season-complete:${encodeURIComponent(String(window.state.league.activeLeagueId))}:${window.state.league.year}`);
       expect(await page.evaluate((k) => localStorage.getItem(k), key), 'not marked on open').toBeNull();
-      await proceed.click(); // real (non-forced) click: fails if anything intercepts it
+      const final = await measure(page);
+      expectProceedFullyVisible(final, `before ${vp.activate} activation`);
+      if (vp.activate === 'keyboard') {
+        await expect(proceed).toBeFocused();
+        await page.keyboard.press('Enter');
+      } else if (vp.activate === 'touch') {
+        await proceed.tap();
+      } else {
+        await proceed.click();
+      }
       await expect(dialog).toHaveCount(0);
+      await expect(page.getByTestId('season-complete-backdrop')).toHaveCount(0);
       await expect(bracketGo(page), 'bracket does not reappear after Proceed').toHaveCount(0);
       expect(await page.evaluate((k) => localStorage.getItem(k), key)).toBe('1');
+      expect(await phase(page), 'Proceed hands off to the re-signing window').toBe('offseason_resign');
+      // The page is usable again: no modal layer is left behind.
+      await page.evaluate(() => document.documentElement.style.removeProperty('--safe-bottom'));
+      await expect(page.getByTestId('app-shell-ready')).toBeVisible();
+      expect(pageErrors, 'no page errors').toEqual([]);
 
-      // Reload: the dismissal persists and the bracket stays closed.
+      // ── Reload: the dismissal persists and the bracket stays closed. ──
       await page.reload();
       await expect(page.getByTestId('app-shell-ready')).toBeVisible({ timeout: 90_000 });
       await page.waitForFunction(() => window.state?.league?.phase === 'offseason_resign', null, { timeout: 60_000 });

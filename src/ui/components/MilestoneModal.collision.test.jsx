@@ -57,15 +57,33 @@ describe('Season Complete vs Playoff Bracket', () => {
     expect(bracketButton()).toBeNull();
   });
 
-  it('has an opaque surface and a focused, reachable Proceed button', () => {
+  it('has an opaque backdrop and dialog, a scrolling body and a pinned footer with a focused Proceed', () => {
     render(<MilestoneModal league={league({ phase: 'offseason_resign', championTeamId: 1 })} />);
     const dialog = seasonComplete();
-    expect(dialog.style.backgroundColor).toBe('rgb(6, 8, 13)');
-    const proceed = screen.getByRole('button', { name: 'Proceed to Offseason' });
-    expect(document.activeElement).toBe(proceed);
+    const backdrop = screen.getByTestId('season-complete-backdrop');
+    // Opaque at both levels: nothing underneath shows through.
+    expect(backdrop.style.backgroundColor).toBe('rgb(6, 8, 13)');
+    expect(backdrop.style.position).toBe('fixed');
+    expect(backdrop.contains(dialog)).toBe(true);
+    expect(dialog.style.backgroundColor).toBe('rgb(11, 16, 24)');
+    // Bounded flex column: the body scrolls, the footer is outside it.
+    expect(dialog.style.display).toBe('flex');
+    expect(dialog.style.flexDirection).toBe('column');
+    expect(dialog.style.overflow).toBe('hidden');
+    const body = screen.getByTestId('season-complete-body');
     const footer = screen.getByTestId('season-complete-actions');
-    expect(footer.style.position).toBe('sticky');
+    expect(body.style.overflowY).toBe('auto');
+    expect(['0', '0px']).toContain(body.style.minHeight);
+    expect(body.style.flex).toMatch(/^1 1 auto$/);
+    expect(footer.style.flexShrink).toBe('0');
+    expect(footer.parentElement).toBe(dialog);
+    expect(body.contains(footer)).toBe(false);
+    expect(body.nextElementSibling).toBe(footer);
+    const proceed = screen.getByRole('button', { name: 'Proceed to Offseason' });
     expect(footer.contains(proceed)).toBe(true);
+    expect(document.activeElement).toBe(proceed);
+    // The championship content stays inside the scrolling body.
+    expect(body.textContent).toContain('Super Bowl Champions');
   });
 
   it('keeps the reload dismissal: Proceed persists the league + season key', () => {

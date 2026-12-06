@@ -50,6 +50,32 @@ async function quickSimToFinalWhistle(page) {
   return finalBook;
 }
 
+/**
+ * Single-save integrity: the user's game for `week` is archived exactly once,
+ * with the league's recorded final (not a viewer-side score).
+ */
+async function expectSingleArchivedGame(page, week) {
+  const r = await page.evaluate((wk) => {
+    const l = window.state.league;
+    const uid = Number(l.userTeamId);
+    const raw = JSON.parse(localStorage.getItem('footballgm_game_archive_v1') || '{}');
+    const games = Object.values(raw.games ?? raw)
+      .filter((g) => Number(g.week) === wk && (Number(g.homeId) === uid || Number(g.awayId) === uid));
+    const sched = l.schedule?.weeks?.find((w) => Number(w.week) === wk)?.games
+      ?.find((g) => Number(g.home) === uid || Number(g.away) === uid);
+    return {
+      count: games.length,
+      ids: games.map((g) => g.id),
+      archived: games[0] ? { home: games[0].score?.home, away: games[0].score?.away } : null,
+      recorded: sched ? { home: sched.homeScore, away: sched.awayScore } : null,
+    };
+  }, week);
+  expect(r.count, `week ${week}: archived exactly once (${r.ids.join(', ')})`).toBe(1);
+  expect(Number.isFinite(Number(r.archived.home)) && Number.isFinite(Number(r.archived.away))).toBe(true);
+  expect(r.recorded, `week ${week}: league recorded the result`).not.toBeNull();
+  expect(r.archived, `week ${week}: archive holds the recorded final`).toEqual(r.recorded);
+}
+
 async function expectBackOnHub(page, previousWeek) {
   await expect(page.getByTestId('live-game-close'), 'Live Game View closed').toHaveCount(0);
   await expect.poll(async () => (await league(page))?.week, { timeout: 120_000 }).toBeGreaterThan(previousWeek);
@@ -71,15 +97,8 @@ test('Escape closes the Live Game View at the Final Whistle and on the recap; th
   await expect(page.getByTestId('postgame-result-banner')).toHaveCount(0);
   await expect(content(page), 'Escape does not navigate').toHaveAttribute('data-active-tab', 'Roster');
   // The dismissed game was still recorded in the Game Book archive (same
-  // payload the recap would have saved before "Back to Hub →").
-  const archived = await page.evaluate((week) => {
-    const uid = window.state.league.userTeamId;
-    const raw = JSON.parse(localStorage.getItem('footballgm_game_archive_v1') || '{}');
-    const games = Object.values(raw.games ?? raw);
-    return games.find((g) => Number(g.week) === week && (Number(g.homeId) === uid || Number(g.awayId) === uid)) ?? null;
-  }, before.week);
-  expect(archived, 'user game archived after Escape').not.toBeNull();
-  expect(Number.isFinite(Number(archived.score?.home)) && Number.isFinite(Number(archived.score?.away))).toBe(true);
+  // payload the recap would have saved before "Back to Hub →"), exactly once.
+  await expectSingleArchivedGame(page, before.week);
   await closeTransientOverlays(page);
 
   // 2) Escape on the postgame recap: closes like "Back to Hub →".
@@ -93,6 +112,7 @@ test('Escape closes the Live Game View at the Final Whistle and on the recap; th
   await expect(banner, 'recap closed by Escape').toHaveCount(0);
   await expectBackOnHub(page, before.week);
   await expect(content(page)).toHaveAttribute('data-active-tab', 'Roster');
+  await expectSingleArchivedGame(page, before.week);
   await closeTransientOverlays(page);
 
   // 3) A subsequent game opens with fresh Live Game View state; Escape still works.
@@ -102,6 +122,7 @@ test('Escape closes the Live Game View at the Final Whistle and on the recap; th
   await expect(page.getByTestId('postgame-result-banner')).toHaveCount(0);
   await expectBackOnHub(page, before.week);
   await expect(content(page)).toHaveAttribute('data-active-tab', 'Roster');
+  await expectSingleArchivedGame(page, before.week);
 });
 
 test('"Back to Hub →" and the "Close live game viewer ×" button keep working', async ({ page }) => {
@@ -118,6 +139,7 @@ test('"Back to Hub →" and the "Close live game viewer ×" button keep working'
   await page.getByRole('button', { name: /Back to Hub/ }).click();
   await expect(banner).toHaveCount(0);
   await expectBackOnHub(page, before.week);
+  await expectSingleArchivedGame(page, before.week);
   await expect(content(page)).toHaveAttribute('data-active-tab', 'Roster');
   await closeTransientOverlays(page);
 
