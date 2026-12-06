@@ -191,3 +191,31 @@ describe('sortStandingsRows (worker standings path)', () => {
     }
   });
 });
+
+describe('standings tiebreakers count regular-season games only', () => {
+  const teams = [
+    { id: 1, abbr: 'A', conf: 0, div: 0, wins: 10, losses: 7, ptsFor: 400, ptsAgainst: 350 },
+    { id: 2, abbr: 'B', conf: 0, div: 0, wins: 10, losses: 7, ptsFor: 400, ptsAgainst: 350 },
+  ];
+  // Regular season: B beat A head-to-head (B owns the tiebreaker).
+  const regularWeeks = [{ week: 5, games: [{ home: 1, away: 2, played: true, homeScore: 10, awayScore: 20 }] }];
+  const regularOnly = { weeks: regularWeeks };
+
+  it.each([
+    ['a week past 18', { week: 19, games: [{ home: 1, away: 2, played: true, homeScore: 31, awayScore: 3 }] }],
+    ['a playoffRound week', { playoffRound: 'divisional', games: [{ home: 1, away: 2, played: true, homeScore: 31, awayScore: 3 }] }],
+    ['a playoff-round game', { games: [{ home: 1, away: 2, played: true, homeScore: 31, awayScore: 3, round: 'wildcard' }] }],
+    ['an isPlayoff game', { games: [{ home: 1, away: 2, played: true, homeScore: 31, awayScore: 3, isPlayoff: true }] }],
+  ])('ignores %s in h2h, division, conference and common-game records', (_label, playoffWeek) => {
+    const withPlayoffs = { weeks: [...regularWeeks, playoffWeek, { week: 20, playoffRound: 'divisional', games: [{ home: 2, away: 1, played: true, homeScore: 0, awayScore: 28 }] }] };
+    const ctx = buildTiebreakContext(teams, withPlayoffs);
+    const base = buildTiebreakContext(teams, regularOnly);
+    expect(ctx).toEqual(base);
+    expect(ctx.get(1).h2h.get(2)).toEqual({ w: 0, l: 1, t: 0 });
+    expect(ctx.get(1)).toMatchObject({ divW: 0, divL: 1, confW: 0, confL: 1 });
+    expect(ctx.get(2)).toMatchObject({ divW: 1, divL: 0, confW: 1, confL: 0 });
+    // The regular-season head-to-head winner stays ahead despite the playoff rematch.
+    const rows = teams.map((t) => ({ ...t, ties: 0, pf: t.ptsFor, pa: t.ptsAgainst }));
+    expect(sortStandingsRows(rows, withPlayoffs, 42).map((r) => r.id)).toEqual([2, 1]);
+  });
+});

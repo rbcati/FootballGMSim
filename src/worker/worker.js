@@ -5235,8 +5235,13 @@ export function applyGameResultToCache(result, week, seasonId) {
   });
 
   // ── 1. Update team win/loss records in cache ─────────────────────────────
-  const homeTeam = homeTeamSnapshot;
-  const awayTeam = awayTeamSnapshot;
+  // Team wins/losses/ties/ptsFor/ptsAgainst are REGULAR-SEASON standings: they
+  // seed the playoffs, drive the standings tiebreakers, and are archived as the
+  // season's 17-game record. Postseason outcomes live in the playoff schedule
+  // weeks (19-22), the Games archive and meta.championTeamId, so playoff games
+  // must never be folded into these accumulators.
+  const homeTeam = statScope === 'regular' ? homeTeamSnapshot : null;
+  const awayTeam = statScope === 'regular' ? awayTeamSnapshot : null;
 
   if (homeTeam) {
     cache.updateTeam(hId, {
