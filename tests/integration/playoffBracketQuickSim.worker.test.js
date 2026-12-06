@@ -141,14 +141,22 @@ async function runPostseason(leagueId, userFor) {
   expect(runnerUpId).toBe(sb.winner === sb.home ? sb.away : sb.home);
   expect(championId).not.toBe(runnerUpId);
 
-  // Records reconcile: regular season + one W per playoff win, one L per playoff loss.
+  // Records reconcile: team records stay exactly the regular season; playoff
+  // wins/losses come from the bracket alone (one W per playoff win, one L per
+  // playoff loss) and are never folded into the standings.
   const playoffGames = [19, 20, 21, 22].flatMap(snapshotWeek);
+  let playoffWinTotal = 0;
+  let playoffLossTotal = 0;
   for (const team of cache.getAllTeams()) {
     const wins = playoffGames.filter((g) => g.winner === team.id).length;
     const losses = playoffGames.filter((g) => (g.home === team.id || g.away === team.id) && g.winner !== team.id).length;
+    playoffWinTotal += wins;
+    playoffLossTotal += losses;
+    if (team.id === championId) expect({ team: team.abbr, losses }).toEqual({ team: team.abbr, losses: 0 });
     expect({ team: team.abbr, wins: team.wins, losses: team.losses })
-      .toEqual({ team: team.abbr, wins: regular[team.id].wins + wins, losses: regular[team.id].losses + losses });
+      .toEqual({ team: team.abbr, wins: regular[team.id].wins, losses: regular[team.id].losses });
   }
+  expect({ playoffWinTotal, playoffLossTotal }).toEqual({ playoffWinTotal: 13, playoffLossTotal: 13 });
 
   // Persistence: the same bracket, result, champion and records after a reload.
   const bracketBefore = JSON.stringify(playoffGames);

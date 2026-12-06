@@ -6,6 +6,21 @@
  * serializable object.
  */
 
+import { isPostseasonGame } from '../core/championshipInference.js';
+
+const REGULAR_SEASON_LAST_WEEK = 18;
+
+/**
+ * Standings tiebreakers (head-to-head, division, conference, common games,
+ * SOS) are regular-season records only. Playoff weeks (19-22, carrying a
+ * playoffRound) and playoff games (round: 'wildcard' etc.) are excluded.
+ */
+function isRegularSeasonWeek(week) {
+  if (isPostseasonGame(week)) return false;
+  const n = Number(week?.week);
+  return !(Number.isFinite(n) && n > REGULAR_SEASON_LAST_WEEK);
+}
+
 function winPct(wins, losses, ties) {
   const games = wins + losses + ties;
   if (games <= 0) return 0;
@@ -83,7 +98,9 @@ export function buildTiebreakContext(teams, schedule) {
   };
 
   for (const week of (schedule?.weeks ?? [])) {
+    if (!isRegularSeasonWeek(week)) continue;
     for (const game of (week?.games ?? [])) {
+      if (isPostseasonGame(game)) continue;
       // Future games may carry initialized scores. Preserve score-only legacy
       // finals, but never count games explicitly marked unplayed.
       if (game?.played === false || game?.played === 0) continue;
