@@ -91,10 +91,9 @@ function measure(page) {
       bodyScroll: { top: body.scrollTop, height: body.scrollHeight, client: body.clientHeight, overflowY: getComputedStyle(body).overflowY },
       centerHit: Boolean(top && (top === proceed || proceed.contains(top))),
       cornersHit: corners,
-      debug: { radius, cls: proceed.className, edgeHits: [
-        [p.left + radius + 2, cy], [p.right - radius - 2, cy], [cx, p.top + 2], [cx, p.bottom - 2],
-      ].map(([x, y]) => { const el = document.elementFromPoint(x, y); return el ? `${el.tagName.toLowerCase()}.${String(el.className).slice(0, 40)}[${el.dataset?.testid ?? ''}]` : 'none'; }) },
       activeIsProceed: document.activeElement === proceed,
+      // Layout position, independent of the button's hover/press transform.
+      proceedLayout: { offsetTop: proceed.offsetTop, offsetLeft: proceed.offsetLeft, offsetParent: proceed.offsetParent?.dataset?.testid ?? proceed.offsetParent?.tagName ?? null },
     };
   });
 }
@@ -117,7 +116,7 @@ function expectProceedFullyVisible(m, label) {
   expect(m.footer.top, `${label}: footer does not overlap the body`).toBeGreaterThanOrEqual(m.body.bottom - 0.5);
   expect(m.footer.bottom, `${label}: footer not clipped by the dialog`).toBeLessThanOrEqual(m.dialog.bottom + 0.5);
   expect(m.centerHit, `${label}: nothing covers Proceed at its center`).toBe(true);
-  expect(m.cornersHit, `${label}: the whole button is exposed, not a sliver ${JSON.stringify(m.debug)} ${JSON.stringify(m.proceed)}`).toEqual([true, true, true, true]);
+  expect(m.cornersHit, `${label}: the whole button is exposed, not a sliver ${JSON.stringify(m.proceed)}`).toEqual([true, true, true, true]);
 }
 
 /** Dock a 48px bar at the bottom, above everything, like the preview drawer. */
@@ -148,8 +147,15 @@ async function scrollBodyToEnd(page, opened) {
   const after = await measure(page);
   expect(after.bodyScroll.top + after.bodyScroll.client, 'body scrolled to its end').toBeGreaterThanOrEqual(after.bodyScroll.height - 2);
   expect(after.pageScrollY, 'scrolling the body does not scroll the page').toBe(pageScrollBaseline);
-  expect(Math.abs(after.proceed.top - before.proceed.top), 'Proceed stays pinned while the body scrolls').toBeLessThanOrEqual(0.5);
-  expect(Math.abs(after.footer.top - before.footer.top)).toBeLessThanOrEqual(0.5);
+  // The footer and the dialog do not move, and Proceed keeps its place in the
+  // footer. (Its bounding box alone can shift by the 1-2px hover/press lift the
+  // shared .btn styles apply, which is not a layout change.)
+  for (const key of ['top', 'bottom', 'left', 'right']) {
+    expect(Math.abs(after.footer[key] - before.footer[key]), `footer ${key} pinned while the body scrolls`).toBeLessThanOrEqual(0.5);
+    expect(Math.abs(after.dialog[key] - before.dialog[key]), `dialog ${key} unchanged while the body scrolls`).toBeLessThanOrEqual(0.5);
+  }
+  expect(after.proceedLayout, 'Proceed keeps its layout position in the footer').toEqual(before.proceedLayout);
+  expect(Math.abs(after.proceed.top - before.proceed.top), 'Proceed moves at most by the button lift').toBeLessThanOrEqual(2.5);
   return after;
 }
 
