@@ -122,6 +122,34 @@ function focusInto(entry) {
   target.focus({ preventScroll: true });
 }
 
+// The last element focused outside every layer. A modal that opens on its own
+// (e.g. the bracket when the playoffs start) often finds focus on <body>: the
+// control the user was on was disabled or re-rendered while the simulation
+// ran. That control is still the opener focus should go back to.
+let lastFocusedOutside = null;
+let trackingInstalled = false;
+
+function onTrackFocus(event) {
+  if (layers.length === 0 && event.target instanceof Element) lastFocusedOutside = event.target;
+}
+
+export function installFocusTracking() {
+  if (trackingInstalled || typeof document === 'undefined') return;
+  trackingInstalled = true;
+  if (document.activeElement && document.activeElement !== document.body) lastFocusedOutside = document.activeElement;
+  document.addEventListener('focusin', onTrackFocus, true);
+}
+
+/** The element a layer opening now should return focus to. */
+export function resolveOpener(container) {
+  if (typeof document === 'undefined') return null;
+  const active = document.activeElement;
+  if (active && active !== document.body && !(container && container.contains(active))) return active;
+  const remembered = lastFocusedOutside;
+  if (remembered && remembered.isConnected && !(container && container.contains(remembered))) return remembered;
+  return null;
+}
+
 function onFocusIn(event) {
   const top = topEntry();
   const node = top?.getNode();
@@ -206,6 +234,11 @@ export function handleModalLayerKeyDown(id, event, { onEscape = null } = {}) {
 export function resetModalLayers() {
   const wasActive = layers.length > 0;
   layers.length = 0;
+  lastFocusedOutside = null;
   syncFocusGuard(wasActive);
   emit();
 }
+
+// Track from app start: a layer's opener may have been focused long before the
+// layer's component mounted.
+installFocusTracking();

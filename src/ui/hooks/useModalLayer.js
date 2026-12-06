@@ -14,9 +14,11 @@ import {
   getModalLayersVersion,
   getTabbables,
   handleModalLayerKeyDown,
+  installFocusTracking,
   isTopModalLayer,
   pushModalLayer,
   removeModalLayer,
+  resolveOpener,
   subscribeModalLayers,
 } from '../utils/modalLayers.js';
 
@@ -32,11 +34,13 @@ export default function useModalLayer(ref, {
   const onEscapeRef = useRef(onEscape);
   onEscapeRef.current = onEscape;
 
+  // Remember where the user was, even before any modal opens.
+  useLayoutEffect(() => { installFocusTracking(); }, []);
+
   useLayoutEffect(() => {
     if (!open) return undefined;
     const node = ref.current;
-    const active = typeof document !== 'undefined' ? document.activeElement : null;
-    const opener = active && node && !node.contains(active) && active !== document.body ? active : null;
+    const opener = resolveOpener(node);
     pushModalLayer({ id, getNode: () => ref.current, baseZIndex, opener });
     if (node && !node.contains(document.activeElement)) {
       const target = initialFocusRef?.current ?? getTabbables(node)[0] ?? node;

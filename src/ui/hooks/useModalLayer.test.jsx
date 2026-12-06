@@ -104,6 +104,37 @@ describe('useModalLayer', () => {
     expect(document.activeElement).toBe(btn('Open'));
   });
 
+  it('restores focus to the last control the user was on when the modal opened by itself', () => {
+    // E.g. the bracket opens when a simulation reaches the playoffs: the CTA the
+    // user had focused was disabled while it ran, so focus sat on <body>.
+    function AutoOpen() {
+      const [busy, setBusy] = useState(false);
+      const [open, setOpen] = useState(false);
+      return (
+        <div>
+          <button type="button" disabled={busy} onClick={() => setBusy(true)}>Sim</button>
+          <button type="button" onClick={() => { setBusy(false); setOpen(true); }}>Finish</button>
+          {open && (
+            <Layer label="Auto">
+              <button type="button" onClick={() => setOpen(false)}>Done</button>
+            </Layer>
+          )}
+        </div>
+      );
+    }
+    render(<AutoOpen />);
+    btn('Sim').focus();
+    // Browsers blur a control when it is disabled; jsdom does not, so blur first.
+    act(() => btn('Sim').blur());
+    fireEvent.click(btn('Sim'));
+    expect(btn('Sim').disabled).toBe(true);
+    expect(document.activeElement).toBe(document.body);
+    fireEvent.click(btn('Finish')); // programmatic: focus stays on <body>
+    expect(document.activeElement).toBe(btn('Done'));
+    fireEvent.click(btn('Done'));
+    expect(document.activeElement, 'focus returns to the control the user was on').toBe(btn('Sim'));
+  });
+
   it('does not restore focus to an opener that is gone or disabled', () => {
     function Gone() {
       const [opener, setOpener] = useState(true);

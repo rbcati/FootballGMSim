@@ -66,11 +66,14 @@ function measure(page) {
     const r = (el) => el.getBoundingClientRect().toJSON();
     const p = r(proceed);
     const top = document.elementFromPoint(p.left + p.width / 2, p.top + p.height / 2);
-    // Probe the button's corners too: a sliver-only hit must fail.
-    const inset = 3;
+    // Probe the button's four edges too (inside its rounded corners, which
+    // hit-testing respects): a sliver-only hit must fail.
+    const radius = Math.min(parseFloat(getComputedStyle(proceed).borderTopLeftRadius) || 0, p.height / 2);
+    const cx = p.left + p.width / 2;
+    const cy = p.top + p.height / 2;
     const corners = [
-      [p.left + inset, p.top + inset], [p.right - inset, p.top + inset],
-      [p.left + inset, p.bottom - inset], [p.right - inset, p.bottom - inset],
+      [p.left + radius + 2, cy], [p.right - radius - 2, cy],
+      [cx, p.top + 2], [cx, p.bottom - 2],
     ].map(([x, y]) => {
       const el = document.elementFromPoint(x, y);
       return Boolean(el && (el === proceed || proceed.contains(el)));
@@ -88,6 +91,9 @@ function measure(page) {
       bodyScroll: { top: body.scrollTop, height: body.scrollHeight, client: body.clientHeight, overflowY: getComputedStyle(body).overflowY },
       centerHit: Boolean(top && (top === proceed || proceed.contains(top))),
       cornersHit: corners,
+      debug: { radius, cls: proceed.className, edgeHits: [
+        [p.left + radius + 2, cy], [p.right - radius - 2, cy], [cx, p.top + 2], [cx, p.bottom - 2],
+      ].map(([x, y]) => { const el = document.elementFromPoint(x, y); return el ? `${el.tagName.toLowerCase()}.${String(el.className).slice(0, 40)}[${el.dataset?.testid ?? ''}]` : 'none'; }) },
       activeIsProceed: document.activeElement === proceed,
     };
   });
@@ -107,7 +113,7 @@ function expectProceedFullyVisible(m, label) {
   expect(m.footer.top, `${label}: footer does not overlap the body`).toBeGreaterThanOrEqual(m.body.bottom - 0.5);
   expect(m.footer.bottom, `${label}: footer not clipped by the dialog`).toBeLessThanOrEqual(m.dialog.bottom + 0.5);
   expect(m.centerHit, `${label}: nothing covers Proceed at its center`).toBe(true);
-  expect(m.cornersHit, `${label}: the whole button is exposed, not a sliver`).toEqual([true, true, true, true]);
+  expect(m.cornersHit, `${label}: the whole button is exposed, not a sliver ${JSON.stringify(m.debug)} ${JSON.stringify(m.proceed)}`).toEqual([true, true, true, true]);
 }
 
 /** Dock a 48px bar at the bottom, above everything, like the preview drawer. */
