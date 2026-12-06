@@ -5,21 +5,44 @@
  *  1. Playoff Bracket Reveal — shows the 14-team bracket (7 per conference)
  *  2. Season Complete Splash — shows the champion after the Super Bowl
  *
- * Both are non-blocking overlays that dismiss on click or button press.
+ * Both are blocking modal layers (hooks/useModalLayer.js): focus stays inside
+ * the one on top, closing returns focus to its opener, and background
+ * controls cannot launch other surfaces while one is open. The bracket closes
+ * on its button, a backdrop click or Escape; Season Complete only on Proceed.
  */
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
+import { createPortal } from "react-dom";
 import { teamColor } from "../../data/team-utils.js";
 import { deriveFranchisePressure } from "../utils/pressureModel.js";
 import { buildCoachingNarrativeCards } from "../utils/coachingIdentity.js";
 import { buildTeamIntelligence } from "../utils/teamIntelligence.js";
 import { franchiseInvestmentSummary } from "../utils/franchiseInvestments.js";
 import { deriveSuperBowlResult } from "../utils/superBowlResult.js";
+import { getLeagueIdentity } from "../utils/leagueIdentity.js";
+import { isDismissed, markDismissed, seasonCompleteDismissalKey } from "../utils/dismissalStore.js";
+import useModalLayer from "../hooks/useModalLayer.js";
+
+// Modal layers render into <body>: inside the app shell an ancestor keeps a
+// `transform` from its entrance animation, which would make these "fixed"
+// overlays position against that ancestor (moving with the page) and trap
+// their z-index in its stacking context.
+function renderModalLayer(node) {
+  return typeof document !== "undefined" ? createPortal(node, document.body) : node;
+}
 
 // ── Playoff Bracket Modal ────────────────────────────────────────────────────
 
-function PlayoffBracketModal({ playoffSeeds, teams, onDismiss }) {
-  if (!playoffSeeds || !teams?.length) return null;
+function PlayoffBracketModal({ playoffSeeds, teams, onDismiss, open: requested = true, replaced = false, returnFocus = null }) {
+  const dialogRef = useRef(null);
+  const goRef = useRef(null);
+  const open = requested && Boolean(playoffSeeds && teams?.length);
+  // Closing hands focus back to the explicit return target (the control that
+  // started the simulation that opened the bracket) or the phase-aware primary
+  // action. When Season Complete replaces the bracket, focus is left for the
+  // new modal instead of being sent behind it.
+  const layer = useModalLayer(dialogRef, { open, initialFocusRef: goRef, onEscape: onDismiss, returnFocus, restoreFocus: !replaced });
+  if (!open) return null;
 
   const teamMap = {};
   teams.forEach((t) => {
@@ -30,8 +53,9 @@ function PlayoffBracketModal({ playoffSeeds, teams, onDismiss }) {
   const confKeys = Object.keys(playoffSeeds);
   const confLabels = { 0: "AFC", 1: "NFC", AFC: "AFC", NFC: "NFC" };
 
-  return (
+  return renderModalLayer(
     <div
+      data-testid="playoff-bracket-backdrop"
       onClick={onDismiss}
       style={{
         position: "fixed",
@@ -40,7 +64,7 @@ function PlayoffBracketModal({ playoffSeeds, teams, onDismiss }) {
         right: 0,
         bottom: 0,
         background: "rgba(0,0,0,0.85)",
-        zIndex: 10000,
+        zIndex: layer.zIndex,
         display: "flex",
         flexDirection: "column",
         alignItems: "center",
@@ -50,8 +74,16 @@ function PlayoffBracketModal({ playoffSeeds, teams, onDismiss }) {
       }}
     >
       <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Playoff Bracket"
+        data-testid="playoff-bracket-dialog"
+        tabIndex={-1}
+        onKeyDown={layer.onKeyDown}
         onClick={(e) => e.stopPropagation()}
         style={{
+          outline: "none",
           background: "var(--surface)",
           borderRadius: "var(--radius-lg)",
           padding: "var(--space-8)",
@@ -260,6 +292,7 @@ function PlayoffBracketModal({ playoffSeeds, teams, onDismiss }) {
 
         <div style={{ textAlign: "center", marginTop: "var(--space-6)" }}>
           <button
+            ref={goRef}
             className="btn btn-primary"
             onClick={onDismiss}
             style={{ minWidth: 200 }}
@@ -274,7 +307,13 @@ function PlayoffBracketModal({ playoffSeeds, teams, onDismiss }) {
 
 // ── Season Complete Splash ──────────────────────────────────────────────────
 
-function SeasonCompleteSplash({ championTeamId, teams, onProceed, league, superBowl = null }) {
+function SeasonCompleteSplash({ championTeamId, teams, onProceed, league, superBowl = null, returnFocus = null }) {
+  const dialogRef = useRef(null);
+  const proceedRef = useRef(null);
+  const ready = championTeamId != null && Boolean(teams?.length) && teams.some((t) => t.id === championTeamId);
+  // A blocking layer: keyboard users land on the primary action and Tab stays
+  // inside. No Escape: leaving requires the explicit (persisted) Proceed.
+  const layer = useModalLayer(dialogRef, { open: ready, initialFocusRef: proceedRef, returnFocus });
   if (championTeamId == null || !teams?.length) return null;
 
   const champ = teams.find((t) => t.id === championTeamId);
@@ -296,29 +335,70 @@ function SeasonCompleteSplash({ championTeamId, teams, onProceed, league, superB
     recap = `Closed the year with a ${champ.ovr} OVR title run.`;
   }
 
-  return (
+  return renderModalLayer(
+    // Opaque backdrop: nothing underneath (e.g. the Playoff Bracket or the
+    // page) shows through or takes pointer input. The bottom padding keeps the
+    // dialog, and so its footer, well clear of the screen edge and of anything
+    // docked there (mobile bottom nav, home indicator, preview toolbars).
     <div
-      role="dialog"
-      aria-modal="true"
-      aria-label="Season Complete"
+      data-testid="season-complete-backdrop"
       style={{
         position: "fixed",
         top: 0,
         left: 0,
         right: 0,
         bottom: 0,
-        background: "radial-gradient(circle at top, rgba(214,178,94,0.18), rgba(0,0,0,0.92) 45%)",
-        zIndex: 10000,
+        backgroundColor: "#06080d",
+        backgroundImage: "radial-gradient(circle at top, rgba(214,178,94,0.16), rgba(6,8,13,0) 55%)",
+        zIndex: layer.zIndex,
         display: "flex",
         flexDirection: "column",
         alignItems: "center",
-        justifyContent: "safe center",
-        overflowY: "auto",
+        justifyContent: "center",
         boxSizing: "border-box",
-        gap: "var(--space-3)",
-        padding: "var(--space-5)",
+        padding: "max(16px, var(--safe-top, 0px)) 16px 72px",
       }}
     >
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Season Complete"
+        data-testid="season-complete-dialog"
+        tabIndex={-1}
+        onKeyDown={layer.onKeyDown}
+        style={{
+          // Bounded flex column: the body scrolls, the footer never does.
+          display: "flex",
+          flexDirection: "column",
+          flex: "0 1 auto",
+          minHeight: 0,
+          width: "min(560px, 100%)",
+          maxHeight: "min(85dvh, 760px)",
+          boxSizing: "border-box",
+          overflow: "hidden",
+          outline: "none",
+          backgroundColor: "#0b1018",
+          border: "1px solid rgba(214,178,94,0.35)",
+          borderRadius: 16,
+          boxShadow: "0 24px 60px rgba(0,0,0,0.6)",
+        }}
+      >
+      <div
+        data-testid="season-complete-body"
+        style={{
+          flex: "1 1 auto",
+          minHeight: 0,
+          overflowY: "auto",
+          overscrollBehavior: "contain",
+          WebkitOverflowScrolling: "touch",
+          display: "flex",
+          flexDirection: "column",
+          alignItems: "center",
+          gap: "var(--space-3)",
+          padding: "var(--space-5) var(--space-4)",
+        }}
+      >
       <div
         style={{
           fontSize: 58,
@@ -507,18 +587,36 @@ function SeasonCompleteSplash({ championTeamId, teams, onProceed, league, superB
           <div style={{ fontSize: "0.78rem", color: "var(--text-muted)", marginTop: 4 }}>{coachingMoment.detail}</div>
         </div>
       )}
-      <button
-        className="btn btn-primary"
-        onClick={onProceed}
+      </div>
+      {/* The primary action is outside the scrolling body: always visible,
+          never overlapping the content, padded past the safe-area inset. */}
+      <div
+        data-testid="season-complete-actions"
         style={{
-          marginTop: "var(--space-2)",
-          minWidth: 220,
-          fontSize: "var(--text-base)",
-          fontWeight: 800,
+          flexShrink: 0,
+          display: "flex",
+          justifyContent: "center",
+          padding: "var(--space-3) var(--space-4) calc(var(--space-4) + var(--safe-bottom, env(safe-area-inset-bottom, 0px)))",
+          backgroundColor: "#0b1018",
+          borderTop: "1px solid rgba(255,255,255,0.10)",
         }}
       >
-        Proceed to Offseason
-      </button>
+        <button
+          ref={proceedRef}
+          className="btn btn-primary"
+          data-testid="season-complete-proceed"
+          onClick={onProceed}
+          style={{
+            minWidth: 220,
+            minHeight: 44,
+            fontSize: "var(--text-base)",
+            fontWeight: 800,
+          }}
+        >
+          Proceed to Offseason
+        </button>
+      </div>
+      </div>
     </div>
   );
 }
@@ -530,13 +628,25 @@ export default function MilestoneModal({
   seasonFinale = null,
   onDismissPlayoffs,
   onDismissChampion,
+  // Explicit focus return target from the action that started the simulation
+  // these milestones appear after (see utils/focusReturn.js).
+  returnFocus = null,
 }) {
   const [showPlayoffs, setShowPlayoffs] = useState(false);
   const [showChampion, setShowChampion] = useState(false);
 
   // Track seen milestones to prevent re-showing
   const [seenPlayoffSeeds, setSeenPlayoffSeeds] = useState(null);
-  const [seenChampion, setSeenChampion] = useState(null);
+  // The Season Complete splash is scoped to (league, season), not to the
+  // champion: a repeat champion next season, or another league at the same
+  // season number, still gets its splash. `shownSeasonKey` stops re-opening it
+  // within this session; an explicit "Proceed" persists the dismissal.
+  const [shownSeasonKey, setShownSeasonKey] = useState(null);
+  const leagueIdentity = getLeagueIdentity(league);
+  const seasonLabel = league?.year ?? league?.seasonId ?? null;
+  const seasonCompleteKey = seasonCompleteDismissalKey(leagueIdentity, seasonLabel);
+  // Unscoped fallback (missing league id/season): in-session only, never persisted.
+  const sessionSeasonKey = seasonCompleteKey ?? `session:${String(leagueIdentity ?? "?")}:${String(seasonLabel ?? "?")}:${String(league?.championTeamId ?? "?")}`;
 
   // Detect playoff phase entry
   useEffect(() => {
@@ -555,12 +665,13 @@ export default function MilestoneModal({
     if (
       league?.phase === "offseason_resign" &&
       league?.championTeamId != null &&
-      league?.championTeamId !== seenChampion
+      sessionSeasonKey !== shownSeasonKey &&
+      !isDismissed(seasonCompleteKey)
     ) {
       setShowChampion(true);
-      setSeenChampion(league.championTeamId);
+      setShownSeasonKey(sessionSeasonKey);
     }
-  }, [league?.phase, league?.championTeamId]);
+  }, [league?.phase, league?.championTeamId, sessionSeasonKey, seasonCompleteKey]);
 
   // The splash belongs to the re-signing window; once the offseason moves on
   // (e.g. advanced without pressing "Proceed"), it must not cover later screens.
@@ -568,25 +679,49 @@ export default function MilestoneModal({
     if (showChampion && league?.phase && league.phase !== "offseason_resign") setShowChampion(false);
   }, [league?.phase, showChampion]);
 
+  // The bracket belongs to the playoffs. When the phase moves on (e.g. Sim to
+  // Offseason finishes with the bracket still open) it closes, so the Season
+  // Complete splash owns the screen alone. The worker reports the re-signing
+  // phase before the champion; while the splash is still due, the bracket
+  // stays up until the splash replaces it, so focus never drops behind the
+  // modals in that gap (it would land on the page, then jump to the splash).
+  const seasonCompleteDue = league?.phase === "offseason_resign"
+    && sessionSeasonKey !== shownSeasonKey
+    && !isDismissed(seasonCompleteKey);
+  useEffect(() => {
+    if (showPlayoffs && league?.phase && league.phase !== "playoffs" && !seasonCompleteDue) setShowPlayoffs(false);
+  }, [league?.phase, showPlayoffs, seasonCompleteDue]);
+  // Season Complete is exclusive: opening it closes the bracket.
+  useEffect(() => {
+    if (showChampion && showPlayoffs) setShowPlayoffs(false);
+  }, [showChampion, showPlayoffs]);
+
   return (
     <>
-      {showPlayoffs && (
-        <PlayoffBracketModal
-          playoffSeeds={league?.playoffSeeds}
-          teams={league?.teams}
-          onDismiss={() => {
-            setShowPlayoffs(false);
-            onDismissPlayoffs?.();
-          }}
-        />
-      )}
+      {/* Stays mounted so its last render knows why it closes: dismissed
+          (focus returns) or replaced by Season Complete (focus moves on).
+          Never both open, even in the render before the effects settle. */}
+      <PlayoffBracketModal
+        open={showPlayoffs && !showChampion}
+        replaced={showChampion}
+        returnFocus={returnFocus}
+        playoffSeeds={league?.playoffSeeds}
+        teams={league?.teams}
+        onDismiss={() => {
+          setShowPlayoffs(false);
+          onDismissPlayoffs?.();
+        }}
+      />
       {showChampion && (
         <SeasonCompleteSplash
           championTeamId={league?.championTeamId}
           teams={league?.teams}
           league={league}
           superBowl={deriveSuperBowlResult(league, seasonFinale)}
+          returnFocus={returnFocus}
           onProceed={() => {
+            // Explicit user dismissal: persist it for this league + season.
+            markDismissed(seasonCompleteKey);
             setShowChampion(false);
             onDismissChampion?.();
           }}

@@ -3,10 +3,13 @@
  *
  * Shown after a simulated week completes (skip/sim-to-end modes).
  * Displays final score, W/L result, momentum change and optional injuries.
- * Accessible: focus trap, Escape to close.
+ * Accessible: a modal layer (hooks/useModalLayer.js) — focus trap, Escape to
+ * close when it is the top modal, focus returns to its opener.
  */
 
-import React, { useEffect, useRef, useMemo } from 'react';
+import React, { useRef, useMemo } from 'react';
+import { createPortal } from 'react-dom';
+import useModalLayer from '../hooks/useModalLayer.js';
 import { buildPostgameEmotionalFrame } from '../utils/postgameEmotionalFrame.js';
 import GameResultSummaryCard from './GameResultSummaryCard.jsx';
 import { buildPostgameBriefing } from '../utils/postgameBriefing.js';
@@ -59,6 +62,8 @@ function InjuryItem({ player }) {
   );
 }
 
+const renderIntoBody = (node) => (typeof document !== 'undefined' ? createPortal(node, document.body) : node);
+
 export default function PostGameSummary({
   gameResult,
   leaders,
@@ -75,40 +80,15 @@ export default function PostGameSummary({
   const overlayRef = useRef(null);
   const closeButtonRef = useRef(null);
 
-  // Focus the close button on mount
-  useEffect(() => {
-    closeButtonRef.current?.focus();
-  }, []);
-
-  // Escape key closes the summary
-  useEffect(() => {
-    const onKey = (e) => {
-      if (e.key === 'Escape') onClose?.();
-    };
-    document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
-  }, [onClose]);
-
-  // Basic focus trap: keep Tab/Shift+Tab inside the overlay
-  useEffect(() => {
-    const el = overlayRef.current;
-    if (!el) return;
-    const focusable = 'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])';
-    const trap = (e) => {
-      if (e.key !== 'Tab') return;
-      const nodes = Array.from(el.querySelectorAll(focusable)).filter((n) => !n.disabled);
-      if (!nodes.length) return;
-      const first = nodes[0];
-      const last = nodes[nodes.length - 1];
-      if (e.shiftKey) {
-        if (document.activeElement === first) { e.preventDefault(); last.focus(); }
-      } else {
-        if (document.activeElement === last) { e.preventDefault(); first.focus(); }
-      }
-    };
-    el.addEventListener('keydown', trap);
-    return () => el.removeEventListener('keydown', trap);
-  }, []);
+  // A blocking modal layer: focus starts on the close button and stays inside
+  // while this is the top layer; Escape closes it only then (not when another
+  // modal, e.g. the Playoff Bracket, is open above it).
+  const layer = useModalLayer(overlayRef, {
+    open: Boolean(gameResult),
+    baseZIndex: 9600,
+    initialFocusRef: closeButtonRef,
+    onEscape: () => onClose?.(),
+  });
 
   const emotionalFrame = useMemo(
     () => buildPostgameEmotionalFrame(gameResult, leaders, injuries, momentumChange, recentResults),
@@ -149,7 +129,9 @@ export default function PostGameSummary({
 
   const injuryList = briefing.injuries;
 
-  return (
+  // Rendered into <body> like the other modal layers, so its fixed overlay
+  // and z-index are relative to the viewport, not a transformed ancestor.
+  return renderIntoBody(
     <div
       role="dialog"
       aria-modal="true"
@@ -157,8 +139,11 @@ export default function PostGameSummary({
       data-testid="post-game-summary"
       className="post-game-summary-overlay"
       ref={overlayRef}
+      tabIndex={-1}
+      onKeyDown={layer.onKeyDown}
       style={{
-        position: 'fixed', inset: 0, zIndex: 9600,
+        outline: 'none',
+        position: 'fixed', inset: 0, zIndex: layer.zIndex,
         background: 'rgba(0,0,0,0.86)',
         backdropFilter: 'blur(14px)',
         overflowY: 'auto',

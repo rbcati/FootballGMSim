@@ -21,13 +21,10 @@ const TIMEOUT = 90000;
 
 async function goToNews(page) {
   // Try primary nav data-testid first (desktop), then bottom nav button (mobile).
-  const navNews = page.locator('[data-testid="nav-news"], [data-testid="primary-nav-news"]').first();
-  if (await navNews.isVisible({ timeout: 3000 }).catch(() => false)) {
-    await navNews.click({ force: true });
-  } else {
-    const newsBtn = page.getByRole('button', { name: /^News$/i }).first();
-    await newsBtn.click();
-  }
+  // News lives under League: open the section, then its News sub-tab.
+  const navLeague = page.locator('[data-testid="nav-league"], [data-testid="mobile-nav-league"]').filter({ visible: true }).first();
+  await navLeague.click({ force: true });
+  await page.getByTestId('section-tab-news').click();
   // Wait for the news feed or HeroCard title
   await expect(
     page.getByText(/News & Injuries|Weekly Intelligence|News Feed/i).first(),

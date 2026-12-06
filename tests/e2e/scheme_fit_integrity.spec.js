@@ -6,9 +6,9 @@ for (const width of [1280, 390]) {
     await page.setViewportSize({ width, height: 900 });
     await page.goto('/');
     await launchFranchise(page);
-    const teamNav = page.locator('[data-testid="nav-team"], [data-testid="primary-nav-team"]').first();
+    const teamNav = page.locator('[data-testid="nav-roster"], [data-testid="primary-nav-roster"]').first();
     if (await teamNav.isVisible()) await teamNav.click();
-    else await page.getByRole('button', { name: 'Team', exact: true }).click();
+    else await page.getByTestId('mobile-nav-roster').click();
     const lineup = page.getByTestId('lineup-command-center');
     await expect(lineup).toBeVisible();
     await expect(lineup.locator('.lineup-summary__schemes')).toContainText(/Good fit|Average fit|Poor fit/);

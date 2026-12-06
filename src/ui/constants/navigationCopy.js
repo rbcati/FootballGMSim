@@ -1,18 +1,28 @@
 export const NAV_LABELS = Object.freeze({
+  dashboard: 'Dashboard',
+  roster: 'Roster',
+  transactions: 'Transactions',
+  league: 'League',
+  gameplan: 'Game Plan',
+  more: 'More',
+  // Legacy four-section labels (still referenced by older copy/tests).
   hq: 'HQ',
   team: 'Team',
-  league: 'League',
   news: 'News',
-  more: 'More',
 });
 
 // Short helper text shown under each primary nav section so a new GM can tell
 // what lives where without clicking through. Keyed by shell section id.
 export const SECTION_SUBTITLES = Object.freeze({
+  dashboard: 'Your weekly command center',
+  roster: 'Players, injuries, staff & finances',
+  transactions: 'Trades, free agency, re-signing & the draft',
+  league: 'News, story, league pulse, standings, stats & history',
+  gameplan: 'Weekly prep, game plan, depth chart & training',
+  // Legacy section ids (normalized to the sections above).
   hq: 'Your weekly command center',
-  team: 'Roster, depth chart, staff & finances',
-  league: 'Standings, stats, trades, draft & history',
-  news: 'Headlines & franchise storylines',
+  team: 'Players, injuries, staff & finances',
+  news: 'News, story, league pulse, standings, stats & history',
 });
 
 // Single source of truth for per-page orientation copy: a clear title and a one
@@ -63,6 +73,12 @@ export const PAGE_ORIENTATION = Object.freeze({
   Story: { title: 'Franchise Story', subtitle: 'Your franchise narrative and major storylines.' },
   'League Pulse': { title: 'League Pulse', subtitle: 'The mood and momentum shifts across the league.' },
   '🤖 GM Advisor': { title: 'GM Advisor', subtitle: 'Suggested next moves for your franchise.' },
+  'God Mode': { title: 'God Mode', subtitle: 'Commissioner tools for editing the league.' },
+  Coaches: { title: 'Coaches', subtitle: 'Your coaching staff and their ratings.' },
+  '🎙️ Coaches': { title: 'Coaching', subtitle: 'Coaching identity, hires, and philosophy.' },
+  'Draft Room': { title: 'Rookie Draft (Classic)', subtitle: 'The classic rookie draft board.' },
+  '🎓 Draft': { title: 'Draft Big Board', subtitle: 'Rank prospects before the draft.' },
+  Strategy: { title: 'Strategy', subtitle: 'Team strategy and scheme settings.' },
 });
 
 // Display-label overrides for sub-nav buttons. The underlying tab id (used for
@@ -70,6 +86,15 @@ export const PAGE_ORIENTATION = Object.freeze({
 // so the label matches its destination. Keyed by canonical tab id.
 export const TAB_DISPLAY_LABELS = Object.freeze({
   Transactions: 'Trade',
+  Draft: 'Draft Room',
+  'Draft Room': 'Rookie Draft (Classic)',
+  '🎓 Draft': 'Big Board',
+  'Contract Center': 'Re-Signing & Contracts',
+  '🎙️ Coaches': 'Coaching',
+  '🤖 GM Advisor': 'GM Advisor',
+  Team: 'Team Hub',
+  League: 'League Hub',
+  Leaders: 'Stat Leaders',
   'History Hub': 'History',
   '💰 Cap': 'Salary Cap',
   Financials: 'Finances',

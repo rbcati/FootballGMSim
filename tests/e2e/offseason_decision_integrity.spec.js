@@ -30,7 +30,7 @@ async function openCenter(page, expectSplash = true) {
     await page.keyboard.press('Escape');
     await expect(briefing).toBeHidden();
   }
-  await page.locator('[data-testid="nav-team"], [data-testid="primary-nav-team"]').first().click();
+  await page.locator('[data-testid="nav-transactions"], [data-testid="primary-nav-transactions"]').first().click();
   await page.getByTestId('section-tab-contract-center').click();
   console.info('Contract Center opened');
   await expect(page.getByText('Re-signing Center', { exact: true })).toBeVisible();
@@ -68,7 +68,11 @@ for (const team of ['Buffalo', 'Miami']) test(`${team}: manual decisions persist
   await page.reload();
   await dismissPreviewDrawer(page);
   await expect(page.getByTestId('app-shell-ready')).toBeVisible({ timeout: 60000 });
-  await openCenter(page);
+  // Season Complete was dismissed before the reload; the dismissal is keyed to
+  // this league + season and persists, so the splash must not return.
+  await page.waitForTimeout(2000);
+  await expect(page.getByRole('button', { name: 'Proceed to Offseason', exact: true })).toHaveCount(0);
+  await openCenter(page, false);
   await expect(page.locator('tr').filter({ hasText: target.name }).locator('td').nth(10)).toHaveText('Let Walk');
   const extension = targets[1];
   const previous = (await readPlayer(page, extension.id)).contract;
@@ -83,7 +87,7 @@ for (const team of ['Buffalo', 'Miami']) test(`${team}: manual decisions persist
   await expect(page.getByTestId('app-shell-ready')).toBeVisible({ timeout: 60000 });
   const saved = (await readPlayer(page, extension.id)).contract;
   for (const key of ['years', 'yearsTotal', 'baseAnnual', 'signingBonus', 'guaranteedPct']) expect(saved[key]).toBe(after.contract[key]);
-  await openCenter(page);
+  await openCenter(page, false); // splash stays dismissed (keyed to league + season)
   if (Number(await page.getByTestId('unresolved-key-expirings').textContent()) === 0) {
     await page.locator('tr').filter({ hasText: target.name }).getByRole('button', { name: 'Defer', exact: true }).click();
     await expect(page.getByTestId('unresolved-key-expirings')).toHaveText('1');

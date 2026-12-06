@@ -261,3 +261,79 @@ describe('PostGameScreen onArchiveReady payload', () => {
     expect(archiveSpy.mock.calls[0][0]).toMatchObject({ homeScore: 0, awayScore: 0 });
   });
 });
+
+describe('PostGameScreen Escape', () => {
+  beforeEach(() => { cleanup(); });
+  const base = {
+    homeTeam: { id: 1, abbr: 'HME', name: 'Home' },
+    awayTeam: { id: 2, abbr: 'AWY', name: 'Away' },
+    homeScore: 24,
+    awayScore: 17,
+    userTeamId: 1,
+  };
+
+  it('leaves the recap like "Back to Hub →", once', () => {
+    const onContinue = vi.fn();
+    render(<PostGameScreen {...base} onContinue={onContinue} />);
+    fireEvent.keyDown(document, { key: 'Escape' });
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(onContinue).toHaveBeenCalledTimes(1);
+  });
+
+  it('ignores Escape another handler already consumed, and other keys', () => {
+    const onContinue = vi.fn();
+    render(<PostGameScreen {...base} onContinue={onContinue} />);
+    fireEvent.keyDown(document, { key: 'Enter' });
+    const consumed = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    consumed.preventDefault();
+    document.dispatchEvent(consumed);
+    expect(onContinue).not.toHaveBeenCalled();
+  });
+
+  it('"Back to Hub →" still continues', () => {
+    const onContinue = vi.fn();
+    render(<PostGameScreen {...base} onContinue={onContinue} />);
+    fireEvent.click(screen.getByRole('button', { name: /Back to Hub/ }));
+    expect(onContinue).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('buildPostGameArchivePayload', () => {
+  beforeEach(() => { cleanup(); });
+
+  it('is exactly what the recap archives on mount (so Escape-dismissed games archive the same)', async () => {
+    const { buildPostGameArchivePayload } = await import('./PostGameScreen.jsx');
+    const input = {
+      boxScoreGameId: 'g-esc-1',
+      week: 4,
+      homeTeam: { id: 1, abbr: 'HME', name: 'Home' },
+      awayTeam: { id: 2, abbr: 'AWY', name: 'Away' },
+      homeScore: 31,
+      awayScore: 10,
+      logs: [{ text: 'Touchdown run', isTouchdown: true, quarter: 2, clock: '4:11' }],
+      playerStats: { home: { 7: { name: 'QB', pos: 'QB', stats: { passYd: 250 } } }, away: {} },
+      scoringSummary: [{ quarter: 2, team: 'HME', points: 7 }],
+      quarterScores: { home: [7, 7, 10, 7], away: [3, 0, 7, 0] },
+    };
+    const archiveSpy = vi.fn();
+    await act(async () => {
+      render(
+        <PostGameScreen
+          {...input}
+          boxScoreGameId={input.boxScoreGameId}
+          userTeamId={1}
+          onArchiveReady={archiveSpy}
+          onContinue={() => {}}
+        />,
+      );
+    });
+    expect(archiveSpy).toHaveBeenCalledTimes(1);
+    expect(buildPostGameArchivePayload(input)).toEqual(archiveSpy.mock.calls[0][0]);
+  });
+
+  it('returns null without a game id or a strict final', async () => {
+    const { buildPostGameArchivePayload } = await import('./PostGameScreen.jsx');
+    expect(buildPostGameArchivePayload({ boxScoreGameId: null, homeScore: 1, awayScore: 0 })).toBeNull();
+    expect(buildPostGameArchivePayload({ boxScoreGameId: 'g', homeScore: null, awayScore: 0 })).toBeNull();
+  });
+});

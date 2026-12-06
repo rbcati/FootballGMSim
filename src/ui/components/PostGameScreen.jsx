@@ -18,6 +18,68 @@ import { buildReasoningBullets, buildPlayerLeadersFromArchive } from "../../core
 import { readStrictFinalScore } from "../../core/gameArchive.js";
 import ReplayableGameFlowViewer from "./ReplayableGameFlowViewer.jsx";
 
+function notableMomentsFrom(logs) {
+  return (logs || [])
+    .filter((l) => l?.isTouchdown || l?.turnover || /field goal|sack|interception|fumble/i.test(l?.text ?? ""))
+    .slice(-5)
+    .reverse();
+}
+
+/**
+ * The Game Book archive for a finished, watched game. Pure: the recap saves it
+ * on mount, and dismissing the Live Game View with Escape (which skips the
+ * recap) saves the identical payload. Returns null without a game id or a
+ * strict final score.
+ */
+export function buildPostGameArchivePayload({
+  boxScoreGameId, week, homeTeam, awayTeam, homeScore, awayScore, logs = [],
+  playerStats = null, teamStats = null, scoringSummary = null, quarterScores = null, canonicalEvents = null,
+}) {
+  const strictFinalScore = readStrictFinalScore({ homeScore, awayScore });
+  if (!boxScoreGameId || !strictFinalScore) return null;
+  const notableMoments = notableMomentsFrom(logs);
+  const hasCanonicalStats = Boolean(
+    playerStats && (Object.keys(playerStats.home ?? {}).length || Object.keys(playerStats.away ?? {}).length),
+  );
+  const recapText = notableMoments.length
+    ? notableMoments.map((m) => `Q${m.quarter ?? "?"} ${m.clock ?? ""} ${m.text ?? "Momentum swing"}`).join(" ")
+    : `${awayTeam?.abbr ?? "AWY"} ${strictFinalScore.away} - ${strictFinalScore.home} ${homeTeam?.abbr ?? "HME"}`;
+  // Persist the CANONICAL box score, never narration-derived player totals, so
+  // the Game Book and season accumulation read the same authority the score
+  // came from. Fall back to empty sides when canonical stats are unavailable
+  // rather than recounting play-log references.
+  const canonicalPlayerStats = hasCanonicalStats
+    ? { home: playerStats.home ?? {}, away: playerStats.away ?? {} }
+    : { home: {}, away: {} };
+  // Persist the CANONICAL scoring summary / quarter scores / event ledger
+  // (#1700) so the Game Book replays the exact same scoreAfter progression
+  // the live viewer showed — never the narration-derived `notableMoments`.
+  // Legacy fallback to notableMoments only when no canonical ledger exists.
+  const archivedScoringSummary = Array.isArray(scoringSummary) ? scoringSummary : notableMoments;
+  return {
+    gameId: boxScoreGameId,
+    season: null,
+    week,
+    homeId: homeTeam?.id,
+    awayId: awayTeam?.id,
+    homeAbbr: homeTeam?.abbr,
+    awayAbbr: awayTeam?.abbr,
+    homeScore: strictFinalScore.home,
+    awayScore: strictFinalScore.away,
+    recapText,
+    logs,
+    playerStats: canonicalPlayerStats,
+    ...(teamStats ? { teamStats } : {}),
+    scoringSummary: archivedScoringSummary,
+    ...(quarterScores ? { quarterScores } : {}),
+    ...(Array.isArray(canonicalEvents) && canonicalEvents.length ? { canonicalEvents } : {}),
+    summary: {
+      storyline: recapText,
+      simOutputs: null,
+    },
+  };
+}
+
 // ── Error boundary so a crash here never freezes the whole app ────────────────
 // Recovery contract: the fallback is a fully opaque, anchored surface (no
 // unrelated screen bleeding through behind it), the copy is honest (the game
@@ -292,10 +354,7 @@ function PostGameScreenInner({ rawGameRecord, boxScoreGame, gameRecord,
   const gfs = useMemo(() => buildGameFlowSummary(rawGameRecord ?? boxScoreGame ?? gameRecord ?? null), [rawGameRecord, boxScoreGame, gameRecord]);
   const [showReplay, setShowReplay] = useState(false);
 
-  const notableMoments = (logs || [])
-    .filter((l) => l?.isTouchdown || l?.turnover || /field goal|sack|interception|fumble/i.test(l?.text ?? ""))
-    .slice(-5)
-    .reverse();
+  const notableMoments = notableMomentsFrom(logs);
   // Only render the interactive Game Flow card when it has real content.
   const hasGameFlow = Boolean(gfs) || notableMoments.length > 0;
 
@@ -308,47 +367,29 @@ function PostGameScreenInner({ rawGameRecord, boxScoreGame, gameRecord,
   );
   const archiveSavedRef = React.useRef(false);
   React.useEffect(() => {
-    if (archiveSavedRef.current || !boxScoreGameId || typeof onArchiveReady !== "function" || !strictFinalScore) return;
-    archiveSavedRef.current = true;
-    const recapText = notableMoments.length
-      ? notableMoments.map((m) => `Q${m.quarter ?? "?"} ${m.clock ?? ""} ${m.text ?? "Momentum swing"}`).join(" ")
-      : `${awayTeam?.abbr ?? "AWY"} ${strictFinalScore.away} - ${strictFinalScore.home} ${homeTeam?.abbr ?? "HME"}`;
-    // Persist the CANONICAL box score, never narration-derived player totals, so
-    // the Game Book and season accumulation read the same authority the score
-    // came from. Fall back to empty sides when canonical stats are unavailable
-    // rather than recounting play-log references.
-    const canonicalPlayerStats = hasCanonicalStats
-      ? { home: playerStats.home ?? {}, away: playerStats.away ?? {} }
-      : { home: {}, away: {} };
-    // Persist the CANONICAL scoring summary / quarter scores / event ledger
-    // (#1700) so the Game Book replays the exact same scoreAfter progression
-    // the live viewer showed — never the narration-derived `notableMoments`.
-    // Legacy fallback to notableMoments only when no canonical ledger exists.
-    const hasCanonicalLedger = Array.isArray(scoringSummary);
-    const archivedScoringSummary = hasCanonicalLedger ? scoringSummary : notableMoments;
-    onArchiveReady({
-      gameId: boxScoreGameId,
-      season: null,
-      week,
-      homeId: homeTeam?.id,
-      awayId: awayTeam?.id,
-      homeAbbr: homeTeam?.abbr,
-      awayAbbr: awayTeam?.abbr,
-      homeScore: strictFinalScore.home,
-      awayScore: strictFinalScore.away,
-      recapText,
-      logs,
-      playerStats: canonicalPlayerStats,
-      ...(teamStats ? { teamStats } : {}),
-      scoringSummary: archivedScoringSummary,
-      ...(quarterScores ? { quarterScores } : {}),
-      ...(Array.isArray(canonicalEvents) && canonicalEvents.length ? { canonicalEvents } : {}),
-      summary: {
-        storyline: recapText,
-        simOutputs: null,
-      },
+    if (archiveSavedRef.current || typeof onArchiveReady !== "function") return;
+    const payload = buildPostGameArchivePayload({
+      boxScoreGameId, week, homeTeam, awayTeam, homeScore, awayScore, logs,
+      playerStats, teamStats, scoringSummary, quarterScores, canonicalEvents,
     });
-  }, [awayScore, awayTeam?.abbr, awayTeam?.id, boxScoreGameId, canonicalEvents, hasCanonicalStats, homeScore, homeTeam?.abbr, homeTeam?.id, logs, notableMoments, onArchiveReady, playerStats, quarterScores, scoringSummary, strictFinalScore, teamStats, week]);
+    if (!payload) return;
+    archiveSavedRef.current = true;
+    onArchiveReady(payload);
+  }, [awayScore, awayTeam, boxScoreGameId, canonicalEvents, homeScore, homeTeam, logs, onArchiveReady, playerStats, quarterScores, scoringSummary, teamStats, week]);
+
+  // Escape leaves the recap exactly like "Back to Hub →". Once only, and not
+  // when another handler already consumed the key (e.g. an open popover).
+  const continuedRef = React.useRef(false);
+  React.useEffect(() => {
+    const onKey = (event) => {
+      if (event.key !== "Escape" || event.defaultPrevented || continuedRef.current) return;
+      event.preventDefault();
+      continuedRef.current = true;
+      onContinue?.();
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [onContinue]);
 
   const canOpenGameBook = Boolean(boxScoreGameId && hasStrictFinal);
 

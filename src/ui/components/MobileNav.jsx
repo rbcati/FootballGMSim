@@ -2,56 +2,77 @@ import React, { useState, useEffect } from 'react';
 import { SHELL_SECTIONS } from '../utils/shellNavigation.js';
 import GlossaryPopover from './GlossaryPopover.jsx';
 
-// More-drawer destinations. Entries are canonical dashboard tab ids unless
-// explicitly marked as an App-owned action (currently Saves).
-// Ordered weekly-loop first so the core game flow is reachable in one tap.
+// More-drawer destinations, grouped by the five primary sections. Entries are
+// canonical dashboard tab ids unless explicitly marked as an App-owned action
+// (currently Saves). Each section's full sub-tab list is also reachable from
+// the scrollable sub-tab row at the top of the dashboard.
 export const MORE_GROUPS = [
   {
-    title: 'Weekly Loop',
+    title: 'Dashboard',
     items: [
+      { id: 'HQ', label: 'Franchise HQ', icon: HomeIcon },
+      { id: 'Offseason', label: 'Offseason', icon: HomeIcon },
+      { id: '🤖 GM Advisor', label: 'GM Advisor', icon: AdvisorIcon },
+      { id: 'God Mode', label: 'God Mode', icon: GodModeIcon },
+    ],
+  },
+  {
+    title: 'Roster',
+    items: [
+      { id: 'Roster Hub', label: 'Roster Hub', icon: RosterIcon },
+      { id: 'Injuries', label: 'Injuries', icon: InjuryIcon },
+      { id: 'Staff', label: 'Staff', icon: StaffIcon },
+      { id: '💰 Cap', label: 'Salary Cap', icon: FinancesIcon },
+      { id: 'Financials', label: 'Finances', icon: FinancesIcon },
+    ],
+  },
+  {
+    title: 'Transactions',
+    items: [
+      { id: 'Transactions', label: 'Trade', icon: TradesIcon },
+      { id: 'Free Agency', label: 'Free Agency', icon: FAIcon },
+      { id: 'Contract Center', label: 'Contracts', icon: ContractIcon },
+      { id: 'Draft', label: 'Draft Room', icon: DraftIcon },
+    ],
+  },
+  {
+    title: 'League',
+    items: [
+      { id: 'News', label: 'News', icon: NewsIcon },
       { id: 'Weekly Results', label: 'Weekly Results', icon: StandingsIcon },
       { id: 'Schedule', label: 'Schedule', icon: DraftIcon },
       { id: 'Standings', label: 'Standings', icon: StandingsIcon },
       { id: 'Stats', label: 'League Stats', icon: AnalyticsIcon },
-    ],
-  },
-  {
-    title: 'Team',
-    items: [
-      { id: 'Roster Hub', label: 'Roster / Depth', icon: RosterIcon },
-      { id: 'Game Plan', label: 'Game Plan', icon: TrainingIcon },
-      { id: 'Staff', label: 'Staff', icon: StaffIcon },
-      { id: 'Injuries', label: 'Injuries', icon: InjuryIcon },
-      { id: 'Contract Center', label: 'Contracts', icon: ContractIcon },
-      { id: '💰 Cap', label: 'Salary Cap', icon: FinancesIcon },
-    ],
-  },
-  {
-    title: 'Front Office',
-    items: [
-      { id: 'Transactions', label: 'Trade', icon: TradesIcon },
-      { id: 'Free Agency', label: 'Free Agency', icon: FAIcon },
-      { id: 'Draft', label: 'Draft', icon: DraftIcon },
+      { id: 'Analytics', label: 'Analytics', icon: AnalyticsIcon },
       { id: 'History Hub', label: 'History', icon: HomeIcon },
       { id: 'Awards & Records', label: 'Awards & Records', icon: StandingsIcon },
     ],
   },
   {
-    title: 'Tools',
+    title: 'Game Plan',
     items: [
-      { id: '🤖 GM Advisor', label: 'GM Advisor', icon: AdvisorIcon },
-      { id: 'Analytics', label: 'Analytics', icon: AnalyticsIcon },
+      { id: 'Game Plan', label: 'Game Plan', icon: TrainingIcon },
+      { id: 'Weekly Prep', label: 'Weekly Prep', icon: TrainingIcon },
+      { id: 'Depth Chart', label: 'Depth Chart', icon: RosterIcon },
+      { id: 'Training', label: 'Training', icon: TrainingIcon },
+    ],
+  },
+  {
+    title: 'Game',
+    items: [
       { id: 'Saves', label: 'Saves', icon: SaveIcon, action: 'app', value: 'saves' },
-      { id: 'God Mode', label: 'God Mode', icon: GodModeIcon },
     ],
   },
 ];
 
+// Bottom bar: the five primary sections (horizontally scrollable on narrow
+// phones) plus the More drawer.
 export const BOTTOM_TABS = [
-  { id: 'HQ', label: 'HQ', icon: HomeIcon, action: 'section', value: SHELL_SECTIONS.hq },
-  { id: 'Team', label: 'Team', icon: RosterIcon, action: 'section', value: SHELL_SECTIONS.team },
+  { id: 'Dashboard', label: 'Dashboard', icon: HomeIcon, action: 'section', value: SHELL_SECTIONS.dashboard },
+  { id: 'Roster', label: 'Roster', icon: RosterIcon, action: 'section', value: SHELL_SECTIONS.roster },
+  { id: 'Transactions', label: 'Transactions', icon: TradesIcon, action: 'section', value: SHELL_SECTIONS.transactions },
   { id: 'League', label: 'League', icon: StandingsIcon, action: 'section', value: SHELL_SECTIONS.league },
-  { id: 'News', label: 'News', icon: NewsIcon, action: 'destination', value: 'News' },
+  { id: 'Game Plan', label: 'Game Plan', icon: TrainingIcon, action: 'section', value: SHELL_SECTIONS.gameplan },
   { id: 'More', label: 'More', icon: MoreIcon, action: 'menu', value: 'more' },
 ];
 
@@ -159,13 +180,14 @@ export default function MobileNav({ activeSection, activeTab, onSectionChange, o
               key={tab.id}
               className={`mobile-bottom-tab premium-bottom-tab ${isActive ? 'active' : ''}`}
               onClick={onClick}
-              aria-label={tab.label}
+              aria-label={tab.ariaLabel ?? tab.label}
+              data-testid={`mobile-nav-${tab.value}`}
               aria-current={tab.action !== 'menu' && isActive ? 'page' : undefined}
               aria-expanded={tab.action === 'menu' ? menuOpen : undefined}
             >
               <Icon size={20} />
               <span className="mobile-bottom-label">{tab.label}</span>
-              {(tab.id === 'Team' && hasTeamAlerts) || (tab.id === 'League' && hasLeagueAlerts) ? <span className="mobile-bottom-tab__badge" aria-hidden /> : null}
+              {(tab.id === 'Roster' && hasTeamAlerts) || (tab.id === 'League' && hasLeagueAlerts) ? <span className="mobile-bottom-tab__badge" aria-hidden /> : null}
             </button>
           );
         })}

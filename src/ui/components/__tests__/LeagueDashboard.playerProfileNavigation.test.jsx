@@ -41,7 +41,7 @@ describe('LeagueDashboard Player Profile workflow navigation', () => {
     ['Open contracts', 'Contracts'],
   ])('closes the profile before opening %s', async (actionLabel, destinationHeading) => {
     render(<LeagueDashboard league={league} actions={actions} busy={false} simulating={false} onAdvanceWeek={vi.fn()} />);
-    fireEvent.click(screen.getByTestId('nav-team'));
+    fireEvent.click(screen.getByTestId('nav-roster'));
     fireEvent.click(screen.getByTestId('section-tab-team'));
     fireEvent.click(screen.getByRole('button', { name: 'Open test player' }));
     const profile = await screen.findByTestId('player-profile');

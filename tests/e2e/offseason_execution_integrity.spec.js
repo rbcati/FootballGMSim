@@ -144,7 +144,7 @@ test.beforeAll(async ({ browser }) => {
 test.afterAll(async () => { await page?.close(); });
 
 test('Draft page renders in a fresh franchise', async () => {
-  await openTab('nav-league', 'draft');
+  await openTab('nav-transactions', 'draft');
   await expect(page.getByText('Draft encountered a render error')).toHaveCount(0);
   await expect(page.locator('body')).not.toContainText('Minified React error #185');
   await expect(page.locator('body')).toContainText(/Draft/);
@@ -336,7 +336,7 @@ let walkName;
 let extendedName = null;
 
 test('Re-signing: Confirm extension commits or explains itself; Let Walk persists; Advance names blockers', async () => {
-  await openTab('nav-team', 'contract-center');
+  await openTab('nav-transactions', 'contract-center');
   await expect(page.getByText('Re-signing Center', { exact: true })).toBeVisible();
   const rows = page.locator('tr').filter({ has: page.getByRole('button', { name: 'Extend', exact: true }) });
   const count = await rows.count();
@@ -398,7 +398,7 @@ test('Re-signing: Confirm extension commits or explains itself; Let Walk persist
 
   // Advance with non-key/key players still Pending: the confirm names them,
   // and declining leaves an explicit message (never a silent no-op).
-  await openTab('nav-team', 'contract-center');
+  await openTab('nav-transactions', 'contract-center');
   const gateText = await page.getByTestId('resign-advance-gate').innerText();
   expect(gateText).toMatch(/will leave the roster and enter the free-agent pool/);
   dialogAnswer = 'dismiss';
@@ -432,7 +432,7 @@ test('Re-signing → Free Agency executes Let Walk into the FA pool', async () =
   state = await check();
   expect(state).toMatchObject({ inPool: true, onRoster: false });
   // The UI FA pool shows him too.
-  await openTab('nav-league', 'free-agency');
+  await openTab('nav-transactions', 'free-agency');
   const search = page.getByPlaceholder(/search/i).first();
   if (await search.isVisible().catch(() => false)) await search.fill(walkName);
   await expect(page.locator('body')).toContainText(walkName, { timeout: 30_000 });
@@ -447,7 +447,7 @@ test('Free Agency → Draft (page renders, picks by hand, history logs) → 2027
   }
   await expect.poll(phase, { timeout: 120_000 }).toBe('draft');
 
-  await openTab('nav-league', 'draft');
+  await openTab('nav-transactions', 'draft');
   await expect(page.getByText('Draft encountered a render error')).toHaveCount(0);
   // Make every Buffalo pick by hand; the draft room simulates CPU picks.
   for (let guard = 0; guard < 120; guard += 1) {

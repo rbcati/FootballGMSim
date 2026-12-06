@@ -54,7 +54,7 @@ describe('navigation page orientation copy', () => {
 
 describe('section subtitles', () => {
   it('describes the purpose of each primary nav section', () => {
-    for (const section of ['hq', 'team', 'league', 'news']) {
+    for (const section of ['dashboard', 'roster', 'transactions', 'league', 'gameplan', 'hq', 'team', 'news']) {
       expect(getSectionSubtitle(section).length).toBeGreaterThan(0);
     }
     expect(Object.isFrozen(SECTION_SUBTITLES)).toBe(true);
@@ -93,7 +93,7 @@ describe('HQ next-action cues', () => {
   it('falls back to the display label for tabs without an action cue', () => {
     // No action cue defined -> reuse the clarified display label, not a raw id.
     expect(getNextActionLabel('History Hub')).toBe('History');
-    expect(getNextActionLabel('Draft')).toBe('Draft');
+    expect(getNextActionLabel('Draft')).toBe('Draft Room');
   });
 
   it('only references tabs that also carry page orientation copy', () => {
