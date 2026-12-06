@@ -634,12 +634,21 @@ for (const vp of JOURNEY_VIEWPORTS) {
       const bodyBox = await body.boundingBox();
       const scrollBy = async (dy) => {
         if (touch) {
+          // A finger swipe inside the body: raw touch start/move/end (headless
+          // Chromium ignores synthesized touch scroll gestures).
           const client = await page.context().newCDPSession(page);
-          await client.send('Input.synthesizeScrollGesture', {
-            x: Math.round(bodyBox.x + bodyBox.width / 2), y: Math.round(bodyBox.y + bodyBox.height / 2),
-            yDistance: -dy, gestureSourceType: 'touch', speed: 2000,
-          });
+          const x = Math.round(bodyBox.x + bodyBox.width / 2);
+          const mid = bodyBox.y + bodyBox.height / 2;
+          const from = mid + dy / 2;
+          const to = mid - dy / 2;
+          await client.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y: Math.round(from) }] });
+          for (let i = 1; i <= 10; i += 1) {
+            await client.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x, y: Math.round(from + ((to - from) * i) / 10) }] });
+            await page.waitForTimeout(16);
+          }
+          await client.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
           await client.detach();
+          await page.waitForTimeout(300);
         } else {
           await body.hover({ position: { x: 20, y: 20 } });
           await page.mouse.wheel(0, dy);
@@ -647,9 +656,9 @@ for (const vp of JOURNEY_VIEWPORTS) {
       };
       const scrollable = await body.evaluate((el) => el.scrollHeight - el.clientHeight);
       if (scrollable > 2) {
-        await expect.poll(async () => { await scrollBy(Math.min(600, bodyBox.height * 0.8)); return remaining(); }, { timeout: 30_000, intervals: [200] }).toBeLessThanOrEqual(2);
+        await expect.poll(async () => { await scrollBy(Math.min(600, bodyBox.height * 0.6)); return remaining(); }, { timeout: 30_000, intervals: [200] }).toBeLessThanOrEqual(2);
         const footerEnd = await footerAt();
-        await expect.poll(async () => { await scrollBy(-Math.min(600, bodyBox.height * 0.8)); return body.evaluate((el) => el.scrollTop); }, { timeout: 30_000, intervals: [200] }).toBeLessThanOrEqual(1);
+        await expect.poll(async () => { await scrollBy(-Math.min(600, bodyBox.height * 0.6)); return body.evaluate((el) => el.scrollTop); }, { timeout: 30_000, intervals: [200] }).toBeLessThanOrEqual(1);
         const footerBack = await footerAt();
         for (const f of [footerEnd, footerBack]) {
           expect(Math.abs(f.top - footerStart.top), 'footer stationary while the body scrolls').toBeLessThanOrEqual(0.5);
