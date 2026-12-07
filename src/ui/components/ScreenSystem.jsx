@@ -26,7 +26,7 @@ export function ScreenHeader({
       {metadata.length > 0 ? (
         <div className="app-screen-header__meta">
           {metadata.map((item) => (
-            <span key={`${item.label}-${item.value}`} className="app-screen-meta-pill">
+            <span key={`${item.label}-${item.value}`} className="app-screen-meta-pill" data-testid={item.testId}>
               <strong>{item.label}</strong> {item.value}
             </span>
           ))}

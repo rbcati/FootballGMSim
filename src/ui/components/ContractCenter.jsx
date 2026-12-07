@@ -13,6 +13,7 @@ import {
 import { summarizeNegotiationStance } from '../../core/contracts/negotiation.js';
 import { derivePlayerContractFinancials, playerCurrentCapHit } from '../utils/contractFormatting.js';
 import { deriveTeamCapSnapshot } from '../utils/numberFormatting.js';
+import { deriveExpiringContracts, teamRosterPlayers } from '../utils/contractExpiryView.js';
 import { evaluateResignRecommendation } from '../utils/contractInsights.js';
 import { buildContractOfferInsight, toneToContractInsightColor } from '../utils/contractOfferInsights.js';
 import { logCompletedContractAction, persistFranchiseChronicle } from '../utils/franchiseChronicle.js';
@@ -488,7 +489,16 @@ export default function ContractCenter({ league, actions, compact = false, onNav
   const [statusMessage, setStatusMessage] = useState('');
 
   const team = useMemo(() => (league?.teams ?? []).find((t) => Number(t.id) === Number(league?.userTeamId)) ?? null, [league]);
-  const { board, capOutlook } = useMemo(() => buildRetentionBoard(team ?? {}, league ?? {}), [team, league]);
+  // buildRetentionBoard reads the team's players from league.players, which the
+  // worker view state never sends: hydrate it from the team's own roster. Its
+  // candidate selection (active-status players of this team) is unchanged.
+  const retentionLeague = useMemo(() => (Array.isArray(league?.players)
+    ? league
+    : { ...(league ?? {}), players: teamRosterPlayers(team) ?? [] }), [league, team]);
+  const { board, capOutlook } = useMemo(() => buildRetentionBoard(team ?? {}, retentionLeague), [team, retentionLeague]);
+  // Expiring count: the same engine-backed count as the Franchise Summary.
+  const expiring = useMemo(() => deriveExpiringContracts(team), [team]);
+  const expiringLabel = expiring.isAvailable ? expiring.count : '—';
   const capSnapshot = useMemo(() => deriveTeamCapSnapshot(team), [team]);
   const grouped = useMemo(() => groupRows(board), [board]);
 
@@ -538,7 +548,7 @@ export default function ContractCenter({ league, actions, compact = false, onNav
         subtitle="Prioritize extensions, identify inefficient deals, and protect future cap flexibility."
         eyebrow={team?.name ?? 'Contract Center'}
         metadata={[
-          { label: 'Expiring', value: grouped['Expiring now']?.length ?? 0 },
+          { label: 'Expiring', value: expiringLabel, testId: 'contract-center-expiring' },
           { label: 'Cap room', value: money(capSnapshot.capRoom) },
           { label: 'Next year', value: money(capOutlook.projectedCapRoomNextYear) },
         ]}
@@ -557,7 +567,7 @@ export default function ContractCenter({ league, actions, compact = false, onNav
         ]}
       />
 
-      <TeamCapSummaryStrip capSnapshot={capSnapshot} rosterCount={team?.roster?.length ?? 0} expiringCount={grouped['Expiring now']?.length ?? 0} />
+      <TeamCapSummaryStrip capSnapshot={capSnapshot} rosterCount={team?.roster?.length ?? 0} expiringCount={expiringLabel} />
 
       <section className="card" style={{ padding: compact ? '10px' : 'var(--space-3)' }}>
         <div style={{ marginTop: 6, color: 'var(--text-subtle)', fontSize: 12 }}>{capOutlook.summary}</div>

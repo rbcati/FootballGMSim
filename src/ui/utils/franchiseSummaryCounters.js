@@ -1,4 +1,4 @@
-import { contractRemainingYears } from '../../core/contracts/contractYears.js';
+import { deriveExpiringContracts } from './contractExpiryView.js';
 import {
   applyPickOwnershipRepairs,
   buildUngeneratedRegularPicks,
@@ -15,11 +15,6 @@ import {
 
 const UNAVAILABLE = Object.freeze({ isAvailable: false, count: null });
 
-function idKey(value) {
-  if (value == null || value === '') return null;
-  return String(value);
-}
-
 /**
  * Same team-id comparison PR #1816's inventory uses (3 and "3" match).
  */
@@ -30,38 +25,15 @@ function teamKey(value) {
 }
 
 /**
- * EXPIRING: unique active roster players whose contract ends after the current
- * season, with ContractCenter / ReSigningCenter semantics:
- *  - roster scope (core/retention/reSigning.js buildRetentionBoard): the
- *    team's players whose `(status ?? 'active') === 'active'` (IR, practice
- *    squad and other non-active statuses are excluded), and whose `teamId`,
- *    when present, is this team (stale records of traded players excluded);
- *  - expiring: remaining contract years <= 1, read from the contract's
- *    authoritative length (core/contracts/contractYears.js:
- *    contract.years, else contract.yearsRemaining). A player with no recorded
- *    contract length is not counted rather than guessed;
- *  - duplicate player records (same id) are counted once.
+ * EXPIRING: the user team's players whose contracts the engine will release
+ * when the re-signing window closes (core planContractExpiry, see
+ * contractExpiryView.js): injured-reserve and practice-squad players included;
+ * extended, tagged and RFA-tendered players and players without a contract
+ * excluded; duplicate records counted once.
  */
 export function deriveExpiringContractCount(league, userTeam) {
-  if (!userTeam || !Array.isArray(userTeam.roster)) return UNAVAILABLE;
-  const teamId = teamKey(userTeam.id);
-  const seen = new Set();
-  let count = 0;
-  for (const player of userTeam.roster) {
-    if (!player || typeof player !== 'object') continue;
-    if ((player.status ?? 'active') !== 'active') continue;
-    const playerTeam = teamKey(player.teamId);
-    if (playerTeam != null && teamId != null && playerTeam !== teamId) continue;
-    const remaining = contractRemainingYears(player.contract);
-    if (remaining == null || remaining > 1) continue;
-    const key = idKey(player.id);
-    if (key != null) {
-      if (seen.has(key)) continue;
-      seen.add(key);
-    }
-    count += 1;
-  }
-  return { isAvailable: true, count };
+  const { isAvailable, count } = deriveExpiringContracts(userTeam);
+  return isAvailable ? { isAvailable, count } : UNAVAILABLE;
 }
 
 /**

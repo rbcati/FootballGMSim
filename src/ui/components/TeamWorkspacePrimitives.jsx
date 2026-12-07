@@ -79,7 +79,7 @@ export function TeamCapSummaryStrip({ capSnapshot, rosterCount, starterHealth = 
       {expiringCount != null ? (
         <div className="team-cap-summary-strip__item">
           <span>Expiring deals</span>
-          <strong>{expiringCount}</strong>
+          <strong data-testid="team-cap-strip-expiring">{expiringCount}</strong>
         </div>
       ) : null}
     </section>
