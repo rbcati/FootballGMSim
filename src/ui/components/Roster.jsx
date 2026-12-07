@@ -357,7 +357,7 @@ function CapBar({ capUsed, capTotal, deadCap = 0 }) {
             whiteSpace: "nowrap",
           }}
         >
-          {formatMoneyM(safeCapUsed)} / {formatMoneyM(safeCapTotal, "—", { digits: 0 })}
+          {formatMoneyM(capUsed)} / {formatMoneyM(capTotal, "—", { digits: 0 })}
         </span>
         {safeDeadCap > 0 && (
           <div
@@ -2733,7 +2733,7 @@ export default function Roster({ league, actions, onPlayerSelect, onNavigate = n
     );
   }
 
-  const capSnapshot = deriveTeamCapSnapshot(team, { fallbackCapTotal: 255 });
+  const capSnapshot = deriveTeamCapSnapshot(team);
   const capUsed = capSnapshot.capUsed;
   const capTotal = capSnapshot.capTotal;
   const capRoom = capSnapshot.capRoom;

@@ -1,15 +1,8 @@
 import React, { useMemo, useState } from 'react';
-import { SALARY_CAP_AMOUNT } from '../../core/constants.js';
+import { deriveTeamCapSnapshot, formatMoneyM } from '../utils/numberFormatting.js';
+import { contractYearsRemaining, playerCurrentCapHit } from '../utils/contractFormatting.js';
 
-const safeContract = (player) => player?.contract ?? {
-  salary: 2,
-  years: 1,
-  guaranteed: 0,
-  isFranchiseTagged: false,
-};
-
-const calcCapSpace = (roster) =>
-  SALARY_CAP_AMOUNT - (Array.isArray(roster) ? roster : []).reduce((sum, p) => sum + (safeContract(p)?.salary ?? 2), 0);
+const formatCapHit = (value) => (value == null ? '—' : Number(value).toFixed(1));
 
 function marketRate(pos, ovr) {
   const byOvr = (elite, star, depth) => {
@@ -29,48 +22,56 @@ function marketRate(pos, ovr) {
 export default function CapManager({ league, actions }) {
   const userTeam = (Array.isArray(league?.teams) ? league?.teams : []).find((t) => t?.id === league?.userTeamId) ?? null;
   const roster = Array.isArray(userTeam?.roster) ? userTeam?.roster : [];
-  const deadCap = userTeam?.deadCap ?? 0;
-  const used = useMemo(() => roster.reduce((sum, p) => sum + (safeContract(p)?.salary ?? 2), 0), [roster]);
-  const capSpace = calcCapSpace(roster) - deadCap;
-  // Pending free agency offers reserve cap room until they resolve.
+  // Baseline: the worker's canonical cap fields, read verbatim (never re-summed
+  // from the roster; capUsed already includes dead money).
+  const cap = useMemo(() => deriveTeamCapSnapshot(userTeam), [userTeam]);
+  const capSpace = cap.capRoom;
+  // Pending free agency offers reserve cap room until they resolve. This is a
+  // projection, shown separately from the baseline snapshot.
   const reservedPendingCap = useMemo(
     () => (Array.isArray(league?.pendingOffers) ? league.pendingOffers : [])
       .filter((row) => row?.status === 'pending')
       .reduce((sum, row) => sum + (Number(row?.annualCapHit) || 0), 0),
     [league?.pendingOffers],
   );
-  const effectiveCapSpace = capSpace - reservedPendingCap;
+  const effectiveCapSpace = capSpace == null ? null : capSpace - reservedPendingCap;
   const [ext, setExt] = useState(null);
   const [offer, setOffer] = useState({ years: 3, salary: 8, guaranteedPct: 50 });
 
-  const usageColor = used < 150 ? '#34C759' : used <= 185 ? '#FF9F0A' : '#FF453A';
+  const usedPct = cap.usedPct;
+  const usageColor = usedPct == null ? '#6b7280' : usedPct < 75 ? '#34C759' : usedPct <= 92.5 ? '#FF9F0A' : '#FF453A';
 
   return (
     <div className="card-premium" style={{ padding: 16 }}>
-      <h3>Cap Space: ${capSpace.toFixed(1)}M remaining of $200M</h3>
+      <h3>
+        Cap Space: <span data-testid="cap-manager-room">{formatMoneyM(capSpace)}</span> remaining of{' '}
+        <span data-testid="cap-manager-total">{formatMoneyM(cap.capTotal)}</span>
+      </h3>
       <div style={{ height: 10, background: '#1f2937', borderRadius: 999, overflow: 'hidden', marginBottom: 8 }}>
-        <div style={{ width: `${Math.min(100, (used / SALARY_CAP_AMOUNT) * 100)}%`, height: '100%', background: usageColor }} />
+        <div style={{ width: `${usedPct == null ? 0 : Math.min(100, usedPct)}%`, height: '100%', background: usageColor }} />
       </div>
-      <div style={{ marginBottom: reservedPendingCap > 0 ? 4 : 16 }}>Dead Cap: ${Number(deadCap).toFixed(1)}M</div>
+      <div style={{ marginBottom: 4 }}>Cap Used: <span data-testid="cap-manager-used">{formatMoneyM(cap.capUsed)}</span> (includes dead money)</div>
+      <div style={{ marginBottom: reservedPendingCap > 0 ? 4 : 16 }}>Dead Cap: <span data-testid="cap-manager-dead">{formatMoneyM(cap.deadCap)}</span></div>
       {reservedPendingCap > 0 && (
         <div style={{ marginBottom: 16 }}>
-          Pending FA offers reserve ${reservedPendingCap.toFixed(1)}M · Effective cap space: ${effectiveCapSpace.toFixed(1)}M
+          Pending FA offers reserve ${reservedPendingCap.toFixed(1)}M · Effective cap space: {formatMoneyM(effectiveCapSpace)}
         </div>
       )}
 
       <table style={{ width: '100%', fontSize: 13 }}>
-        <thead><tr><th>Name</th><th>Pos</th><th>OVR</th><th>Age</th><th>Salary ($M)</th><th>Yrs</th><th>Actions</th></tr></thead>
+        <thead><tr><th>Name</th><th>Pos</th><th>OVR</th><th>Age</th><th>Cap Hit ($M)</th><th>Yrs</th><th>Actions</th></tr></thead>
         <tbody>
           {roster.map((p) => {
-            const contract = safeContract(p);
+            const capHit = playerCurrentCapHit(p);
+            const years = p?.contract ? contractYearsRemaining(p) : null;
             return (
               <tr key={p?.id}>
                 <td>{p?.name}</td><td>{p?.pos}</td><td>{p?.ovr ?? 0}</td><td>{p?.age ?? 0}</td>
-                <td>{(contract?.salary ?? 2).toFixed(1)}</td><td>{contract?.years ?? 1}</td>
+                <td data-testid="cap-manager-cap-hit">{formatCapHit(capHit)}</td><td data-testid="cap-manager-years">{years == null ? '—' : years}</td>
                 <td style={{ display: 'flex', gap: 6 }}>
                   <button onClick={() => actions?.restructureContract?.(p?.id, userTeam?.id)}>Restructure</button>
                   <button onClick={() => actions?.releasePlayer?.(p?.id, userTeam?.id)}>Release</button>
-                  <button onClick={() => { setExt(p); setOffer({ years: 3, salary: Number((contract?.salary ?? 2).toFixed(1)), guaranteedPct: 50 }); }}>Extend</button>
+                  <button onClick={() => { setExt(p); setOffer({ years: 3, salary: Number((capHit ?? 8).toFixed(1)), guaranteedPct: 50 }); }}>Extend</button>
                 </td>
               </tr>
             );
@@ -88,7 +89,7 @@ export default function CapManager({ league, actions }) {
           </div>
           <div>New cap hit: ${offer.salary.toFixed(1)}M/yr</div>
           <button
-            disabled={offer.salary > capSpace || offer.salary < (marketRate(ext?.pos, ext?.ovr) * 0.9)}
+            disabled={capSpace == null || offer.salary > capSpace || offer.salary < (marketRate(ext?.pos, ext?.ovr) * 0.9)}
             onClick={() => {
               actions?.extendContract?.(ext?.id, userTeam?.id, {
                 years: offer.years,

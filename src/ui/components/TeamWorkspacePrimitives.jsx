@@ -50,10 +50,11 @@ export function TeamWorkspaceHeader({
 }
 
 export function TeamCapSummaryStrip({ capSnapshot, rosterCount, starterHealth = null, expiringCount = null }) {
-  const capRoom = Number(capSnapshot?.capRoom ?? 0);
-  const capUsed = Number(capSnapshot?.capUsed ?? 0);
-  const capTotal = Number(capSnapshot?.capTotal ?? 0);
-  const pressureTone = toneForCapRoom(capRoom);
+  // Canonical snapshot values; missing ones render "—" (never $0.0M).
+  const capRoom = capSnapshot?.capRoom ?? null;
+  const capUsed = capSnapshot?.capUsed ?? null;
+  const capTotal = capSnapshot?.capTotal ?? null;
+  const pressureTone = capRoom == null ? 'neutral' : toneForCapRoom(capRoom);
 
   return (
     <section className="card team-cap-summary-strip">
@@ -78,7 +79,7 @@ export function TeamCapSummaryStrip({ capSnapshot, rosterCount, starterHealth = 
       {expiringCount != null ? (
         <div className="team-cap-summary-strip__item">
           <span>Expiring deals</span>
-          <strong>{expiringCount}</strong>
+          <strong data-testid="team-cap-strip-expiring">{expiringCount}</strong>
         </div>
       ) : null}
     </section>

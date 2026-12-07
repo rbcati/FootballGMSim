@@ -84,7 +84,7 @@ export default function WeeklyHub({ league, onNavigate, onAdvanceWeek, busy, sim
 
   if (!league || !user || !weeklyContext) return null;
 
-  const cap = deriveTeamCapSnapshot(user, { fallbackCapTotal: 255 });
+  const cap = deriveTeamCapSnapshot(user);
   const ownerMood = league.ownerMood ?? league.ownerApproval;
   const ownerDisplay = formatPercent(ownerMood, "—", { digits: 0 });
   const allAttentionItems = buildNeedsAttentionItems(weeklyContext, { limit: 6 });
@@ -389,7 +389,7 @@ export default function WeeklyHub({ league, onNavigate, onAdvanceWeek, busy, sim
             <CardContent className="weekly-hub-card__body">
               <p className="weekly-card-eyebrow">Cap</p>
               <strong>{formatMoneyM(cap.capRoom)} room</strong>
-              <p>{Number(cap.capRoom ?? 0) < 0 ? "Over cap — open Financials now." : "Cap is stable."}</p>
+              <p>{cap.capRoom == null ? "Cap data is loading." : cap.capRoom < 0 ? "Over cap — open Financials now." : "Cap is stable."}</p>
             </CardContent>
           </Card>
         </div>

@@ -58,6 +58,7 @@ import { buildShowingLabel, stableSortRows } from "../utils/dataBrowser.js";
 import { resolveFreeAgencyLoadStatus } from "../utils/freeAgencyLoadStatus.js";
 import StatusEmptyState from "./common/StatusEmptyState.jsx";
 import CapImpactSummary from "./common/CapImpactSummary.jsx";
+import { deriveTeamCapSnapshot, formatMoneyM } from "../utils/numberFormatting.js";
 import NegotiationStanceBadge from "./common/NegotiationStanceBadge.jsx";
 
 // ── Constants ─────────────────────────────────────────────────────────────────
@@ -471,13 +472,14 @@ export function PendingOffersPanel({ pendingOffers = [], capSummary = null, onWi
 // ── Cap banner ────────────────────────────────────────────────────────────────
 
 function CapBanner({ userTeam }) {
-  const capTotal = userTeam?.capTotal ?? 255;
-  const capUsed = userTeam?.capUsed ?? 0;
-  const deadCap = userTeam?.deadCap ?? 0;
-  const capRoom = userTeam?.capRoom ?? capTotal - capUsed - deadCap;
+  // Baseline snapshot: canonical worker fields, "—" when unavailable.
+  const cap = deriveTeamCapSnapshot(userTeam);
+  const { capTotal, capUsed, deadCap, capRoom } = cap;
 
   const roomCol =
-    capRoom < 0
+    capRoom == null
+      ? "var(--text-muted)"
+      : capRoom < 0
       ? "var(--danger)"
       : capRoom < 15
         ? "var(--warning)"
@@ -523,7 +525,7 @@ function CapBanner({ userTeam }) {
                 fontVariantNumeric: "tabular-nums",
               }}
             >
-              ${capRoom.toFixed(1)}M
+              <span data-testid="fa-cap-banner-room">{formatMoneyM(capRoom)}</span>
             </div>
             <div
               style={{
@@ -532,7 +534,7 @@ function CapBanner({ userTeam }) {
                 marginTop: 4,
               }}
             >
-              Used: ${capUsed.toFixed(1)}M · Dead: ${deadCap.toFixed(1)}M
+              Used: {formatMoneyM(capUsed)} (incl. dead {formatMoneyM(deadCap)})
             </div>
           </div>
 
@@ -544,13 +546,16 @@ function CapBanner({ userTeam }) {
                 marginBottom: 4,
               }}
             >
-              League Ceiling: ${capTotal.toFixed(0)}M
+              League Ceiling: {formatMoneyM(capTotal)}
             </div>
-            <DonutChart data={[
-                { value: capUsed, color: "var(--accent)" },
-                { value: deadCap, color: "var(--danger)" },
-                { value: Math.max(0, capRoom), color: "var(--surface-strong)" }
-            ]} size={48} strokeWidth={8} />
+            {cap.isAvailable ? (
+              // capUsed already includes dead money: split it, never add it twice.
+              <DonutChart data={[
+                  { value: cap.activeCap ?? capUsed, color: "var(--accent)" },
+                  { value: deadCap ?? 0, color: "var(--danger)" },
+                  { value: Math.max(0, capRoom), color: "var(--surface-strong)" }
+              ]} size={48} strokeWidth={8} />
+            ) : null}
           </div>
         </div>
       </CardContent>
@@ -967,10 +972,13 @@ export default function FreeAgency({
 
   // ── Derived state ──────────────────────────────────────────────────────────
 
-  const capTotal = userTeam?.capTotal ?? 255;
-  const capUsed = userTeam?.capUsed ?? 0;
-  const deadCap = userTeam?.deadCap ?? 0;
-  const capRoom = userTeam?.capRoom ?? (capTotal - capUsed - deadCap);
+  // Baseline cap snapshot (canonical worker fields). Display uses the raw
+  // snapshot ("—" when unavailable); affordability math treats unavailable
+  // room as 0 so nothing is shown as affordable before the team hydrates.
+  const capSnapshot = useMemo(() => deriveTeamCapSnapshot(userTeam), [userTeam]);
+  const capUsed = capSnapshot.capUsed ?? 0;
+  const deadCap = capSnapshot.deadCap ?? 0;
+  const capRoom = capSnapshot.capRoom ?? 0;
   const rosterCount = Array.isArray(userTeam?.roster) ? userTeam.roster.length : 0;
   const rosterLimit = 53;
   const needsSummary = useMemo(() => computeTeamNeedsSummary(userTeam), [userTeam]);
@@ -1205,7 +1213,7 @@ export default function FreeAgency({
         title="Free Agency"
         subtitle="Scan market pressure, filter targets, and place bids quickly."
         metadata={[
-          { label: "Cap Room", value: `$${capRoom.toFixed(1)}M` },
+          { label: "Cap Room", value: formatMoneyM(capSnapshot.capRoom) },
           ...(faState?.capSummary && faState.capSummary.reservedPendingCap > 0
             ? [{ label: "Effective Cap", value: `$${Number(faState.capSummary.effectiveCapRoom).toFixed(1)}M` }]
             : []),

@@ -1,6 +1,7 @@
 import React, { useMemo } from "react";
 import { deriveTeamCapSnapshot, formatMoneyM, formatPercent } from "../utils/numberFormatting.js";
 import { deriveFranchisePressure } from "../utils/pressureModel.js";
+import { deriveExpiringContractCount, deriveNextDraftPickCount } from "../utils/franchiseSummaryCounters.js";
 
 function safeNumber(value, fallback = 0) {
   const n = Number(value);
@@ -24,11 +25,11 @@ function conferenceRank(league, userTeam) {
   };
 }
 
-function Tile({ label, value, quiet = false }) {
+function Tile({ label, value, quiet = false, testId }) {
   return (
     <div className={`franchise-summary-tile${quiet ? " is-quiet" : ""}`}>
       <span>{label}</span>
-      <div>{value}</div>
+      <div data-testid={testId}>{value}</div>
     </div>
   );
 }
@@ -40,13 +41,13 @@ export default function FranchiseSummaryPanel({ league, compact = false, classNa
   );
   if (!league || !userTeam) return null;
 
-  const cap = deriveTeamCapSnapshot(userTeam, { fallbackCapTotal: 255 });
+  // Baseline cap snapshot: canonical worker fields, "—" when unavailable.
+  const cap = deriveTeamCapSnapshot(userTeam);
   const pressure = deriveFranchisePressure(league);
   const rank = conferenceRank(league, userTeam);
   const recent = Array.isArray(userTeam.recentResults) ? userTeam.recentResults.slice(-5) : [];
-  const nextDraftPicks = Array.isArray(userTeam.draftPicks)
-    ? userTeam.draftPicks.filter((p) => Number(p.season ?? p.year) === Number(league.year) + 1).length
-    : 0;
+  const expiring = deriveExpiringContractCount(league, userTeam);
+  const nextDraftPicks = deriveNextDraftPickCount(league, userTeam);
 
   const record = `${safeNumber(userTeam.wins)}-${safeNumber(userTeam.losses)}${safeNumber(userTeam.ties) ? `-${safeNumber(userTeam.ties)}` : ""}`;
 
@@ -63,7 +64,7 @@ export default function FranchiseSummaryPanel({ league, compact = false, classNa
           <Tile label="Record" value={record} />
           <Tile label="Conf / Playoff line" value={`#${rank?.confRank ?? "—"} conf · line ${rank?.playoffLineRecord ?? "—"}`} />
           <Tile label="Team OVR" value={`${safeNumber(userTeam.ovr, "—")} (O ${safeNumber(userTeam.offOvr ?? userTeam.ovr)} / D ${safeNumber(userTeam.defOvr ?? userTeam.ovr)})`} />
-          <Tile label="Cap Room" value={formatMoneyM(cap.capRoom)} />
+          <Tile label="Cap Room" value={formatMoneyM(cap.capRoom)} testId="franchise-summary-cap-room" />
           <Tile label="Owner / Fans / Media" value={`${formatPercent(league.ownerApproval ?? league.ownerMood, "—", { digits: 0 })} · ${pressure?.fans?.state ?? "Steady"} · ${pressure?.media?.state ?? "Neutral"}`} />
         </div>
       </div>
@@ -71,11 +72,11 @@ export default function FranchiseSummaryPanel({ league, compact = false, classNa
       <div className="franchise-summary-tier">
         <p className="franchise-summary-tier__label">Secondary</p>
         <div className="franchise-summary-grid secondary">
-          <Tile label="Payroll" value={formatMoneyM(cap.capUsed)} quiet />
-          <Tile label="Dead Money" value={formatMoneyM(cap.deadCap)} quiet />
-          <Tile label="Expiring" value={`${safeNumber(userTeam.expiringContracts ?? userTeam.contractsExpiring)} contracts`} quiet />
+          <Tile label="Payroll" value={formatMoneyM(cap.capUsed)} quiet testId="franchise-summary-payroll" />
+          <Tile label="Dead Money" value={formatMoneyM(cap.deadCap)} quiet testId="franchise-summary-dead-money" />
+          <Tile label="Expiring" value={expiring.isAvailable ? String(expiring.count) : "—"} quiet testId="franchise-summary-expiring" />
           <Tile label="Roster Spots" value={`${safeNumber(userTeam.rosterCount, userTeam.roster?.length ?? 0)}/53`} quiet />
-          <Tile label="Next Draft Picks" value={`${nextDraftPicks}`} quiet />
+          <Tile label="Next Draft Picks" value={nextDraftPicks.isAvailable ? String(nextDraftPicks.count) : "—"} quiet testId="franchise-summary-next-draft-picks" />
           <Tile label="Last 5" value={recent.length ? recent.join(" · ") : "No recent form"} quiet />
         </div>
       </div>

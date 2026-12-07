@@ -1,29 +1,88 @@
 /** @vitest-environment jsdom */
 import React from 'react';
 import { afterEach, describe, expect, it } from 'vitest';
-import { cleanup, render } from '@testing-library/react';
+import { cleanup, render, screen, within } from '@testing-library/react';
 import CapManager from './CapManager.jsx';
-import { SALARY_CAP_AMOUNT } from '../../core/constants.js';
 
-const ROSTER_SALARY = 20; // single QB at $20M in the test fixture
+// Canonical worker cap fields (buildViewState → recalculateTeamCap):
+//   capUsed = player cap hits + staff payroll + deadCap, capRoom = capTotal - capUsed.
+// The QB's current-year cap hit is baseAnnual + signingBonus / yearsTotal
+// (calculateContractCapHit) = 20 + 9 / 3 = 23.0 — NOT baseAnnual and NOT a
+// legacy `contract.salary`.
+const CAP_TOTAL = 301.2;
+const DEAD_CAP = 2;
+const STAFF_PAYROLL = 1.5;
+const QB_CAP_HIT = 23;
+const CAP_USED = QB_CAP_HIT + STAFF_PAYROLL + DEAD_CAP; // 26.5 (dead money already inside)
+const CAP_ROOM = 274.7; // worker value: 301.2 - 26.5
 const PENDING_RESERVED = 15; // two pending offers: $12.5M + $2.5M
-// Expected effective cap: SALARY_CAP_AMOUNT - ROSTER_SALARY - PENDING_RESERVED
-// Uses the real cap constant so a league-ceiling change produces a clear
-// failure here rather than a misleading pending-cap math message.
-const EXPECTED_EFFECTIVE = SALARY_CAP_AMOUNT - ROSTER_SALARY - PENDING_RESERVED;
+const EXPECTED_EFFECTIVE = CAP_ROOM - PENDING_RESERVED;
 
-const baseLeague = (pendingOffers) => ({
-  userTeamId: 0,
-  teams: [
+const canonicalTeam = (overrides = {}) => ({
+  id: 0,
+  capTotal: CAP_TOTAL,
+  capUsed: CAP_USED,
+  capRoom: CAP_ROOM,
+  deadCap: DEAD_CAP,
+  roster: [
     {
-      id: 0,
-      deadCap: 0,
-      roster: [
-        { id: 1, name: 'Cap QB', pos: 'QB', ovr: 80, age: 27, contract: { salary: ROSTER_SALARY, years: 3, guaranteed: 10 } },
-      ],
+      id: 1,
+      name: 'Cap QB',
+      pos: 'QB',
+      ovr: 80,
+      age: 27,
+      contract: { baseAnnual: 20, signingBonus: 9, yearsTotal: 3, years: 2, yearsRemaining: 2, guaranteedPct: 0.5 },
     },
   ],
+  ...overrides,
+});
+
+const baseLeague = (pendingOffers = [], team = canonicalTeam()) => ({
+  userTeamId: 0,
+  teams: [team],
   pendingOffers,
+});
+
+describe('CapManager baseline cap snapshot', () => {
+  afterEach(cleanup);
+
+  it('renders the canonical worker cap fields verbatim (no roster re-sum, no $200M ceiling)', () => {
+    render(<CapManager league={baseLeague()} actions={{}} />);
+    expect(screen.getByTestId('cap-manager-room').textContent).toBe(`$${CAP_ROOM.toFixed(1)}M`);
+    expect(screen.getByTestId('cap-manager-total').textContent).toBe(`$${CAP_TOTAL.toFixed(1)}M`);
+    expect(screen.getByTestId('cap-manager-used').textContent).toBe(`$${CAP_USED.toFixed(1)}M`);
+    expect(screen.getByTestId('cap-manager-dead').textContent).toBe(`$${DEAD_CAP.toFixed(1)}M`);
+    const text = document.body.textContent;
+    expect(text).not.toContain('$200M');
+    expect(text).not.toContain('$255');
+  });
+
+  it('shows each player\'s current-year cap hit and remaining years from the contract', () => {
+    render(<CapManager league={baseLeague()} actions={{}} />);
+    const row = screen.getByText('Cap QB').closest('tr');
+    expect(within(row).getByTestId('cap-manager-cap-hit').textContent).toBe(QB_CAP_HIT.toFixed(1));
+    expect(within(row).getByTestId('cap-manager-years').textContent).toBe('2');
+  });
+
+  it('renders "—" (not $0 or a fabricated ceiling) when canonical cap fields are missing', () => {
+    const team = canonicalTeam({ capTotal: undefined, capUsed: undefined, capRoom: undefined, deadCap: undefined });
+    render(<CapManager league={baseLeague([], team)} actions={{}} />);
+    expect(screen.getByTestId('cap-manager-room').textContent).toBe('—');
+    expect(screen.getByTestId('cap-manager-total').textContent).toBe('—');
+    expect(screen.getByTestId('cap-manager-used').textContent).toBe('—');
+    expect(screen.getByTestId('cap-manager-dead').textContent).toBe('—');
+    const text = document.body.textContent;
+    expect(text).not.toContain('$200M');
+    expect(text).not.toContain('$255');
+  });
+
+  it('shows "—" for a player cap hit when the contract is missing (no $2M legacy default)', () => {
+    const team = canonicalTeam({ roster: [{ id: 9, name: 'No Deal', pos: 'WR', ovr: 60, age: 23 }] });
+    render(<CapManager league={baseLeague([], team)} actions={{}} />);
+    const row = screen.getByText('No Deal').closest('tr');
+    expect(within(row).getByTestId('cap-manager-cap-hit').textContent).toBe('—');
+    expect(within(row).getByTestId('cap-manager-years').textContent).toBe('—');
+  });
 });
 
 describe('CapManager pending-offer cap display', () => {
@@ -44,6 +103,8 @@ describe('CapManager pending-offer cap display', () => {
     );
     expect(container.textContent).toContain(`Pending FA offers reserve $${PENDING_RESERVED.toFixed(1)}M`);
     expect(container.textContent).toContain(`Effective cap space: $${EXPECTED_EFFECTIVE.toFixed(1)}M`);
+    // The projection is separate: the baseline snapshot is unchanged.
+    expect(screen.getByTestId('cap-manager-room').textContent).toBe(`$${CAP_ROOM.toFixed(1)}M`);
   });
 
   it('hides the reserved line when no offers are pending', () => {

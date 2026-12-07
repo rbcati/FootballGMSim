@@ -1,3 +1,5 @@
+import { deriveTeamCapSnapshot } from "./numberFormatting.js";
+
 const OWNER_MESSAGE_POOL = {
   losing_streak: {
     warning: [
@@ -135,20 +137,9 @@ export function evaluateOwnerMessageContext({ league, userTeam, currentWeek, cur
   const season = Number(currentSeason ?? league?.year ?? league?.season ?? 1);
   const week = Number(currentWeek ?? league?.week ?? 1);
 
-  const capSpaceFromTeam = Number(userTeam?.capSpace ?? userTeam?.capRoom);
-  const capUsedFromTeam = Number(userTeam?.capUsed);
-  const capLimit = 200;
-  const derivedCapSpace = Number.isFinite(capSpaceFromTeam)
-    ? capSpaceFromTeam
-    : Number.isFinite(capUsedFromTeam)
-      ? Math.max(0, capLimit - capUsedFromTeam)
-      : Math.max(
-          0,
-          capLimit -
-            (Array.isArray(userTeam?.roster)
-              ? userTeam.roster.reduce((sum, p) => sum + Number(p?.contract?.salary ?? 2), 0)
-              : 0),
-        );
+  // Canonical worker cap room only (no $200M ceiling, no roster re-sum of
+  // legacy contract.salary). Unavailable → null: cap-based triggers skip.
+  const derivedCapSpace = deriveTeamCapSnapshot(userTeam).capRoom;
 
   const expectedWinPct = inferExpectedWinPct(season);
   const expectedWinsToDate = gamesPlayed * expectedWinPct;
@@ -204,7 +195,7 @@ export function evaluateOwnerMessageContext({ league, userTeam, currentWeek, cur
     });
   }
 
-  if (gamesPlayed >= 5 && winPct < 0.45 && derivedCapSpace >= 25) {
+  if (gamesPlayed >= 5 && winPct < 0.45 && derivedCapSpace != null && derivedCapSpace >= 25) {
     candidates.push({
       triggerKey: "cap_unused_while_losing",
       tone: derivedCapSpace >= 35 ? "urgent_demand" : "warning",
@@ -224,7 +215,7 @@ export function evaluateOwnerMessageContext({ league, userTeam, currentWeek, cur
     });
   }
 
-  if (streak?.type === "L" && streak.count >= 3 && onTradeBlockCount === 0 && derivedCapSpace >= 18) {
+  if (streak?.type === "L" && streak.count >= 3 && onTradeBlockCount === 0 && derivedCapSpace != null && derivedCapSpace >= 18) {
     candidates.push({
       triggerKey: "inaction_during_decline",
       tone: streak.count >= 4 ? "urgent_demand" : "warning",
@@ -294,7 +285,7 @@ export function evaluateOwnerMessageContext({ league, userTeam, currentWeek, cur
       wins,
       losses,
       approval,
-      capSpace: Number(derivedCapSpace.toFixed(1)),
+      capSpace: derivedCapSpace == null ? null : Number(derivedCapSpace.toFixed(1)),
       failedGoals: failedGoals.length,
       winDeficit: Number(winDeficit.toFixed(2)),
       streak,
