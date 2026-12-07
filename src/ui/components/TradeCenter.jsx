@@ -34,6 +34,7 @@ import { getHotSeatStatus } from "../../core/meta/ownerPressureEngine.js";
 import CapImpactSummary from "./common/CapImpactSummary.jsx";
 import TradeValueSummary from "./common/TradeValueSummary.jsx";
 import { deriveTradeContext } from "../selectors/deriveTradeContext.js";
+import { deriveTeamCapSnapshot, formatMoneyM } from "../utils/numberFormatting.js";
 
 // ── Original helpers (kept exactly as you had) ─────────────────────────────────
 
@@ -328,7 +329,8 @@ function TradeConsequenceStrip({ myTeam, offeringCount, receivingCount, myCapAft
     <div className="card" style={{ marginBottom: "var(--space-3)", padding: "10px 12px", display: "grid", gap: 5 }}>
       <div style={{ fontSize: "11px", textTransform: "uppercase", letterSpacing: ".08em", color: "var(--text-subtle)", fontWeight: 700 }}>Roster impact preview</div>
       <div style={{ fontSize: "var(--text-xs)", color: "var(--text-muted)" }}>
-        Cap room: <strong style={{ color: myCapAfter < 0 ? "var(--danger)" : "var(--text)" }}>${Number(myTeam?.capRoom ?? 0).toFixed(1)}M → ${Number(myCapAfter).toFixed(1)}M</strong> ·
+        {/* Baseline (canonical snapshot) → projected preview, kept separate. */}
+        Cap room: <strong style={{ color: myCapAfter < 0 ? "var(--danger)" : "var(--text)" }}>{formatMoneyM(deriveTeamCapSnapshot(myTeam).capRoom)} → {deriveTeamCapSnapshot(myTeam).capRoom == null ? "—" : formatMoneyM(myCapAfter)}</strong> ·
         Roster spots: <strong style={{ color: rosterAfter > 53 ? "var(--warning)" : "var(--text)" }}> {rosterBefore}/53 → {rosterAfter}/53</strong>
       </div>
       <div style={{ fontSize: "var(--text-xs)", color: toneToCssColor(budget.tone) }}>

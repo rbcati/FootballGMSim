@@ -2,6 +2,7 @@ import { Constants } from '../../core/constants.js';
 import { normalizeLeagueEconomy } from '../../core/economy.js';
 import { normalizeLeagueSettings } from '../../core/leagueSettings.js';
 import { validateLeagueTeamLegality } from '../../core/teamValidation.js';
+import { deriveTeamCapSnapshot } from './numberFormatting.js';
 
 const PHASE_SEQUENCE = ['offseason_resign', 'free_agency', 'trades', 'draft', 'post_draft', 'preseason'];
 
@@ -138,7 +139,9 @@ export function buildOffseasonActionCenter(league) {
     };
   }
 
-  const capRoom = toNumber(userTeam?.capRoom, toNumber(userTeam?.capTotal, 255) - toNumber(userTeam?.capUsed, 0) - toNumber(userTeam?.deadCap, 0));
+  // Canonical worker cap room (capUsed already includes dead money); null —
+  // rendered "—" — when the snapshot is unavailable, never a $255M fallback.
+  const capRoom = deriveTeamCapSnapshot(userTeam).capRoom;
   const rosterCount = Array.isArray(userTeam?.roster) ? userTeam.roster.length : toNumber(userTeam?.rosterCount, 0);
   const expiring = Array.isArray(userTeam?.roster)
     ? userTeam.roster.filter((p) => toNumber(p?.contract?.years, 0) <= 1)
@@ -157,10 +160,10 @@ export function buildOffseasonActionCenter(league) {
   if (phase === 'offseason_resign' && expiringPriority.premiumUnresolved > 0) {
     blockers.push(`${expiringPriority.premiumUnresolved} premium position decisions are still pending.`);
   }
-  if (phase === 'free_agency' && capRoom <= 0) {
+  if (phase === 'free_agency' && capRoom != null && capRoom <= 0) {
     blockers.push('No cap room remaining for competitive offers.');
   }
-  if (capRoom < 5) {
+  if (capRoom != null && capRoom < 5) {
     const capAdvice = 'Cap room is below safe operating threshold ($5M).';
     (phase === 'preseason' ? priorities : blockers).push(capAdvice);
   }
@@ -207,7 +210,7 @@ export function buildOffseasonActionCenter(league) {
     });
   if (thinGroups.length > 0) priorities.push(`Depth is thin in ${thinGroups.join(', ')}.`);
 
-  if (capRoom < 8) priorities.push('Cap flexibility is thin; focus on value signings or restructures.');
+  if (capRoom != null && capRoom < 8) priorities.push('Cap flexibility is thin; focus on value signings or restructures.');
   if (draftPickCount < 5) priorities.push('Limited draft capital; prioritize trade-back opportunities.');
 
   const productionNeeds = summarizePerformanceNeeds(userTeam);
@@ -225,7 +228,7 @@ export function buildOffseasonActionCenter(league) {
     },
     metrics: {
       capRoom,
-      projectedCapRoom: Math.round((capRoom - expiringPriority.projectedCapDelta) * 10) / 10,
+      projectedCapRoom: capRoom == null ? null : Math.round((capRoom - expiringPriority.projectedCapDelta) * 10) / 10,
       rosterCount,
       draftPickCount,
       expiringContracts: expiringPriority.total,

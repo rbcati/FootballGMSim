@@ -1,5 +1,6 @@
 import { formatMoneyM, toFiniteNumber } from './numberFormatting.js';
 import { contractRemainingYears } from '../../core/contracts/contractYears.js';
+import { calculateContractCapHit, normalizeContractDetails } from '../../core/contracts/realisticContracts.js';
 
 function normalizeSalaryUnit(value) {
   const raw = toFiniteNumber(value, null);
@@ -25,6 +26,21 @@ export function contractYearsRemainingOf(contract, player = null) {
   const legacy = toFiniteNumber(player?.contractYearsLeft ?? player?.yearsRemaining ?? player?.years, null);
   if (legacy != null) return legacy;
   return toFiniteNumber(contract?.yearsTotal ?? player?.yearsTotal, null);
+}
+
+/**
+ * A rostered player's CURRENT-YEAR salary-cap hit, exactly as the worker counts
+ * it toward team.capUsed (recalculateTeamCap → calculateTeamPayroll):
+ * calculateContractCapHit(normalizeContractDetails(contract, player)) =
+ * baseAnnual + signingBonus / yearsTotal + likely incentives.
+ * `contract.baseAnnual` alone is NOT the cap hit (bonus proration and likely
+ * incentives are included). Returns null when the player has no contract
+ * record, rather than inventing a legacy $2M default.
+ */
+export function playerCurrentCapHit(player) {
+  const contract = player?.contract;
+  if (!contract || typeof contract !== 'object') return null;
+  return calculateContractCapHit(normalizeContractDetails(contract, player), { includeLikelyIncentives: true });
 }
 
 export function contractYearsRemaining(player) {

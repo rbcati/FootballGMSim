@@ -310,7 +310,7 @@ export default function DragAndDropDepthChart({ league, actions, onPlayerSelect,
     return Math.round(fits.reduce((s, f) => s + f, 0) / fits.length);
   }, [roster]);
 
-  const capSnapshot = deriveTeamCapSnapshot(userTeam ?? {}, { fallbackCapTotal: 255 });
+  const capSnapshot = deriveTeamCapSnapshot(userTeam);
   const canonicalUnits = useMemo(() => aggregateTeamUnitsFromRoster(roster, userTeam?.id).selectedUnitPlayerIds, [roster, userTeam?.id]);
   const playerById = useMemo(() => new Map(roster.map((player) => [String(player.id), player])), [roster]);
   const lineupPlayers = useMemo(() => {

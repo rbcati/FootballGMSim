@@ -18,6 +18,7 @@
 
 import React, { useState, useEffect, useMemo, useCallback } from "react";
 import { logFreeAgentSigningOutcome, persistFranchiseChronicle } from "../utils/franchiseChronicle.js";
+import { deriveTeamCapSnapshot, formatMoneyM } from "../utils/numberFormatting.js";
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 
@@ -268,8 +269,11 @@ export default function FreeAgencyPanel({ league, actions }) {
     () => league?.teams?.find((t) => t.id === teamId),
     [league?.teams, teamId],
   );
-  const capRoom = userTeam?.capRoom ?? 0;
-  const capTotal = userTeam?.capTotal ?? 255;
+  // Baseline snapshot (canonical worker fields). Affordability math treats an
+  // unavailable room as 0; the display shows "—".
+  const capSnapshot = deriveTeamCapSnapshot(userTeam);
+  const capRoom = capSnapshot.capRoom ?? 0;
+  const capTotal = capSnapshot.capTotal;
 
   const [loading, setLoading] = useState(false);
   const [faPool, setFaPool] = useState([]);
@@ -394,7 +398,7 @@ export default function FreeAgencyPanel({ league, actions }) {
                       : "var(--success)",
               }}
             >
-              ${capRoom.toFixed(1)}M
+              {formatMoneyM(capSnapshot.capRoom)}
             </div>
           </div>
           <div style={{ textAlign: "right" }}>
@@ -410,7 +414,7 @@ export default function FreeAgencyPanel({ league, actions }) {
                 color: "var(--text)",
               }}
             >
-              ${userTeam?.capUsed?.toFixed(1) ?? "—"}M / ${capTotal}M
+              {formatMoneyM(capSnapshot.capUsed)} / {formatMoneyM(capTotal)}
             </div>
           </div>
         </div>
@@ -428,7 +432,7 @@ export default function FreeAgencyPanel({ league, actions }) {
           <div
             style={{
               height: "100%",
-              width: `${Math.min(100, ((userTeam?.capUsed ?? 0) / capTotal) * 100)}%`,
+              width: `${Math.min(100, capSnapshot.usedPct ?? 0)}%`,
               background:
                 capRoom < 5
                   ? "var(--danger)"

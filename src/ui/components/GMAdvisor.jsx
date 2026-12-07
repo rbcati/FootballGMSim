@@ -1,5 +1,6 @@
 import React, { useRef, useState } from "react";
 import OwnerMessagesCard from "./OwnerMessagesCard.jsx";
+import { deriveTeamCapSnapshot, formatMoneyM } from "../utils/numberFormatting.js";
 
 const ADVISOR_TOPICS = [
   { key: "roster", label: "👥 Roster Advice" },
@@ -30,7 +31,13 @@ export default function GMAdvisor({ league, leagueState, currentSeason, currentW
     }
 
     const teams = Array.isArray(leagueState?.teams) ? leagueState.teams : [];
-    const selectedUserTeam = teams.find((t) => t?.isUserTeam === true) ?? teams[0] ?? null;
+    // The user's franchise by userTeamId (buildViewState does not set
+    // isUserTeam, so the old teams[0] fallback read another team's cap).
+    const selectedUserTeam =
+      teams.find((t) => t?.isUserTeam === true)
+      ?? (leagueState?.userTeamId != null ? teams.find((t) => Number(t?.id) === Number(leagueState.userTeamId)) : null)
+      ?? teams[0]
+      ?? null;
 
     if (!selectedUserTeam) {
       return `You are a GM advisor for a football simulation game.
@@ -59,10 +66,9 @@ export default function GMAdvisor({ league, leagueState, currentSeason, currentW
         .map((p) => `${p?.name ?? "Unknown"} (${p?.position ?? p?.pos ?? "?"}, OVR:${p?.ovr ?? 0})`)
         .join(", ") || "None";
 
-    const capUsed = safeRoster
-      .reduce((sum, p) => sum + (p?.contract?.salary ?? 2), 0)
-      .toFixed(1);
-    const capSpace = (200 - parseFloat(capUsed)).toFixed(1);
+    // Baseline cap snapshot: the worker's canonical fields, never a roster
+    // re-sum of legacy contract.salary against a hard-coded $200M ceiling.
+    const cap = deriveTeamCapSnapshot(selectedUserTeam);
 
     const wins = selectedUserTeam?.wins ?? 0;
     const losses = selectedUserTeam?.losses ?? 0;
@@ -104,9 +110,9 @@ Never mention real NFL players or real NFL events.
 Team: ${selectedUserTeam?.name ?? "Unknown Team"} (FICTIONAL SIM TEAM)
 Season: ${currentSeason ?? leagueState?.year ?? resolvedLeague?.year ?? "—"} | Week: ${currentWeek ?? leagueState?.week ?? resolvedLeague?.week ?? "—"}
 Record: ${wins}W - ${losses}L
-Salary Cap Used: $${capUsed}M of $200M
-Cap Space Remaining: $${capSpace}M
-Dead Cap: $${(selectedUserTeam?.deadCap ?? 0).toFixed(1)}M
+Salary Cap Used: ${formatMoneyM(cap.capUsed, "unknown")} of ${formatMoneyM(cap.capTotal, "unknown")} (includes dead cap)
+Cap Space Remaining: ${formatMoneyM(cap.capRoom, "unknown")}
+Dead Cap: ${formatMoneyM(cap.deadCap, "unknown")}
 
 TOP 15 PLAYERS (fictional sim players):
   ${topPlayers || "No roster data yet"}

@@ -68,7 +68,7 @@ export default function TeamHub({ league, actions, onOpenGameDetail, onPlayerSel
   const team = useMemo(() => (league?.teams ?? []).find((t) => Number(t.id) === Number(league?.userTeamId)) ?? null, [league]);
   const roster = Array.isArray(team?.roster) ? team.roster : [];
   const tradeRequests = Array.isArray(team?.tradeRequestAlerts) ? team.tradeRequestAlerts : [];
-  const capSnapshot = deriveTeamCapSnapshot(team, { fallbackCapTotal: 255 });
+  const capSnapshot = deriveTeamCapSnapshot(team);
 
   const expiringPlayers = useMemo(() => roster.filter((p) => Number(derivePlayerContractFinancials(p).yearsRemaining ?? 0) <= 1), [roster]);
   const injuredPlayers = useMemo(() => roster.filter((p) => Number(p?.injury?.gamesRemaining ?? p?.injuryWeeksRemaining ?? 0) > 0), [roster]);
@@ -101,7 +101,7 @@ export default function TeamHub({ league, actions, onOpenGameDetail, onPlayerSel
 
   const urgentActions = useMemo(() => {
     const flags = [];
-    if (capSnapshot.capRoom < 10) flags.push({ tone: 'danger', label: `Cap room low (${formatMoneyM(capSnapshot.capRoom)})`, target: 'Financials' });
+    if (capSnapshot.capRoom != null && capSnapshot.capRoom < 10) flags.push({ tone: 'danger', label: `Cap room low (${formatMoneyM(capSnapshot.capRoom)})`, target: 'Financials' });
     if (expiringPlayers.length > 8) flags.push({ tone: 'warning', label: `${expiringPlayers.length} contracts need attention`, target: 'Contracts' });
     if (injuredPlayers.length > 0) flags.push({ tone: 'warning', label: `${injuredPlayers.length} injured players impact depth`, target: 'Injuries' });
     if (pressureGroups.length > 0) flags.push({ tone: 'warning', label: `${pressureGroups.length} position groups under pressure`, target: 'Roster / Depth' });
@@ -156,7 +156,7 @@ export default function TeamHub({ league, actions, onOpenGameDetail, onPlayerSel
         <div className="app-screen-stack">
           <SectionHeader eyebrow="Operations" title="Roster Status" subtitle="High-impact team signals." />
           <StatStrip items={[
-            { label: 'Cap Room', value: formatMoneyM(capSnapshot.capRoom), tone: capSnapshot.capRoom < 10 ? 'warning' : 'ok' },
+            { label: 'Cap Room', value: formatMoneyM(capSnapshot.capRoom), tone: capSnapshot.capRoom == null ? 'neutral' : capSnapshot.capRoom < 10 ? 'warning' : 'ok' },
             { label: 'Roster', value: `${roster.length}/53`, tone: roster.length > 53 ? 'danger' : 'neutral' },
             { label: 'Expiring', value: `${expiringPlayers.length}`, tone: expiringPlayers.length > 8 ? 'warning' : 'neutral' },
             { label: 'Development', value: `+${developmentSummary.rising.length} / -${developmentSummary.slipping.length}`, tone: 'team' },

@@ -67,7 +67,7 @@ function toMandateDelta({ ownerApproval, capRoom, expiringStarters, incomingTrad
   deltas.push({ label: 'Win this week', delta: ownerApproval < 55 ? +15 : +10 });
   deltas.push({ label: 'Trade for a starter', delta: incomingTradeCount > 0 ? +10 : +8 });
   deltas.push({ label: 'Ignore expiring contracts', delta: expiringStarters >= 4 ? -20 : -12 });
-  if (capRoom < 0) deltas.push({ label: 'Stay over cap', delta: -18 });
+  if (capRoom != null && capRoom < 0) deltas.push({ label: 'Stay over cap', delta: -18 });
   return deltas;
 }
 
@@ -424,7 +424,7 @@ export function selectFranchiseHQViewModel(league) {
     }
     : null;
 
-  const cap = deriveTeamCapSnapshot(team, { fallbackCapTotal: 255 });
+  const cap = deriveTeamCapSnapshot(team);
   const rosterCount = Array.isArray(team?.roster) ? team.roster.length : safeNum(team?.rosterCount, 0);
   const leaguePulse = selectLeaguePulseHighlights(vm.league, { limit: 5 })
     .map((item, index) => ({
@@ -465,12 +465,17 @@ export function selectFranchiseHQViewModel(league) {
     expiringStarters: expiringStarters.length,
     incomingTradeCount: safeNum(weekly?.pressurePoints?.incomingTradeCount, 0),
   });
-  const capTotal = Math.max(1, safeNum(cap.capTotal, 255));
-  const capUsed = safeNum(cap.capUsed, 0);
-  const deadCap = safeNum(team?.deadCap ?? team?.deadMoney ?? 0);
-  const capUsedPct = Math.max(0, Math.min(100, (capUsed / capTotal) * 100));
-  const deadCapPct = Math.max(0, Math.min(capUsedPct, (deadCap / capTotal) * 100));
-  const projectedRollover = Math.round((cap.capRoom - deadCap * 0.25) * 10) / 10;
+  // Canonical worker snapshot only: no $255M ceiling, missing values stay null.
+  const capTotal = cap.capTotal;
+  const capUsed = cap.capUsed;
+  const deadCap = cap.deadCap;
+  const capUsedPct = cap.usedPct;
+  const deadCapPct = capTotal != null && capTotal > 0 && deadCap != null
+    ? Math.max(0, Math.min(capUsedPct ?? 100, (deadCap / capTotal) * 100))
+    : null;
+  const projectedRollover = cap.capRoom == null
+    ? null
+    : Math.round((cap.capRoom - (deadCap ?? 0) * 0.25) * 10) / 10;
   const divisionTeams = (vm.league?.teams ?? []).filter((candidate) => Number(candidate?.conf) === Number(team?.conf) && Number(candidate?.div) === Number(team?.div));
   const divisionMiniStandings = sortByStandings(divisionTeams).slice(0, 4).map((candidate) => ({
     id: candidate?.id,
@@ -557,7 +562,7 @@ export function selectFranchiseHQViewModel(league) {
     latestArchived,
     latestGamePresentation,
     teamOverview: [
-      { label: 'Cap Space', value: formatMoneyM(cap.capRoom), tone: cap.capRoom < 5 ? 'warning' : 'ok' },
+      { label: 'Cap Space', value: formatMoneyM(cap.capRoom), tone: cap.capRoom == null ? 'info' : cap.capRoom < 5 ? 'warning' : 'ok' },
       { label: 'Roster Count', value: `${rosterCount}/53`, tone: rosterCount > 53 ? 'danger' : 'info' },
       { label: 'Injuries', value: `${safeNum(weekly?.pressurePoints?.injuriesCount, 0)}`, tone: safeNum(weekly?.pressurePoints?.injuriesCount, 0) >= 3 ? 'warning' : 'info' },
       { label: 'Morale', value: weekly?.chemistry?.state ?? 'Stable', tone: String(weekly?.chemistry?.state ?? '').toLowerCase().includes('fragmented') ? 'danger' : String(weekly?.chemistry?.state ?? '').toLowerCase().includes('uneasy') ? 'warning' : 'ok' },
@@ -566,12 +571,13 @@ export function selectFranchiseHQViewModel(league) {
     capSnapshot: {
       capTotal,
       capUsed,
-      capRoom: safeNum(cap.capRoom, 0),
+      capRoom: cap.capRoom,
+      isAvailable: cap.isAvailable,
       capUsedPct,
       deadCap,
       deadCapPct,
       projectedRollover,
-      tone: safeNum(cap.capRoom, 0) < 5 ? 'danger' : safeNum(cap.capRoom, 0) < 12 ? 'warning' : 'ok',
+      tone: cap.capRoom == null ? 'info' : cap.capRoom < 5 ? 'danger' : cap.capRoom < 12 ? 'warning' : 'ok',
     },
     divisionMiniStandings,
     spotlightResults,

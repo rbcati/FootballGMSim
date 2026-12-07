@@ -11,7 +11,7 @@ import {
   summarizeRetentionRecommendation,
 } from '../../core/retention/reSigning.js';
 import { summarizeNegotiationStance } from '../../core/contracts/negotiation.js';
-import { derivePlayerContractFinancials } from '../utils/contractFormatting.js';
+import { derivePlayerContractFinancials, playerCurrentCapHit } from '../utils/contractFormatting.js';
 import { deriveTeamCapSnapshot } from '../utils/numberFormatting.js';
 import { evaluateResignRecommendation } from '../utils/contractInsights.js';
 import { buildContractOfferInsight, toneToContractInsightColor } from '../utils/contractOfferInsights.js';
@@ -28,6 +28,8 @@ const SORT_PRESETS = [
 ];
 
 function money(v) {
+  // Missing values render "—", never "$0.0M" (Number(null) === 0).
+  if (v === null || v === undefined || v === '') return '—';
   const n = Number(v);
   if (!Number.isFinite(n)) return '—';
   return `$${n.toFixed(1)}M`;
@@ -181,14 +183,15 @@ function ReSigningCenter({ league, team, actions, onNavigate, statusMessage, set
     if (previewPlayerId != null) previewRef.current?.scrollIntoView?.({ block: 'nearest' });
   }, [previewPlayerId]);
 
-  const capSnapshot = useMemo(() => deriveTeamCapSnapshot(team ?? {}, { fallbackCapTotal: 255 }), [team]);
+  const capSnapshot = useMemo(() => deriveTeamCapSnapshot(team), [team]);
   const roster = Array.isArray(team?.roster) ? team.roster : [];
   const expiringPlayers = useMemo(() => roster.filter((p) => toNumber(p?.contract?.years, 0) <= 1), [roster]);
 
   const rows = useMemo(() => {
     return expiringPlayers.map((player) => {
       const demand = estimateDemand(player);
-      const currentCapHit = toNumber(player?.contract?.baseAnnual, 0) + (toNumber(player?.contract?.signingBonus, 0) / Math.max(1, toNumber(player?.contract?.yearsTotal, toNumber(player?.contract?.years, 1))));
+      // Current-year cap hit exactly as the worker counts it in capUsed.
+      const currentCapHit = playerCurrentCapHit(player);
       const projectedCapHit = demand.baseAnnual + (demand.signingBonus / Math.max(1, demand.yearsTotal));
       const rec = evaluateResignRecommendation(player, { team, roster });
       const decision = String(player?.extensionDecision ?? 'pending');
@@ -247,7 +250,9 @@ function ReSigningCenter({ league, team, actions, onNavigate, statusMessage, set
   const previewTerms = previewQuote?.terms ?? (previewRow ? previewRow.demand : null);
   const previewCapDelta = previewQuote?.capHitDelta != null
     ? Number(previewQuote.capHitDelta)
-    : (previewRow ? Math.max(0, previewRow.projectedCapHit - previewRow.currentCapHit) : 0);
+    : (previewRow ? Math.max(0, previewRow.projectedCapHit - (previewRow.currentCapHit ?? 0)) : 0);
+  // Projection only: the baseline snapshot (capSnapshot) is never modified.
+  const capRoomAfterPreview = capSnapshot.capRoom == null ? null : capSnapshot.capRoom - previewCapDelta;
 
   const resolveAllRemaining = async () => {
     const targets = carryIntoFreeAgency;
@@ -364,7 +369,7 @@ function ReSigningCenter({ league, team, actions, onNavigate, statusMessage, set
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: 8 }}>
         <div className="card" style={{ padding: 10 }}><div style={{ fontSize: 11, color: 'var(--text-muted)' }}>Total expirings</div><div style={{ fontWeight: 800 }}>{rows.length}</div></div>
         <div className="card" style={{ padding: 10 }}><div style={{ fontSize: 11, color: 'var(--text-muted)' }}>Unresolved key expirings</div><div data-testid="unresolved-key-expirings" style={{ fontWeight: 800, color: unresolvedKey ? 'var(--warning)' : 'var(--success)' }}>{unresolvedKey}</div></div>
-        <div className="card" style={{ padding: 10 }}><div style={{ fontSize: 11, color: 'var(--text-muted)' }}>Cap room (committed)</div><div style={{ fontWeight: 800, color: projectedCapRoom < 8 ? 'var(--warning)' : 'var(--text)' }}>{money(projectedCapRoom)}</div></div>
+        <div className="card" style={{ padding: 10 }}><div style={{ fontSize: 11, color: 'var(--text-muted)' }}>Cap room (committed)</div><div style={{ fontWeight: 800, color: projectedCapRoom != null && projectedCapRoom < 8 ? 'var(--warning)' : 'var(--text)' }}>{money(projectedCapRoom)}</div></div>
         <div className="card" style={{ padding: 10 }}><div style={{ fontSize: 11, color: 'var(--text-muted)' }}>Premium positions at risk</div><div style={{ fontWeight: 800, color: premiumAtRisk ? 'var(--warning)' : 'var(--success)' }}>{premiumAtRisk}</div></div>
       </div>
 
@@ -398,8 +403,8 @@ function ReSigningCenter({ league, team, actions, onNavigate, statusMessage, set
           {statusMessage ? <div role="status" aria-live="polite" data-testid="resign-status" style={{ marginBottom: 8, fontWeight: 700 }}>{statusMessage}</div> : null}
           <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
             <div style={{ fontWeight: 800 }}>Extension preview · {previewRow.player.name}</div>
-            <div style={{ fontSize: 12, color: capSnapshot.capRoom - previewCapDelta < 5 ? 'var(--danger)' : 'var(--text-muted)' }}>
-              Cap room after signing: {money(capSnapshot.capRoom - previewCapDelta)}
+            <div style={{ fontSize: 12, color: capRoomAfterPreview != null && capRoomAfterPreview < 5 ? 'var(--danger)' : 'var(--text-muted)' }}>
+              Cap room after signing: {money(capRoomAfterPreview)}
             </div>
           </div>
           <div style={{ marginTop: 6, fontSize: 12, color: 'var(--text-muted)' }} data-testid="extension-preview-terms">
@@ -417,7 +422,7 @@ function ReSigningCenter({ league, team, actions, onNavigate, statusMessage, set
             <span style={{ fontSize: 11, border: `1px solid ${toneToContractInsightColor(previewRow.insight.capFitTone)}`, borderRadius: 999, padding: '2px 8px', color: toneToContractInsightColor(previewRow.insight.capFitTone) }}>{previewRow.insight.capFitLabel}</span>
             {previewRow.insight.riskTags.slice(0, 2).map((tag) => <span key={`preview-${tag}`} style={{ fontSize: 11, border: '1px solid var(--hairline)', borderRadius: 999, padding: '2px 8px', color: 'var(--text-subtle)' }}>{tag}</span>)}
           </div>
-          {capSnapshot.capRoom - previewCapDelta < 5 ? (
+          {capRoomAfterPreview != null && capRoomAfterPreview < 5 ? (
             <div style={{ marginTop: 6, fontSize: 12, color: 'var(--warning)' }}>Warning: this creates cap stress heading into free agency.</div>
           ) : null}
           {isKeyPlayer(previewRow.player) ? null : (
@@ -484,7 +489,7 @@ export default function ContractCenter({ league, actions, compact = false, onNav
 
   const team = useMemo(() => (league?.teams ?? []).find((t) => Number(t.id) === Number(league?.userTeamId)) ?? null, [league]);
   const { board, capOutlook } = useMemo(() => buildRetentionBoard(team ?? {}, league ?? {}), [team, league]);
-  const capSnapshot = useMemo(() => deriveTeamCapSnapshot(team ?? {}, { fallbackCapTotal: 255 }), [team]);
+  const capSnapshot = useMemo(() => deriveTeamCapSnapshot(team), [team]);
   const grouped = useMemo(() => groupRows(board), [board]);
 
   const recentActivity = useMemo(() => {
@@ -546,7 +551,9 @@ export default function ContractCenter({ league, actions, compact = false, onNav
         ]}
         quickContext={[
           { label: `${capOutlook.likelyRetentionCount} likely keeps`, tone: 'league' },
-          { label: capSnapshot.capRoom < 10 ? 'Cap pressure high' : 'Cap room workable', tone: capSnapshot.capRoom < 10 ? 'warning' : 'ok' },
+          capSnapshot.capRoom == null
+            ? { label: 'Cap data loading', tone: 'league' }
+            : { label: capSnapshot.capRoom < 10 ? 'Cap pressure high' : 'Cap room workable', tone: capSnapshot.capRoom < 10 ? 'warning' : 'ok' },
         ]}
       />
 

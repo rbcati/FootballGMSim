@@ -11,6 +11,7 @@
  */
 
 import React, { useState, useMemo, useCallback } from "react";
+import { deriveTeamCapSnapshot, formatMoneyM } from "../utils/numberFormatting.js";
 import { OvrPill } from "./LeagueDashboard.jsx";
 import PlayerCardGrid from "./PlayerCardGrid.jsx";
 import DragAndDropDepthChart from "./DragAndDropDepthChart.jsx";
@@ -418,7 +419,7 @@ export default function RosterHub({ league, actions, onPlayerSelect, onNavigate,
         metadata={[
           { label: "Players", value: rosterSize },
           { label: "Injured", value: injuredCount },
-          { label: "Cap Room", value: `$${(team?.capRoom ?? 0).toFixed(1)}M` },
+          { label: "Cap Room", value: formatMoneyM(deriveTeamCapSnapshot(team).capRoom) },
         ]}
       />
       <StickySubnav title="Roster controls">
@@ -640,7 +641,7 @@ export default function RosterHub({ league, actions, onPlayerSelect, onNavigate,
             textAlign: "center", fontVariantNumeric: "tabular-nums",
           }}>
             Showing {filtered.length} of {rosterSize} players
-            {team && ` · Cap Room: $${(team.capRoom ?? 0).toFixed(1)}M`}
+            {team && ` · Cap Room: ${formatMoneyM(deriveTeamCapSnapshot(team).capRoom)}`}
           </div>
         </SectionCard>
       )}

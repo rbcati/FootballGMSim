@@ -163,7 +163,7 @@ export default function TeamProfile({ teamId, onClose, onPlayerSelect, actions, 
   const franchise = data?.franchise;
   const players = data?.currentPlayers ?? (Array.isArray(team?.roster) ? team.roster : []);
   const color = teamColor(team?.abbr ?? "");
-  const capSnapshot = deriveTeamCapSnapshot(team, { fallbackCapTotal: 255 });
+  const capSnapshot = deriveTeamCapSnapshot(team);
   const gp = toFiniteNumber(team?.wins, 0) + toFiniteNumber(team?.losses, 0) + toFiniteNumber(team?.ties, 0);
   const ppg = gp > 0 ? toFiniteNumber(team?.ptsFor, 0) / gp : 0;
   const papg = gp > 0 ? toFiniteNumber(team?.ptsAgainst, 0) / gp : 0;
@@ -509,7 +509,7 @@ export default function TeamProfile({ teamId, onClose, onPlayerSelect, actions, 
                 <StatBox
                   label="Cap Space"
                   value={formatMoneyM(capSnapshot.capRoom)}
-                  sub={capSnapshot.capRoom < 0 ? "Over cap" : "Available"}
+                  sub={capSnapshot.capRoom == null ? undefined : capSnapshot.capRoom < 0 ? "Over cap" : "Available"}
                 />
               </div>
             </section>

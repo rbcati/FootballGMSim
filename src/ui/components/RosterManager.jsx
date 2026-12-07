@@ -18,6 +18,7 @@
 import React, { useState, useEffect, useMemo, useCallback } from "react";
 import { getRestructureSummaryForUI } from "../../core/contracts/restructureEngine.js";
 import { contractYearsRemainingOf } from "../utils/contractFormatting.js";
+import { deriveTeamCapSnapshot, formatMoneyM } from "../utils/numberFormatting.js";
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 
@@ -83,7 +84,7 @@ function sortPlayers(players, sortKey, sortDir) {
 // ── Sub-components ────────────────────────────────────────────────────────────
 
 function CapBar({ capUsed, capTotal }) {
-  const pct = capTotal > 0 ? Math.min(100, (capUsed / capTotal) * 100) : 0;
+  const pct = capTotal != null && capTotal > 0 && capUsed != null ? Math.min(100, (capUsed / capTotal) * 100) : 0;
   const color =
     pct > 90 ? "var(--danger)" : pct > 75 ? "var(--warning)" : "var(--success)";
   return (
@@ -116,7 +117,7 @@ function CapBar({ capUsed, capTotal }) {
           whiteSpace: "nowrap",
         }}
       >
-        ${capUsed?.toFixed(1)}M / ${capTotal?.toFixed(0)}M
+        {formatMoneyM(capUsed)} / {formatMoneyM(capTotal, "—", { digits: 0 })}
       </span>
     </div>
   );
@@ -363,9 +364,8 @@ export default function RosterManager({ league, actions }) {
     );
   }
 
-  const capUsed = team?.capUsed ?? 0;
-  const capTotal = team?.capTotal ?? 255;
-  const capRoom = team?.capRoom ?? capTotal - capUsed;
+  // Baseline snapshot: canonical worker fields; "—" when unavailable.
+  const { capUsed, capTotal, capRoom } = deriveTeamCapSnapshot(team);
   const currentSeason = Number(league?.season ?? league?.year ?? 0);
 
   return (
@@ -446,14 +446,16 @@ export default function RosterManager({ league, actions }) {
                 fontSize: "var(--text-xl)",
                 fontWeight: 800,
                 color:
-                  capRoom < 5
+                  capRoom == null
+                    ? "var(--text-muted)"
+                    : capRoom < 5
                     ? "var(--danger)"
                     : capRoom < 15
                       ? "var(--warning)"
                       : "var(--success)",
               }}
             >
-              ${capRoom.toFixed(1)}M
+              {formatMoneyM(capRoom)}
             </div>
           </div>
         </div>

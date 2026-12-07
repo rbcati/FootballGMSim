@@ -11,6 +11,7 @@ import { Badge } from '@/components/ui/badge';
 import { buildIncomingOfferPresentation } from '../utils/tradeOfferPresentation.js';
 import { buildNewsDeskModel } from '../utils/newsDesk.js';
 import LeagueActivityLog from './LeagueActivityLog.jsx';
+import { deriveTeamCapSnapshot, formatMoneyM } from '../utils/numberFormatting.js';
 
 const VIEWS = ['Activity', 'Block', 'Finder', 'Builder', 'Offers', 'Summary'];
 
@@ -41,6 +42,10 @@ export default function TradeWorkspace({ league, actions, onPlayerSelect, onNavi
     () => (league?.teams ?? []).find((t) => Number(t.id) === Number(workspace.partnerTeamId)),
     [league?.teams, workspace.partnerTeamId],
   );
+  // Baseline cap snapshots (canonical worker fields; "—" when unavailable).
+  // Trade previews keep their projected deltas separately in TradeCenter.
+  const myCap = useMemo(() => deriveTeamCapSnapshot(myTeam), [myTeam]);
+  const partnerCap = useMemo(() => deriveTeamCapSnapshot(partnerTeam), [partnerTeam]);
   const partnerNeeds = useMemo(() => partnerTeam ? computeTeamNeedsSummary(partnerTeam) : null, [partnerTeam]);
   const partnerIntel = useMemo(() => partnerTeam ? buildTeamIntelligence(partnerTeam, { week: league?.week ?? 1 }) : null, [partnerTeam, league?.week]);
   const incomingOffers = Array.isArray(league?.incomingTradeOffers) ? league.incomingTradeOffers : [];
@@ -70,7 +75,7 @@ export default function TradeWorkspace({ league, actions, onPlayerSelect, onNavi
         subtitle="Finder, Builder, block, and summary with one shared trade context."
         metadata={[
           { label: 'Record', value: `${myTeam?.wins ?? 0}-${myTeam?.losses ?? 0}` },
-          { label: 'Cap', value: `$${Number(myTeam?.capRoom ?? 0).toFixed(1)}M` },
+          { label: 'Cap', value: formatMoneyM(myCap.capRoom) },
           { label: 'Partner', value: partnerTeam?.abbr ?? 'None' },
         ]}
       />
@@ -188,7 +193,7 @@ export default function TradeWorkspace({ league, actions, onPlayerSelect, onNavi
           </div>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(180px,1fr))', gap: 10 }}>
             <div className="stat-box"><div className="stat-label">Record</div><div className="stat-value-large">{myTeam?.wins ?? 0}-{myTeam?.losses ?? 0}</div></div>
-            <div className="stat-box"><div className="stat-label">Cap Room</div><div className="stat-value-large">${Number(myTeam?.capRoom ?? 0).toFixed(1)}M</div></div>
+            <div className="stat-box"><div className="stat-label">Cap Room</div><div className="stat-value-large" data-testid="trade-summary-cap-room">{formatMoneyM(myCap.capRoom)}</div></div>
             <div className="stat-box"><div className="stat-label">Working Partner</div><div className="stat-value-large">{partnerTeam?.abbr ?? '—'}</div></div>
           </div>
           <div className="card" style={{ padding: 'var(--space-3)' }}>
@@ -202,7 +207,7 @@ export default function TradeWorkspace({ league, actions, onPlayerSelect, onNavi
             <div className="card" style={{ padding: 'var(--space-3)', display: 'grid', gap: 4 }}>
               <div style={{ fontWeight: 700 }}>{partnerTeam.name} context</div>
               <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-muted)' }}>
-                {partnerTeam.wins ?? 0}-{partnerTeam.losses ?? 0}{partnerTeam.ties ? `-${partnerTeam.ties}` : ''} · {partnerIntel?.direction ?? 'balanced'} · cap ${Number(partnerTeam.capRoom ?? 0).toFixed(1)}M
+                {partnerTeam.wins ?? 0}-{partnerTeam.losses ?? 0}{partnerTeam.ties ? `-${partnerTeam.ties}` : ''} · {partnerIntel?.direction ?? 'balanced'} · cap {formatMoneyM(partnerCap.capRoom)}
               </div>
               <div style={{ fontSize: 'var(--text-xs)' }}>Needs now: {(partnerIntel?.needsNow?.slice(0, 3) ?? []).map((n) => n.pos).join(', ') || 'No urgent needs flagged'}.</div>
               <div style={{ fontSize: 'var(--text-xs)' }}>Surplus groups: {(partnerNeeds?.surplus?.slice(0, 3) ?? []).join(', ') || 'No surplus flagged'}.</div>

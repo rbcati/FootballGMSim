@@ -861,7 +861,7 @@ export default function LeagueDashboard({
       )
     : 75;
 
-  const cap = deriveTeamCapSnapshot(userTeam, { fallbackCapTotal: 255 });
+  const cap = deriveTeamCapSnapshot(userTeam);
   const capTotal = cap.capTotal;
   const capUsed = cap.capUsed;
   const deadCap = cap.deadCap;

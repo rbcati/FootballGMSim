@@ -209,10 +209,10 @@ function OffseasonStatsCard({ league, onNavigate }) {
   const userTeam = league?.teams?.find(t => t.id === league.userTeamId);
   if (!userTeam) return null;
 
-  const cap = deriveTeamCapSnapshot(userTeam, { fallbackCapTotal: 301.2 });
+  const cap = deriveTeamCapSnapshot(userTeam);
   const capRoom = cap.capRoom;
   const capUsed = cap.capUsed;
-  const capPct = safeRound(cap.usedPct, 0, 0);
+  const capPct = cap.usedPct == null ? null : safeRound(cap.usedPct, 0, 0);
   const rosterCount = userTeam.rosterCount ?? userTeam.roster?.length ?? 0;
   const overCap = capRoom < 0;
   const ownerApproval = clampPercent(
@@ -244,7 +244,7 @@ function OffseasonStatsCard({ league, onNavigate }) {
       : "Target upgrades in weak positions.";
 
   const stats = [
-    { label: "Cap Room", value: formatMoneyM(capRoom), color: overCap ? "#FF453A" : capRoom < 10 ? "#FF9F0A" : "#34C759" },
+    { label: "Cap Room", value: formatMoneyM(capRoom), color: capRoom == null ? "var(--text-muted)" : overCap ? "#FF453A" : capRoom < 10 ? "#FF9F0A" : "#34C759" },
     { label: "Roster Size", value: `${rosterCount} / 53`, color: rosterCount > 53 ? "#FF453A" : "#34C759" },
     { label: "Team OVR", value: toFiniteNumber(userTeam.ovr, "—"), color: "#0A84FF" },
     { label: "Season", value: toFiniteNumber(league.year, "—"), color: "var(--text)" },
@@ -296,8 +296,8 @@ function OffseasonStatsCard({ league, onNavigate }) {
         </div>
         <div style={{ height: 5, borderRadius: 3, background: "var(--hairline)", overflow: "hidden" }}>
           <div style={{
-            width: `${capPct}%`, height: "100%",
-            background: overCap ? "#FF453A" : capPct > 90 ? "#FF9F0A" : "#0A84FF",
+            width: `${capPct ?? 0}%`, height: "100%",
+            background: overCap ? "#FF453A" : (capPct ?? 0) > 90 ? "#FF9F0A" : "#0A84FF",
             borderRadius: 3, transition: "width 0.3s",
           }} />
         </div>
@@ -357,7 +357,7 @@ export default function OffseasonHub({ league, onNavigate }) {
           </div>
         </div>
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(140px,1fr))", gap: 8, marginBottom: 10 }}>
-          <div className="rounded-lg border border-white/10 bg-white/5 p-2"><div style={{ fontSize: 10, color: "var(--text-muted)" }}>Cap Room</div><div style={{ fontWeight: 800 }}>${actionCenter.metrics.capRoom.toFixed(1)}M</div></div>
+          <div className="rounded-lg border border-white/10 bg-white/5 p-2"><div style={{ fontSize: 10, color: "var(--text-muted)" }}>Cap Room</div><div style={{ fontWeight: 800 }}>{formatMoneyM(actionCenter.metrics.capRoom)}</div></div>
           <div className="rounded-lg border border-white/10 bg-white/5 p-2"><div style={{ fontSize: 10, color: "var(--text-muted)" }}>Roster</div><div style={{ fontWeight: 800 }}>{actionCenter.metrics.rosterCount} players</div></div>
           <div className="rounded-lg border border-white/10 bg-white/5 p-2"><div style={{ fontSize: 10, color: "var(--text-muted)" }}>Expiring</div><div style={{ fontWeight: 800 }}>{actionCenter.metrics.expiringContracts} ({actionCenter.unresolved?.keyExpiringContracts ?? 0} key)</div></div>
           <div className="rounded-lg border border-white/10 bg-white/5 p-2"><div style={{ fontSize: 10, color: "var(--text-muted)" }}>Owned Picks</div><div style={{ fontWeight: 800 }}>{actionCenter.metrics.draftPickCount}</div></div>
