@@ -183,6 +183,18 @@ export function recordSentObjectFingerprints(state) {
 }
 
 /**
+ * Every field of a team's view-state pick records (buildViewState `picks`), in
+ * order. Two inventories with equal signatures render identically.
+ */
+function pickInventorySignature(picks) {
+  if (!Array.isArray(picks)) return null;
+  return picks.map((pk) => [
+    pk?.id, pk?.season, pk?.round, pk?.originalOwner, pk?.currentOwner,
+    pk?.isCompensatory ? 1 : 0, pk?.compensatoryForName ?? '',
+  ].join('|')).join(',');
+}
+
+/**
  * Build a minimal "tick-update" delta from the current full view state.
  * Only fields that differ from `previousState` are included.
  *
@@ -238,6 +250,8 @@ export function serializeLeagueDelta(fullState, previousState) {
 
   // ── Teams (with roster — backward compatible) ────────────────────────────
   // Include roster decisions and contracts even when team totals stay unchanged.
+  // Include draft-pick inventory changes too: a picks-only trade, commissioner
+  // reassignment or compensatory award changes no other compared field.
   const teams = fullState.teams ?? [];
   const prevTeams = hasPrev ? (previousState.teams ?? []) : null;
   const teamsChanged =
@@ -257,6 +271,7 @@ export function serializeLeagueDelta(fullState, previousState) {
         t.rosterCount !== pt.rosterCount ||
         t.strategies?.offSchemeId !== pt.strategies?.offSchemeId ||
         t.strategies?.defSchemeId !== pt.strategies?.defSchemeId ||
+        (t.picks !== pt.picks && pickInventorySignature(t.picks) !== pickInventorySignature(pt.picks)) ||
         (t.roster ?? []).some((player, playerIndex) => {
           const previousPlayer = pt.roster?.[playerIndex];
           return player?.extensionDecision !== previousPlayer?.extensionDecision
