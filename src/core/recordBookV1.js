@@ -8,6 +8,8 @@ import {
   normalizeArchivedPlayerStatRow,
   singleSeasonStatValueFromV1Row,
   collectArchiveOnlyCareerLinesForPlayer,
+  archiveOnlyCareerLinesFromRows,
+  groupArchivedPlayerStatsByPlayer,
   careerLineSeasonKey,
   v1ArchiveRowToCareerLineInput,
 } from './playerSeasonStatsArchive.js';
@@ -221,17 +223,36 @@ export function getCareerStats(player, leagueHistory = []) {
   const deduped = dedupeCareerStatLines(player?.careerStats);
   const existingKeys = deduped.map((l) => careerLineSeasonKey(l)).filter(Boolean);
   const archiveOnly = collectArchiveOnlyCareerLinesForPlayer(player?.id ?? player?.playerId, leagueHistory, existingKeys);
-  const mergedLines = dedupeCareerStatLines([...deduped, ...archiveOnly]);
+  return careerTotalsFromLines(player, deduped, archiveOnly);
+}
+
+function careerTotalsFromLines(player, dedupedLiveLines, archiveOnlyLines) {
+  const mergedLines = dedupeCareerStatLines([...dedupedLiveLines, ...archiveOnlyLines]);
   return careerTotalsFromPlayer({ ...player, careerStats: mergedLines });
 }
 
-function topNPlayersByCareer(players, leagueHistory, recordKey, n = 10) {
+/**
+ * Career totals for one player against a pre-grouped archive index (playerId
+ * string -> normalized V1 rows in league-history order). Same result as
+ * `getCareerStats(player, leagueHistory)` without rescanning every season.
+ */
+function careerCandidate(player, archiveRowsByPlayer) {
+  const deduped = dedupeCareerStatLines(player?.careerStats);
+  const seenKeys = new Set(deduped.map((l) => careerLineSeasonKey(l)).filter(Boolean));
+  const playerId = player?.id ?? player?.playerId;
+  const archiveOnly = playerId == null
+    ? []
+    : archiveOnlyCareerLinesFromRows(archiveRowsByPlayer.get(String(playerId)), seenKeys);
+  return {
+    player,
+    totals: careerTotalsFromLines(player, deduped, archiveOnly),
+    fromArchive: archiveOnly.length > 0,
+  };
+}
+
+function topNFromCandidates(candidates, recordKey, n = 10) {
   const rows = [];
-  for (const p of players || []) {
-    const deduped = dedupeCareerStatLines(p?.careerStats);
-    const existingKeys = deduped.map((l) => careerLineSeasonKey(l)).filter(Boolean);
-    const archiveOnly = collectArchiveOnlyCareerLinesForPlayer(p?.id ?? p?.playerId, leagueHistory, existingKeys);
-    const totals = getCareerStats(p, leagueHistory);
+  for (const { player: p, totals, fromArchive } of candidates) {
     const v = num(totals[recordKey]);
     if (v <= 0) continue;
     rows.push({
@@ -248,7 +269,7 @@ function topNPlayersByCareer(players, leagueHistory, recordKey, n = 10) {
       year: null,
       sourceSeasonId: null,
       statKey: recordKey,
-      source: archiveOnly.length ? 'careerStats+archiveV1' : 'careerStats',
+      source: fromArchive ? 'careerStats+archiveV1' : 'careerStats',
     });
   }
   rows.sort((a, b) => b.value - a.value);
@@ -477,9 +498,26 @@ export function rebuildRecordBookV1({ leagueHistory = [], players = [], previous
     singleSeason[key] = mergeRecordRowPreferMax(prevRow, computed);
   }
 
+  // Archive rows are normalized and grouped by player once per rebuild, and
+  // each player's career totals are computed once and shared by every record
+  // key. Both live only for this call; nothing is cached across rebuilds.
+  const archiveRowsByPlayer = groupArchivedPlayerStatsByPlayer(
+    Array.isArray(leagueHistory) ? leagueHistory.flatMap((season) => getArchivedPlayerSeasonRows(season)) : [],
+  );
+  const candidateByPlayer = new Map();
+  const candidateFor = (p) => {
+    let candidate = candidateByPlayer.get(p);
+    if (!candidate) {
+      candidate = careerCandidate(p, archiveRowsByPlayer);
+      candidateByPlayer.set(p, candidate);
+    }
+    return candidate;
+  };
   const careerLeaders = {};
   for (const key of PLAYER_STAT_ORDER) {
-    careerLeaders[key] = topNPlayersByCareer(players, leagueHistory, key, 10);
+    const candidates = [];
+    for (const p of players || []) candidates.push(candidateFor(p));
+    careerLeaders[key] = topNFromCandidates(candidates, key, 10);
   }
 
   const teamSeason = buildTeamSeasonBlock(leagueHistory);
