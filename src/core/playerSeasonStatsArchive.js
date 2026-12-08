@@ -242,22 +242,35 @@ export function careerLineSeasonKey(line) {
   return '';
 }
 
-export function collectArchiveOnlyCareerLinesForPlayer(playerId, leagueHistory, existingLineKeys) {
-  const keys = new Set(existingLineKeys || []);
+/**
+ * Archive-only career lines from one player's archived V1 rows, in league
+ * history order. The first row wins per season key (mid-season trades), and
+ * keys already in `seenKeys` (the player's live careerStats seasons) are
+ * skipped. `seenKeys` is a Set and is extended with every key taken.
+ */
+export function archiveOnlyCareerLinesFromRows(rows, seenKeys) {
   const out = [];
-  if (playerId == null) return out;
-  for (const season of leagueHistory || []) {
-    for (const row of getArchivedPlayerSeasonRows(season)) {
-      if (String(row.playerId) !== String(playerId)) continue;
-      const conv = v1ArchiveRowToCareerLineInput(row);
-      if (!conv) continue;
-      const k = careerLineSeasonKey(conv);
-      if (!k || keys.has(k)) continue;
-      keys.add(k);
-      out.push(conv);
-    }
+  for (const row of rows || []) {
+    const conv = v1ArchiveRowToCareerLineInput(row);
+    if (!conv) continue;
+    const k = careerLineSeasonKey(conv);
+    if (!k || seenKeys.has(k)) continue;
+    seenKeys.add(k);
+    out.push(conv);
   }
   return out;
+}
+
+export function collectArchiveOnlyCareerLinesForPlayer(playerId, leagueHistory, existingLineKeys) {
+  const keys = new Set(existingLineKeys || []);
+  if (playerId == null) return [];
+  const rows = [];
+  for (const season of leagueHistory || []) {
+    for (const row of getArchivedPlayerSeasonRows(season)) {
+      if (String(row.playerId) === String(playerId)) rows.push(row);
+    }
+  }
+  return archiveOnlyCareerLinesFromRows(rows, keys);
 }
 
 /** Canonical record key string → value from a normalized V1 row */
