@@ -52,8 +52,9 @@ export function formatPercent(value, fallbackText = "—", { digits = 0, clamp =
  * The worker is the only source of cap math. buildViewState exposes the
  * values recalculateTeamCap (src/worker/worker.js) writes on each team:
  *   - capTotal: the team's cap ceiling (league economy cap, HARD_CAP default)
- *   - capUsed:  player current-year cap hits + staff payroll + deadCap, i.e.
- *               dead money is ALREADY included in capUsed
+ *   - capUsed:  player current-year cap hits + deadCap (the NFL player cap;
+ *               staff salaries are an operating expense and never included),
+ *               i.e. dead money is ALREADY included in capUsed
  *   - capRoom:  capTotal - capUsed, computed by the worker
  *   - deadCap:  the current-year dead money portion of capUsed
  *

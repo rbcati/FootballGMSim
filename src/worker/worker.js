@@ -99,7 +99,8 @@ import {
   ensureCoachSchema,
   isPositionMisfitForScheme,
 } from '../core/coaching/coachingEngine.js';
-import { ensureTeamStaff, computeStaffTeamBonuses, buildStaffMarket, buildScoutingSnapshot, negotiateContract } from '../core/staff-system.js';
+import { ensureTeamStaff, computeStaffPayroll, computeStaffTeamBonuses, buildStaffMarket, buildScoutingSnapshot, negotiateContract } from '../core/staff-system.js';
+import { projectTeamPlayerCap, projectedCapRoomNextYearOf } from '../core/contracts/playerCapProjection.js';
 import {
   inferTeamDirection,
   buildContractProfile,
@@ -1179,6 +1180,10 @@ function buildViewState() {
     capUsed:   t.capUsed   ?? 0,
     capRoom:   t.capRoom   ?? 0,
     capTotal:  t.capTotal  ?? Constants.SALARY_CAP.HARD_CAP,
+    // Year +1 player-cap room (recalculateTeamCap); absent until first recalculated.
+    ...(Number.isFinite(Number(t.projectedCapRoomNextYear)) && t.projectedCapRoomNextYear != null
+      ? { projectedCapRoomNextYear: Number(t.projectedCapRoomNextYear) }
+      : {}),
     ovr:       t.ovr       ?? 75,
     offenseRating: t.offenseRating ?? t.offRating ?? t.offOvr ?? 0,
     defenseRating: t.defenseRating ?? t.defRating ?? t.defOvr ?? 0,
@@ -8648,11 +8653,7 @@ async function handleGetStaffState(payload, id) {
   const market = buildStaffMarket(cache.getAllTeams(), { year: Number(meta?.year ?? 2025), size: 42 });
   const bonuses = computeStaffTeamBonuses({ ...team, staff }, { staffImpactStrength: getLeagueSetting('staffImpactStrength', 50), year: Number(meta?.year ?? 2025) });
   const hardCap = Number(getLeagueSetting('salaryCap', Constants.SALARY_CAP.HARD_CAP));
-  const staffPayroll = Object.keys(staff).reduce((sum, key) => {
-    const member = staff?.[key];
-    if (!member || typeof member !== 'object' || !member.roleKey) return sum;
-    return sum + Number(member?.contract?.annualSalary ?? member?.annualSalary ?? 0);
-  }, 0);
+  const staffPayroll = computeStaffPayroll(staff);
   post(toUI.STAFF_STATE, {
     teamId: team.id,
     staff,
@@ -10133,15 +10134,14 @@ async function handleUpdateStrategy({ offPlanId, defPlanId, riskId, starTargetId
 
 // ── Cap helper ────────────────────────────────────────────────────────────────
 
-/** Staff salaries the team's cap carries (see recalculateTeamCap). */
+/**
+ * The team's staff payroll: an operating expense, not player salary cap.
+ * Each canonical staff role is paid once (computeStaffPayroll); the alias keys
+ * ensureTeamStaff adds never count again.
+ */
 function teamStaffPayroll(team) {
   if (!team) return 0;
-  const staff = ensureTeamStaff(team, { year: Number(getSafeMeta()?.year ?? 2025) });
-  return Object.keys(staff).reduce((sum, key) => {
-    const member = staff?.[key];
-    if (!member || typeof member !== 'object' || !member.roleKey) return sum;
-    return sum + Number(member?.contract?.annualSalary ?? member?.annualSalary ?? 0);
-  }, 0);
+  return computeStaffPayroll(ensureTeamStaff(team, { year: Number(getSafeMeta()?.year ?? 2025) }));
 }
 
 function recalculateTeamCap(teamId, { debugReason = '' } = {}) {
@@ -10149,7 +10149,9 @@ function recalculateTeamCap(teamId, { debugReason = '' } = {}) {
   const team = cache.getTeam(teamId);
   if (!team) return;
 
-  const staffCap = teamStaffPayroll(team);
+  // Staff salaries are reported with the team's operating expenses; they are
+  // never charged against the player salary cap.
+  const staffPayroll = teamStaffPayroll(team);
 
   const deadCap = Number(team.deadCap || 0);
   const deadMoneyNextYear = Number(team.deadMoneyNextYear || 0);
@@ -10162,10 +10164,19 @@ function recalculateTeamCap(teamId, { debugReason = '' } = {}) {
       ...p,
       contract: normalizeContractDetails(p?.contract ?? {}, p),
     })),
-    staffPayroll: staffCap,
+    staffPayroll,
     deadCap,
     capFloor,
     capLimit: capTotal,
+  });
+  // Year +0..+3 player-cap projection (Year +0 equals the payroll above).
+  const playerCapProjection = projectTeamPlayerCap({
+    roster: players,
+    capLimit: capTotal,
+    deadCap,
+    deadMoneyNextYear,
+    economy: getSafeMeta()?.economy ?? null,
+    season: Number(getSafeMeta()?.year ?? 0),
   });
 
   const marketSize = Number(team?.marketSize ?? team?.market?.score ?? 1);
@@ -10174,6 +10185,8 @@ function recalculateTeamCap(teamId, { debugReason = '' } = {}) {
     wins: Number(team?.wins ?? 0),
     fanApproval: Number(team?.fanApproval ?? 50),
     payroll: payroll.totalPayroll,
+    staffPayroll: payroll.staffPayroll,
+    deadCap: payroll.deadCap,
     facilityLevels: {
       trainingLevel: Number(team?.franchiseInvestments?.trainingLevel ?? 1),
       scoutingLevel: Number(team?.franchiseInvestments?.scoutingLevel ?? 1),
@@ -10191,6 +10204,8 @@ function recalculateTeamCap(teamId, { debugReason = '' } = {}) {
     staffPayroll: payroll.staffPayroll,
     deadCap: Math.round(deadCap * 100) / 100,
     deadMoneyNextYear: Math.round(deadMoneyNextYear * 100) / 100,
+    playerCapProjection,
+    projectedCapRoomNextYear: projectedCapRoomNextYearOf(playerCapProjection),
     financials,
   });
 
@@ -13662,9 +13677,8 @@ async function manageCapForRosterCompletion(shortTeams, {
   const candidatesByTeam = new Map();
   for (const team of shortTeams) {
     const completion = AiLogic.cheapestRosterCompletion(team.id, { minimum });
-    // The AI cap manager projects player contracts only; the team's real cap
-    // also carries staff salaries, so they are part of the room to create.
-    if (completion.cost != null) reserveByTeam.set(team.id, completion.cost + teamStaffPayroll(team));
+    // Player cap only: staff salaries are an operating expense, not cap room to create.
+    if (completion.cost != null) reserveByTeam.set(team.id, completion.cost);
     candidatesByTeam.set(team.id, completion.candidateIds);
   }
   await AiLogic.executeAICapManagement({
@@ -14760,9 +14774,9 @@ function rosterCompletionCandidateMap(reconciliation = {}) {
 }
 
 /**
- * Teams the rollover may not commit because their real cap charges (player
- * cap hits + staff payroll + dead money, the worker's recalculateTeamCap)
- * exceed the new season's cap. The user's team is only judged when the
+ * Teams the rollover may not commit because their player cap charges (player
+ * cap hits + dead money, the worker's recalculateTeamCap; staff salaries are
+ * an operating expense) exceed the new season's cap. The user's team is only judged when the
  * rollover manages it (batch sim); otherwise the user owns that decision.
  */
 function rolloverOverCapTeams({ includeUserTeam }) {
@@ -15880,7 +15894,19 @@ async function handleGetAnalyticsDashboard(_payload, id) {
     else capAllocation.offense += hit;
   }
 
-  for (let i = 0; i < 4; i += 1) {
+  // The team's player-cap projection (recalculateTeamCap): the same model as
+  // Financials Year +0..+3 and team.projectedCapRoomNextYear.
+  const capProjection = Array.isArray(userTeam?.playerCapProjection) ? userTeam.playerCapProjection : null;
+  if (capProjection?.length) {
+    for (const slot of capProjection) {
+      financialTrend.push({
+        year: Number(safeMeta?.year ?? 2025) + Number(slot.yearOffset ?? 0),
+        capTotal: safeNum(slot.salaryCap, capTotal),
+        capUsed: safeNum(slot.capUsed),
+        capRoom: safeNum(slot.capRoom),
+      });
+    }
+  } else for (let i = 0; i < 4; i += 1) {
     const year = Number(safeMeta?.year ?? 2025) + i;
     const inflation = 1 + (i * 0.04);
     const projectedCap = Number((capTotal * inflation).toFixed(2));

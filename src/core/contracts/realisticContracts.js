@@ -286,18 +286,27 @@ export function estimateHoldoutRisk(player = {}, teamContext = {}) {
   };
 }
 
+/**
+ * The NFL player salary-cap authority for one team.
+ *
+ * Player cap used = active player cap hits + current-year dead money. Staff
+ * (coaching, scouting, training, front office) are a club operating expense,
+ * not player cap: `staffPayroll` is reported back unchanged for expense
+ * reporting and never enters capUsed, capSpace, overCap or the cap floor.
+ * Veteran contracts and dead money run through the original $0.01M pipeline;
+ * scheduled rookie cap hits are added on top at whole-dollar precision (see
+ * capPrecision.js).
+ */
 export function calculateTeamPayroll({ roster = [], staffPayroll = 0, deadCap = 0, capFloor = 0, capLimit = 0 } = {}) {
-  // Veteran contracts, staff and dead money run through the original $0.01M
-  // pipeline; scheduled rookie cap hits are added on top at whole-dollar
-  // precision (see capPrecision.js). A roster with no scheduled rookie
-  // produces exactly the values it always did.
   const { legacy, exact } = splitRosterCapHits(roster, (p) => calculateContractCapHit(p?.contract ?? p, { includeLikelyIncentives: true }));
-  const legacyTotal = legacy + Math.max(0, n(staffPayroll, 0)) + Math.max(0, n(deadCap, 0));
+  const dead = Math.max(0, n(deadCap, 0));
+  const legacyTotal = legacy + dead;
   const totalPayroll = combineCapAmounts(roundCents(legacyTotal), exact);
   return {
     playerPayroll: combineCapAmounts(roundCents(legacy), exact),
     staffPayroll: Math.max(0, n(staffPayroll, 0)),
-    deadCap: Math.max(0, n(deadCap, 0)),
+    deadCap: dead,
+    // Player cap used (contracts + dead money). Kept under its historical name.
     totalPayroll,
     overCap: capLimit > 0 ? legacyTotal + exact > capLimit : false,
     belowFloor: capFloor > 0 ? legacyTotal + exact < capFloor : false,
@@ -305,7 +314,13 @@ export function calculateTeamPayroll({ roster = [], staffPayroll = 0, deadCap = 
   };
 }
 
-export function projectTeamFinancials({ marketSize = 1, wins = 8, fanApproval = 50, payroll = 0, facilityLevels = {} } = {}) {
+/**
+ * Club operating projection. Expenses are player cash (`payroll`, the player
+ * cap used: contracts + dead money), staff salaries (`staffPayroll`, an
+ * operating expense outside the player cap) and facilities. `deadCap` is the
+ * dead-money part of `payroll`, reported separately; it is not charged twice.
+ */
+export function projectTeamFinancials({ marketSize = 1, wins = 8, fanApproval = 50, payroll = 0, staffPayroll = 0, deadCap = 0, facilityLevels = {} } = {}) {
   const market = clamp(n(marketSize, 1), 0.7, 1.4);
   const winBoost = clamp(n(wins, 8) / 17, 0, 1.1);
   const fanBoost = clamp(n(fanApproval, 50) / 100, 0.4, 1.2);
@@ -318,7 +333,10 @@ export function projectTeamFinancials({ marketSize = 1, wins = 8, fanApproval = 
   const broadcasting = 120 * (0.95 + market * 0.08);
   const sponsorships = (44 * market) * (0.8 + fanBoost * 0.4);
   const facilities = 6 + training * 2.2 + medical * 2 + scouting * 1.8;
-  const netCashFlow = ticketSales + merchandise + broadcasting + sponsorships - payroll - facilities;
+  const playerCash = Math.max(0, n(payroll, 0));
+  const staffCost = Math.max(0, n(staffPayroll, 0));
+  const deadMoney = Math.min(playerCash, Math.max(0, n(deadCap, 0)));
+  const netCashFlow = ticketSales + merchandise + broadcasting + sponsorships - playerCash - staffCost - facilities;
 
   return {
     ticketSales: round2(ticketSales),
@@ -326,9 +344,10 @@ export function projectTeamFinancials({ marketSize = 1, wins = 8, fanApproval = 
     broadcasting: round2(broadcasting),
     sponsorships: round2(sponsorships),
     facilities: round2(facilities),
-    staffPayroll: 0,
-    playerPayroll: round2(payroll),
-    deadCap: 0,
+    staffPayroll: round2(staffCost),
+    playerPayroll: round2(playerCash - deadMoney),
+    deadCap: round2(deadMoney),
+    operatingExpenses: round2(playerCash + staffCost + facilities),
     netCashFlow: round2(netCashFlow),
     facilityUpgrades: [
       { key: 'training', level: training, annualCost: round2(training * 2.2), projectedReturn: round2(training * 1.5) },

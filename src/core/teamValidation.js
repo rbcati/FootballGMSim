@@ -6,8 +6,17 @@ export function normalizeContract(player = {}) {
   return normalizeContractDetails(player?.contract ?? {}, player);
 }
 
+/**
+ * A player's current-year cap hit, normalized exactly as the cap authority
+ * (recalculateTeamCap / getActiveCapHit) charges it: the contract read with
+ * the player's own fields as fallbacks, so legacy contract shapes count the
+ * same in the legality gate as in capUsed.
+ */
 export function getPlayerCapHit(player = {}) {
-  return calculateContractCapHit(player?.contract ?? player);
+  const contract = player?.contract && typeof player.contract === 'object'
+    ? normalizeContractDetails(player.contract, player)
+    : normalizeContractDetails(player ?? {}, {});
+  return calculateContractCapHit(contract);
 }
 
 export function getRosterLimitForPhase(phase) {

@@ -3,7 +3,7 @@
  *
  * Veteran (unscheduled) contracts have always been charged at $0.01M: each
  * contract's cap hit is rounded to the cent-of-a-million, and team totals
- * (player hits + staff payroll + dead money) are rounded the same way. That
+ * (player hits + dead money) are rounded the same way. That
  * pipeline is left exactly as it was, so a veteran-only team's capUsed and
  * capRoom stay bit-for-bit identical.
  *

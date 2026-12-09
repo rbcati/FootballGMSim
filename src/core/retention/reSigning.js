@@ -164,7 +164,11 @@ export function summarizeRetentionPlan(player = {}, context = {}) {
 
 export function getCapOutlookForRetention(team = {}, board = []) {
   const capRoom = safeNum(team?.capRoom, 0);
-  const nextYearCapRoom = safeNum(team?.projectedCapRoomNextYear, capRoom);
+  // The worker's Year +1 player-cap projection (recalculateTeamCap); a team
+  // record without one (not yet recalculated) falls back to this year's room.
+  const nextYearCapRoom = team?.projectedCapRoomNextYear == null
+    ? capRoom
+    : safeNum(team.projectedCapRoomNextYear, capRoom);
   const priorityRows = board.filter((r) => ['cornerstone_priority', 'strong_keep', 'extension_candidate'].includes(r.priority.recommendation));
   const projectedPriorityCost = priorityRows.reduce((sum, row) => sum + safeNum(row.priority?.demand?.baseAnnual, 0), 0);
   let running = 0;

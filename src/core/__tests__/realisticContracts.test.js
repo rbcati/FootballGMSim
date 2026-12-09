@@ -93,11 +93,12 @@ describe('holdout and payroll rules', () => {
       capFloor: 60,
       capLimit: 67,
     });
-    expect(payroll.overCap).toBe(true);
-    expect(payroll.belowFloor).toBe(false);
+    // Player cap 34 + dead 10 = 44: staff payroll (24) is not player cap.
+    expect(payroll.overCap).toBe(false);
+    expect(payroll.belowFloor).toBe(true);
   });
 
-  it('includes staff payroll and dead cap exactly once', () => {
+  it('reports staff payroll but charges only player cap hits and dead cap, once', () => {
     const payroll = calculateTeamPayroll({
       roster: [
         { contract: { yearsTotal: 4, baseAnnual: 20, signingBonus: 8 } }, // 22
@@ -108,8 +109,9 @@ describe('holdout and payroll rules', () => {
       capLimit: 80,
     });
     expect(payroll.playerPayroll).toBe(32);
-    expect(payroll.totalPayroll).toBe(52);
-    expect(payroll.capSpace).toBe(28);
+    expect(payroll.staffPayroll).toBe(15);
+    expect(payroll.totalPayroll).toBe(37);
+    expect(payroll.capSpace).toBe(43);
   });
 });
 

@@ -9,6 +9,7 @@ import { Constants } from '../../core/constants.js';
 import { calculateMorale } from '../../core/player.js';
 import { computeTeamSchemeFits } from '../../core/scheme-core.js';
 import { buildRosterBuildingAnalysis } from '../../core/rosterBuildingAnalysis.js';
+import { playerCapHitForYear } from '../../core/contracts/playerCapProjection.js';
 
 // ── Handler: GET_ROSTER ───────────────────────────────────────────────────────
 
@@ -82,5 +83,19 @@ export async function handleGetRoster({ teamId }, id, ctx) {
     },
     players,
     analysis,
+    // Player salary-cap authority (recalculateTeamCap), for screens that show
+    // cap detail: the payroll split, each player's current cap hit as capUsed
+    // charges it, the Year +0..+3 projection and next season's room. Staff
+    // payroll is an operating expense, reported alongside, never cap.
+    playerCap: {
+      playerPayroll:            team.playerPayroll ?? null,
+      staffPayroll:             team.staffPayroll ?? null,
+      capFloor:                 team.capFloor ?? null,
+      capStatus:                team.capStatus ?? null,
+      projection:               Array.isArray(team.playerCapProjection) ? team.playerCapProjection : null,
+      projectedCapRoomNextYear: team.projectedCapRoomNextYear ?? null,
+      financials:               team.financials ?? null,
+      capHitByPlayerId:         Object.fromEntries(roster.map((p) => [String(p.id), playerCapHitForYear(p, 0)])),
+    },
   }, id);
 }
