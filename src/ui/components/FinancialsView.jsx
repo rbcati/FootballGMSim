@@ -29,6 +29,7 @@ import { CONTRACT_PLAN_LABELS, normalizeManagement } from "../utils/playerManage
 const EXTENSION_DECISION_LABELS = { let_walk: "Let Walk", extended: "Extended", tagged: "Franchise tag", deferred: "Decide Later", pending: "Pending" };
 import InfoTip from "./InfoTip.jsx";
 import { computeRestructureOutcome, isContractRestructureEligible } from "../../core/contracts/restructure.js";
+import { financialsCurrentCapHit, projectCommittedCapByYear } from "../utils/capProjection.js";
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -41,9 +42,7 @@ function fmt(val) {
 }
 
 function capHitOf(player) {
-  const c = player.contract;
-  if (!c) return 0;
-  return (c.baseAnnual ?? 0) + (c.signingBonus ?? 0) / (c.yearsTotal || 1);
+  return financialsCurrentCapHit(player);
 }
 
 function pct(used, total) {
@@ -304,18 +303,7 @@ export default function FinancialsView({ league, actions }) {
       setApplyingBatch(false);
     }
   }, [actions, expiringDashboard.rows, fetchRoster, teamId]);
-  const capByYear = useMemo(() => {
-    const years = [1, 2, 3, 4];
-    return years.map((yr) => {
-      const committed = enriched.reduce((sum, p) => {
-        const rem = Number(p.yearsRemaining ?? 0);
-        if (rem < yr) return sum;
-        const bonusYears = Math.max(Number(p.yearsTotal ?? 1), 1);
-        return sum + Number(p.baseAnnual ?? 0) + (Number(p.signingBonus ?? 0) / bonusYears);
-      }, 0);
-      return { yearOffset: yr, committed };
-    });
-  }, [enriched]);
+  const capByYear = useMemo(() => projectCommittedCapByYear(enriched), [enriched]);
 
   const expiringDeals = useMemo(
     () => [...enriched].filter((p) => Number(p.yearsRemaining) === 1).sort((a, b) => (b.capHit ?? 0) - (a.capHit ?? 0)).slice(0, 8),
