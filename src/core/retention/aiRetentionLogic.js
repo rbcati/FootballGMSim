@@ -15,6 +15,7 @@ import {
   buildDemandFromProfile,
   computeMarketHeat,
 } from '../contract-market.js';
+import { isRookieRenegotiationLocked } from '../contracts/rookieContractRules.js';
 
 // ── Configuration ─────────────────────────────────────────────────────────────
 
@@ -240,6 +241,8 @@ export function executeAIOffseasonExtensions(teamState, roster = [], marketConst
   // Step 1 ── Filter to expiring, eligible players ───────────────────────────
   const eligible = (roster ?? []).filter((p) => {
     if (!isExpiring(p)) return false;
+    // ROOKIE_LOCKOUT: never extend a locked rookie contract (no phase → locked).
+    if (isRookieRenegotiationLocked(p, { phase: marketConstants?.phase })) return false;
     const ovr = safeNum(p?.ovr, 0);
     const age = safeNum(p?.age, 26);
     const pos = String(p?.pos ?? 'OL');

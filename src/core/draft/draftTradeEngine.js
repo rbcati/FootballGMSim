@@ -21,7 +21,8 @@
  */
 
 import { classifyTeam, findStarterGap } from '../trades/aiToAiTradeEngine.js';
-import { generateSlottedRookieContract } from '../contracts/rookieWageScale.js';
+import { getRookieScaleConfig, projectRookieSlotCost } from '../contracts/rookieScaleConfig.js';
+import { getDraftLeagueYear } from '../contracts/leagueYear.js';
 
 // ── Constants ──────────────────────────────────────────────────────────────────
 
@@ -98,13 +99,40 @@ export function getStarterNeedAtPosition(team, position, allRosters) {
  * Returns true if the team can absorb the projected rookie cap hit after the
  * pick at projectedSlot, without going negative on the cap.
  *
- * Uses generateSlottedRookieContract (the canonical scale) to compute the hit.
+ * Uses projectRookieSlotCost (the same projection the signed contract and the
+ * rookie cap reserve use) and compares its Year-1 cap hit, not baseAnnual.
+ * Fails closed (false) when the slot or the scale config cannot be resolved.
+ *
+ * @param {object} team
+ * @param {number} projectedSlot  overall pick number
+ * @param {{ round?: number, isCompensatory?: boolean, config?: object }} [options]
  */
-export function teamCanAffordRookie(team, projectedSlot) {
+export function teamCanAffordRookie(team, projectedSlot, options = {}) {
   const capSpace = Number(team?.capSpace ?? team?.capRoom ?? 0);
-  const contract = generateSlottedRookieContract(Math.max(1, Number(projectedSlot) || 1));
-  const rookieHit = Number(contract?.baseAnnual ?? 1.5);
-  return capSpace - rookieHit >= 0;
+  if (!Number.isFinite(capSpace)) return false;
+  let projection;
+  try {
+    projection = projectRookieSlotCost({
+      overallPick: Number(projectedSlot),
+      round: options?.round ?? null,
+      isCompensatory: !!options?.isCompensatory,
+      config: options?.config ?? null,
+    });
+  } catch {
+    return false;
+  }
+  return capSpace - projection.capHitCurrentYear >= 0;
+}
+
+/** Rookie-scale config for the draft described by `state.meta` (null if unresolvable). */
+export function rookieScaleConfigForState(state) {
+  const draftLeagueYear = getDraftLeagueYear(state?.meta);
+  if (draftLeagueYear == null) return null;
+  try {
+    return getRookieScaleConfig({ draftLeagueYear, economy: state?.meta?.economy ?? null });
+  } catch {
+    return null;
+  }
 }
 
 // ── buildTradeUpPackage ───────────────────────────────────────────────────────
@@ -211,7 +239,12 @@ export function evaluateDraftTradeUp({ buyerTeam, sellerTeam, currentPick, targe
     return { ok: false, package: null, reason: 'no_buyer_pick' };
   }
 
-  if (!teamCanAffordRookie(buyerTeam, currentPick.overall)) {
+  const rookieConfig = rookieScaleConfigForState(state);
+  if (!rookieConfig || !teamCanAffordRookie(buyerTeam, currentPick.overall, {
+    round: currentPick.round,
+    isCompensatory: currentPick.isCompensatory,
+    config: rookieConfig,
+  })) {
     return { ok: false, package: null, reason: 'cap_insufficient' };
   }
 

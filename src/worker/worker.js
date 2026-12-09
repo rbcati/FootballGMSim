@@ -143,6 +143,9 @@ import {
   projectTeamFinancials,
 } from '../core/contracts/realisticContracts.js';
 import { generateSlottedRookieContract } from '../core/contracts/rookieWageScale.js';
+import { getDraftLeagueYear, getContractStartLeagueYear } from '../core/contracts/leagueYear.js';
+import { computeRookieCapReserve, getRookieScaleConfig } from '../core/contracts/rookieScaleConfig.js';
+import { resolveFreeAgentSigning, getRookieLockoutDetail, describeRookieLockout, ROOKIE_LOCKOUT_CODE } from '../core/contracts/rookieContractRules.js';
 import { summarizePlayerMood } from '../core/mood/playerMood.js';
 import {
   MORALE_EVENTS,
@@ -367,7 +370,7 @@ import {
   applyPositionalNeedModifiers,
 } from '../core/trades/tradePositionalNeeds.js';
 import { applyContractCapBurdenModifiers } from '../core/trades/tradeFinancialModifiers.js';
-import { signedContractWithLength } from '../core/contracts/contractYears.js';
+import { signedContractWithLength, stripRookieSchedule, getContractSchedule } from '../core/contracts/contractYears.js';
 import { captureRosterIdentity, buildDepartureLedger, formatDispositionNotice, playerRemainingYears } from '../core/roster/rosterDispositions.js';
 import {
   serializeLeagueDelta,
@@ -7541,7 +7544,7 @@ async function handleSetUserTeam({ teamId }, id) {
 // ── Handler: SIGN_PLAYER ──────────────────────────────────────────────────────
 
 async function handleSignPlayer({ playerId, teamId, contract: rawContract }, id) {
-  const contract = signedContractWithLength(rawContract);
+  let contract = signedContractWithLength(rawContract);
   const teamCtx = resolveTeamContext(teamId);
   if (!teamCtx.ok) { post(toUI.ERROR, { message: teamCtx.message }, id); return; }
   const { meta, teamId: resolvedTeamId, team } = teamCtx;
@@ -7557,6 +7560,11 @@ async function handleSignPlayer({ playerId, teamId, contract: rawContract }, id)
   // Normalize the incoming playerId.
   let player = cache.getPlayer(playerId);
   if (!player) { post(toUI.ERROR, { message: 'Player not found' }, id); return; }
+
+  // Initial UDFA signing → 3-year undrafted rookie contract; everyone else
+  // signs the offered deal with any rookie schedule removed.
+  const signing = resolveFreeAgentSigning(player, contract, { meta });
+  contract = signing.contract;
 
   const preIssues = runLegalityValidation({ stage: 'pre-sign', teamIds: [resolvedTeamId] }).issues.filter((issue) => issue.severity === 'error');
   if (preIssues.length > 0) {
@@ -7595,6 +7603,7 @@ async function handleSignPlayer({ playerId, teamId, contract: rawContract }, id)
   cache.updatePlayer(player.id, {
     teamId: resolvedTeamId,
     contract,
+    ...signing.playerPatch,
     status: 'active',
     offers: [],
     schemeFit: continuity ? Math.max(Number(player?.schemeFit ?? 65), Number(continuity?.schemeFit ?? 65)) : player?.schemeFit,
@@ -7769,7 +7778,8 @@ function syncPendingOfferLedger({ day = null, emitNotifications = false } = {}) 
 async function finalizeFreeAgencySigning(player, rawOffer, liveMeta) {
   if (!player || !rawOffer) return null;
   // Commit the agreed term: a fresh deal's remaining length is its full term.
-  const offer = { ...rawOffer, contract: signedContractWithLength(rawOffer.contract) };
+  const signing = resolveFreeAgentSigning(player, signedContractWithLength(rawOffer.contract), { meta: liveMeta });
+  const offer = { ...rawOffer, contract: signing.contract };
   const signingTeamId = Number(offer.teamId);
   const signingTeam = cache.getTeam(signingTeamId);
   if (!signingTeam) return null;
@@ -7798,6 +7808,7 @@ async function finalizeFreeAgencySigning(player, rawOffer, liveMeta) {
     teamId: signingTeamId,
     status: 'active',
     contract: offer.contract,
+    ...signing.playerPatch,
     offers: [],
     schemeFit: continuity ? Math.max(Number(player?.schemeFit ?? 65), Number(continuity?.schemeFit ?? 65)) : player?.schemeFit,
     morale: continuity ? Math.max(Number(player?.morale ?? 70), Number(continuity?.morale ?? 70) - 3) : player?.morale,
@@ -8096,11 +8107,17 @@ function accrueReleaseDeadCap(teamId, contract, meta) {
   const team = cache.getTeam(teamId);
   if (!team || !contract) return 0;
 
-  const yearsRemaining = Math.max(contract.years ?? 1, 1);
-  const yearsTotal     = Math.max(contract.yearsTotal ?? yearsRemaining, 1);
+  // A rookie-scale bonus is prorated over bonusProrationYears; only the
+  // years left in that window accelerate. Every other contract: unchanged.
+  const schedule = getContractSchedule(contract);
+  const scheduled = schedule.status === 'scheduled';
+  const yearsRemaining = scheduled
+    ? Math.max(schedule.bonusProrationYears - schedule.index, 0)
+    : Math.max(contract.years ?? 1, 1);
+  const yearsTotal     = scheduled ? schedule.bonusProrationYears : Math.max(contract.yearsTotal ?? yearsRemaining, 1);
   const totalBonus     = contract.signingBonus ?? 0;
   const annualBonus    = totalBonus / yearsTotal;
-  if (annualBonus <= 0) return 0;
+  if (annualBonus <= 0 || yearsRemaining <= 0) return 0;
 
   const isPostJune1 = Constants.SALARY_CAP.POST_JUNE1_PHASES.includes(meta?.phase);
 
@@ -8977,6 +8994,12 @@ function evaluateExtensionTerms({ player, team, resolvedTeamId, contract, meta }
   if ((player.schemeFit ?? 60) < 55) reasons.push('scheme uncertainty');
 
   const base = { requested, reasons, offeredAnnual, offeredYears, offeredGuarantee, annualGap, agentResult: null };
+  // ROOKIE_LOCKOUT: rookie contracts cannot be extended or renegotiated until
+  // after the final regular season of the lockout period (authoritative check).
+  const rookieLock = getRookieLockoutDetail(player, { phase: meta?.phase });
+  if (rookieLock.locked) {
+    return { ...base, status: 'declined', code: ROOKIE_LOCKOUT_CODE, rookieLockout: rookieLock, reason: describeRookieLockout(rookieLock, player?.name ?? 'This player') };
+  }
   const inSeason = ['regular', 'preseason', 'playoffs'].includes(meta?.phase);
   const contractPersonality = contractPersonalityModifier(player.personalityProfile ?? ensurePersonalityProfile(player));
   if (inSeason && ((player.personality?.moneyPriority ?? 0.6) > 0.75 || contractPersonality.inSeasonNegotiationPenalty > 0)) {
@@ -9110,7 +9133,7 @@ async function handleExtendContract({ playerId, teamId, contract }, id) {
   }
 
   if (evaluation.status === 'accepted') {
-    cache.updatePlayer(playerId, { contract, negotiationStatus: 'SIGNED', extensionDecision: 'extended' });
+    cache.updatePlayer(playerId, { contract: stripRookieSchedule(contract), negotiationStatus: 'SIGNED', extensionDecision: 'extended' });
     recalculateTeamCap(resolvedTeamId);
     await Transactions.add({
       type: 'EXTEND',
@@ -9987,10 +10010,11 @@ async function handleApplyCommissionerActions({ actions = [] }, id) {
       if (field === 'salary') {
         const maxSalary = Number(getLeagueSetting('maxSalary', 65));
         const minSalary = Number(getLeagueSetting('minSalary', 0.75));
-        updates.contract = { ...(player.contract ?? {}), baseAnnual: Math.max(minSalary, Math.min(maxSalary, Number(value) || minSalary)) };
+        // A hand-edited salary replaces any rookie-scale schedule.
+        updates.contract = stripRookieSchedule({ ...(player.contract ?? {}), baseAnnual: Math.max(minSalary, Math.min(maxSalary, Number(value) || minSalary)) });
       } else if (field === 'contractYears') {
         const maxYears = Number(getLeagueSetting('maxContractYears', 6));
-        updates.contract = { ...(player.contract ?? {}), yearsTotal: Math.max(1, Math.min(maxYears, Number(value) || 1)) };
+        updates.contract = stripRookieSchedule({ ...(player.contract ?? {}), yearsTotal: Math.max(1, Math.min(maxYears, Number(value) || 1)) });
       } else if (field === 'teamId') {
         updates.teamId = (value === null || value === '') ? null : Number(value);
       } else if (field === 'ratings' && value && typeof value === 'object') {
@@ -10238,11 +10262,18 @@ async function handleRestructureContract({ playerId, teamId }, id) {
   };
   const playerForCheck = { ...player, contract };
 
+  // ── ROOKIE_LOCKOUT (authoritative; no legacy fallback can bypass it)
+  const rookieLock = getRookieLockoutDetail(playerForCheck, { phase: meta?.phase });
+  if (rookieLock.locked) {
+    post(toUI.ERROR, { message: describeRookieLockout(rookieLock, player?.name ?? 'This player'), code: ROOKIE_LOCKOUT_CODE }, id);
+    return;
+  }
+
   // ── Eligibility: restructureEngine takes precedence; fall back to legacy check
-  const restructureCheck = canRestructure(playerForCheck, team);
+  const restructureCheck = canRestructure(playerForCheck, team, { phase: meta?.phase });
   if (!restructureCheck.eligible) {
     // Also check the legacy path (veteran eligibility, last-season guard)
-    const legacyEligible = isContractRestructureEligible(playerForCheck, { currentSeason });
+    const legacyEligible = isContractRestructureEligible(playerForCheck, { currentSeason, phase: meta?.phase });
     if (!legacyEligible) {
       post(toUI.ERROR, { message: restructureCheck.reason || 'Cannot restructure: requires veteran player, 2+ years remaining, and unused restructure slots.' }, id);
       return;
@@ -10395,7 +10426,7 @@ function handleGetRestructureSummary({ playerId, teamId }, id) {
   const team   = cache.getTeam(resolvedTeamId);
   const season = Number(meta?.year ?? 0);
 
-  const summary = getRestructureSummaryForUI(player, team, season);
+  const summary = getRestructureSummaryForUI(player, team, season, { phase: meta?.phase });
   post(toUI.STATE_UPDATE, { restructureSummary: { playerId, ...summary } }, id);
 }
 
@@ -10505,6 +10536,31 @@ async function runPostDraftMinicamp(meta) {
  * Build the draft state view-model slice the UI needs.
  * Prospects are all players with status 'draft_eligible', sorted OVR desc.
  */
+/**
+ * Projected Year-1 rookie cap reserve for a team's unused picks in the active
+ * draft: a pending commitment shown beside, never inside, capUsed. A pick
+ * leaves the reserve when used; the signed rookie's identical cap hit then
+ * enters capUsed. Returns null when no draft is active or a slot is malformed.
+ */
+function getTeamRookieCapReserve(teamId) {
+  const meta = cache.getMeta();
+  const picks = meta?.draftState?.picks;
+  if (!Array.isArray(picks)) return null;
+  const draftLeagueYear = getDraftLeagueYear(meta);
+  if (draftLeagueYear == null) return null;
+  try {
+    return computeRookieCapReserve({
+      teamId,
+      picks,
+      draftSeason: meta?.year ?? null,
+      config: getRookieScaleConfig({ draftLeagueYear, economy: meta?.economy ?? null }),
+    });
+  } catch (err) {
+    console.warn('[Worker] Rookie cap reserve unavailable:', err?.message ?? err);
+    return null;
+  }
+}
+
 function buildDraftStateView() {
   const meta = ensureDynastyMeta(cache.getMeta());
   const draftState = meta?.draftState;
@@ -10653,6 +10709,7 @@ function buildDraftStateView() {
     } : null,
     pendingTradeProposal: meta.pendingDraftTradeProposal ?? null,
     lastTradeUpTicker:    meta.draftLastTradeUp ?? null,
+    userRookieCapReserve: getTeamRookieCapReserve(userTeamId),
   };
 }
 
@@ -10687,15 +10744,29 @@ function _executeDraftPick(pickIndex, playerId, teamId) {
     console.error(`[Worker] Draft pick #${pk.overall ?? pickIndex + 1} belongs to team ${pk.teamId}, refused for team ${teamId}.`);
     return { ok: false, reason: 'pick_owner_mismatch' };
   }
+  // Sign player to slotted rookie contract — built from the same rookie-scale
+  // projection used by draft affordability checks and the rookie cap reserve.
+  // Built before the pick is marked used so a malformed slot changes nothing.
+  const overallPick = pk?.overall ?? (pickIndex + 1);
+  const draftYear = meta?.year ?? 2025;
+  let rookieContract;
+  try {
+    rookieContract = generateSlottedRookieContract(overallPick, {
+      draftLeagueYear: getDraftLeagueYear(meta) ?? undefined,
+      economy: meta?.economy ?? null,
+      round: pk.round ?? null,
+      isCompensatory: !!pk.isCompensatory,
+    });
+  } catch (err) {
+    console.error(`[Worker] Rookie contract for pick #${overallPick} could not be built:`, err?.message ?? err);
+    return { ok: false, reason: 'rookie_contract_invalid' };
+  }
   pk.playerId   = playerId;
   pk.playerName = player.name;
   pk.playerPos  = player.pos;
   pk.playerOvr  = player.ovr;
   draftState.currentPickIndex = pickIndex + 1;
 
-  // Sign player to slotted rookie contract — value determined by overall pick position
-  const overallPick = pk?.overall ?? (pickIndex + 1);
-  const draftYear = meta?.year ?? 2025;
 
   // ── Jersey number guard: avoid retired numbers ────────────────────────────
   const draftTeam = cache.getTeam(teamId);
@@ -10712,7 +10783,7 @@ function _executeDraftPick(pickIndex, playerId, teamId) {
   cache.updatePlayer(playerId, {
     teamId,
     status: 'active',
-    contract: generateSlottedRookieContract(overallPick, draftYear),
+    contract: rookieContract,
     ...(assignedNum != null ? { jerseyNumber: assignedNum } : {}),
     // Canonical draft provenance on the record itself (D10): the selection is
     // tied to this player id, so Draft History, the roster and the pick slot
@@ -12514,10 +12585,31 @@ function aiExtensionKeepsRosterFloor(teamId, player, newCapHit) {
  * auto-managed.
  */
 const DRAFT_CLASS_ROSTER_ALLOWANCE = 7;
+/**
+ * Cap change each team takes when its continuing rookie-scale contracts move
+ * to next year's scheduled pay (planned decrements not yet applied). Lets the
+ * expiry-time retention logic price next season without ticking any
+ * contract's `years` early.
+ */
+function rolloverCapDeltaByTeam(plan) {
+  const deltas = new Map();
+  for (const row of plan?.decrements ?? []) {
+    if (!row?.baseAnnualChanged) continue;
+    const player = cache.getPlayer(row.playerId);
+    if (!player) continue;
+    const before = Number(getContractCapHit(player) ?? 0);
+    const after = Number(getContractCapHit({ ...player, contract: row.contract }) ?? 0);
+    const key = String(row.teamId ?? player.teamId);
+    deltas.set(key, (deltas.get(key) ?? 0) + (after - before));
+  }
+  return deltas;
+}
+
 function retainAiDepthAtExpiry(plan, meta) {
   const batch = typeof globalThis !== 'undefined' && !!globalThis.__FOOTBALL_GM_LITE_BATCH_SIM__;
   const minimum = Constants.ROSTER_LIMITS.REGULAR_SEASON;
   const target = minimum - DRAFT_CLASS_ROSTER_ALLOWANCE;
+  const rolloverDeltas = rolloverCapDeltaByTeam(plan);
   const byTeam = new Map();
   for (const row of plan.releases) {
     const key = String(row.teamId);
@@ -12538,8 +12630,9 @@ function retainAiDepthAtExpiry(plan, meta) {
     const expiringHit = roster
       .filter((p) => expiringIds.has(String(p.id)))
       .reduce((sum, p) => sum + Number(getContractCapHit(p) ?? 0), 0);
-    // Real cap (staff and dead money included), after the releases.
-    let room = AiLogic.authoritativeCapRoom(team.id) + expiringHit;
+    // Real cap (staff and dead money included), after the releases and after
+    // continuing rookie-scale contracts move to next year's scheduled pay.
+    let room = AiLogic.authoritativeCapRoom(team.id) + expiringHit - (rolloverDeltas.get(String(team.id)) ?? 0);
     const candidates = rows
       .filter((r) => r.reason !== 'let_walk')
       .map((r) => cache.getPlayer(r.playerId))
@@ -12586,7 +12679,20 @@ async function executeContractExpiry(meta) {
     });
   }
   for (const row of plan.decrements) {
-    cache.updatePlayer(row.playerId, { contract: row.contract });
+    const current = cache.getPlayer(row.playerId);
+    const patch = { contract: row.contract };
+    // Keep the legacy flat mirror in step when a rookie-scale contract moves to
+    // next year's scheduled pay.
+    if (row.baseAnnualChanged && current && current.baseAnnual !== undefined) patch.baseAnnual = row.contract.baseAnnual;
+    cache.updatePlayer(row.playerId, patch);
+    // A team whose cap charges change at the rollover must have its stored
+    // capUsed/capRoom recalculated now: free agency (offer checks, the UI's
+    // STATE_UPDATE, AI cuts) reads the stored values before the next full
+    // recalculation.
+    if (row.baseAnnualChanged && row.teamId != null) touchedTeams.add(row.teamId);
+  }
+  if (Array.isArray(plan.scheduleIssues) && plan.scheduleIssues.length > 0) {
+    console.warn(`[Worker] Contract expiry: ${plan.scheduleIssues.length} rookie-scale schedule(s) failed validation and were left unchanged.`, plan.scheduleIssues.slice(0, 5));
   }
   for (const row of depthResigns) {
     cache.updatePlayer(row.playerId, { contract: row.contract, negotiationStatus: 'SIGNED' });
@@ -12728,6 +12834,7 @@ async function handleAdvanceOffseason(payload, id) {
 
       const targets = getAIExtensionTargets(aiTeam, roster, posture, teamCap, {
         demandByPlayerId: extDemandMap,
+        phase: meta?.phase ?? null,
       });
 
       for (const player of targets) {
@@ -12751,7 +12858,9 @@ async function handleAdvanceOffseason(payload, id) {
         if (!aiExtensionKeepsRosterFloor(aiTeam.id, player, Number(offer.amount) + (Number(offer.signingBonus ?? 0) / Math.max(1, Number(offer.years ?? 1))))) continue;
 
         // Apply contract (immutable-style: update player fields)
-        const newContract = {
+        // stripRookieSchedule: the new terms must never inherit a rookie-scale
+        // schedule, proration window or rookieContractType from the old deal.
+        const newContract = stripRookieSchedule({
           ...(player.contract ?? {}),
           baseAnnual:          offer.amount,
           yearsTotal:          offer.years,
@@ -12759,7 +12868,7 @@ async function handleAdvanceOffseason(payload, id) {
           signingBonus:        offer.signingBonus,
           startYear:           extSeason,
           restructureCount:    Number(player.contract?.restructureCount ?? 0),
-        };
+        });
 
         // Apply EXTENSION_SIGNED morale event
         const extPlayer = applyMoraleEvent(
@@ -13485,7 +13594,7 @@ function releaseUndraftedProspects(meta) {
   let released = 0;
   for (const player of cache.getAllPlayers()) {
     if (player?.status !== 'draft_eligible') continue;
-    cache.updatePlayer(player.id, { status: 'free_agent', teamId: null, offers: [], undraftedFreeAgent: true });
+    cache.updatePlayer(player.id, { status: 'free_agent', teamId: null, offers: [], undraftedFreeAgent: true, udfaStatus: 'unsigned' });
     released += 1;
   }
   return released;
@@ -13611,7 +13720,7 @@ function generateUndraftedFreeAgents(count, meta) {
     .slice(0, needed);
   for (const p of pool) {
     ensureUnusedPlayerId(p);
-    cache.setPlayer({ ...p, teamId: null, status: 'free_agent', offers: [], undraftedFreeAgent: true, trueOvr: p.ovr });
+    cache.setPlayer({ ...p, teamId: null, status: 'free_agent', offers: [], undraftedFreeAgent: true, udfaStatus: 'unsigned', trueOvr: p.ovr });
   }
   return pool.length;
 }

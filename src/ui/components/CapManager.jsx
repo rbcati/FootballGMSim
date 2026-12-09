@@ -1,8 +1,9 @@
 import React, { useMemo, useState } from 'react';
 import { deriveTeamCapSnapshot, formatMoneyM } from '../utils/numberFormatting.js';
-import { contractYearsRemaining, playerCurrentCapHit } from '../utils/contractFormatting.js';
+import { capHitDisplayDigits, contractYearsRemaining, playerCurrentCapHit } from '../utils/contractFormatting.js';
+import { describeRookieLockout, getRookieLockoutDetail } from '../../core/contracts/rookieContractRules.js';
 
-const formatCapHit = (value) => (value == null ? '—' : Number(value).toFixed(1));
+const formatCapHit = (value, digits = 1) => (value == null ? '—' : Number(value).toFixed(digits));
 
 function marketRate(pos, ovr) {
   const byOvr = (elite, star, depth) => {
@@ -64,14 +65,18 @@ export default function CapManager({ league, actions }) {
           {roster.map((p) => {
             const capHit = playerCurrentCapHit(p);
             const years = p?.contract ? contractYearsRemaining(p) : null;
+            // ROOKIE_LOCKOUT: the worker refuses these for a locked rookie, so
+            // the buttons are disabled with the reason instead of erroring.
+            const rookieLock = getRookieLockoutDetail(p, { phase: league?.phase });
+            const lockReason = rookieLock.locked ? describeRookieLockout(rookieLock, p?.name ?? 'This player') : undefined;
             return (
               <tr key={p?.id}>
                 <td>{p?.name}</td><td>{p?.pos}</td><td>{p?.ovr ?? 0}</td><td>{p?.age ?? 0}</td>
-                <td data-testid="cap-manager-cap-hit">{formatCapHit(capHit)}</td><td data-testid="cap-manager-years">{years == null ? '—' : years}</td>
+                <td data-testid="cap-manager-cap-hit">{formatCapHit(capHit, capHitDisplayDigits(p))}</td><td data-testid="cap-manager-years">{years == null ? '—' : years}</td>
                 <td style={{ display: 'flex', gap: 6 }}>
-                  <button onClick={() => actions?.restructureContract?.(p?.id, userTeam?.id)}>Restructure</button>
+                  <button disabled={rookieLock.locked} title={lockReason} data-testid={`cap-manager-restructure-${p?.id}`} onClick={() => actions?.restructureContract?.(p?.id, userTeam?.id)}>Restructure</button>
                   <button onClick={() => actions?.releasePlayer?.(p?.id, userTeam?.id)}>Release</button>
-                  <button onClick={() => { setExt(p); setOffer({ years: 3, salary: Number((capHit ?? 8).toFixed(1)), guaranteedPct: 50 }); }}>Extend</button>
+                  <button disabled={rookieLock.locked} title={lockReason} onClick={() => { setExt(p); setOffer({ years: 3, salary: Number((capHit ?? 8).toFixed(1)), guaranteedPct: 50 }); }}>Extend</button>
                 </td>
               </tr>
             );

@@ -12,6 +12,9 @@
  *  - applyRestructure never mutates input objects.
  */
 
+import { stripRookieSchedule } from './contractYears.js';
+import { getRookieLockoutDetail, describeRookieLockout, ROOKIE_LOCKOUT_CODE } from './rookieContractRules.js';
+
 // ── Constants ─────────────────────────────────────────────────────────────────
 
 /** Fraction of current cap hit converted to signing bonus */
@@ -41,10 +44,16 @@ function round2(v) {
  *
  * @param {object} player  – player data
  * @param {object} team    – team data (reads team.capRoom, team.deadCapItems)
- * @returns {{ eligible: boolean, reason: string }}
+ * @param {{ phase?: string }} [options] league phase; a rookie contract with no
+ *   (or an unknown) phase fails closed under ROOKIE_LOCKOUT.
+ * @returns {{ eligible: boolean, reason: string, code?: string }}
  */
-export function canRestructure(player, team) {
+export function canRestructure(player, team, { phase } = {}) {
   const contract = player?.contract ?? {};
+  const rookieLock = getRookieLockoutDetail(contract, { phase });
+  if (rookieLock.locked) {
+    return { eligible: false, code: ROOKIE_LOCKOUT_CODE, reason: describeRookieLockout(rookieLock, player?.name ?? 'This player') };
+  }
   const yearsLeft = safeNum(
     contract?.yearsRemaining ?? contract?.years ?? contract?.yearsLeft,
     0,
@@ -164,16 +173,18 @@ export function applyRestructure(player, team, preview, season = 0) {
     },
   ];
 
+  // A restructure rewrites the terms: a rookie-scale schedule (and its
+  // separate proration window) must not survive onto them.
   const updatedPlayer = {
     ...player,
-    contract: {
+    contract: stripRookieSchedule({
       ...contract,
       baseAnnual:              newBase,
       signingBonus:            newSigningBonus,
       signingBonusRemaining:   round2(safeNum(contract?.signingBonusRemaining, 0) + preview.conversionAmount),
       voidYears:               newVoidYears,
       restructureCount:        restructureCount + 1,
-    },
+    }),
   };
 
   // Add dead cap item to team for the void year
@@ -205,9 +216,9 @@ export function applyRestructure(player, team, preview, season = 0) {
  * @param {number} season  – current season
  * @returns {{ eligible: boolean, preview: object|null, reason: string }}
  */
-export function getRestructureSummaryForUI(player, team, season = 0) {
-  const { eligible, reason } = canRestructure(player, team);
-  if (!eligible) return { eligible: false, preview: null, reason };
+export function getRestructureSummaryForUI(player, team, season = 0, { phase } = {}) {
+  const { eligible, reason, code } = canRestructure(player, team, { phase });
+  if (!eligible) return { eligible: false, preview: null, reason, code: code ?? null };
 
   const contract = player?.contract ?? {};
   const yearsLeft = safeNum(

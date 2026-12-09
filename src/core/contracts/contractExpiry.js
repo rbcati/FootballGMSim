@@ -24,6 +24,8 @@
  * The function is pure: it returns a plan and never mutates its inputs.
  */
 
+import { getContractSchedule } from './contractYears.js';
+
 /** Decisions that mean "this contract was (re)written during the window". */
 export const RECOMMITTED_DECISIONS = new Set(['extended', 'tagged', 'franchise_tagged', 'rfa_tendered']);
 
@@ -62,14 +64,19 @@ export function expiryReason(player) {
  * @param {object[]} players
  * @returns {{
  *   releases: { playerId: any, teamId: any, reason: string, name: string, pos: string }[],
- *   decrements: { playerId: any, contract: object }[],
+ *   decrements: { playerId: any, contract: object, teamId?: any, baseAnnualChanged?: boolean }[],
  *   retained: any[],
+ *   scheduleIssues?: { playerId: any, teamId: any, reason: string }[],
  * }}
+ * Rows for rookie-scale contracts also carry teamId and baseAnnualChanged, and
+ * scheduleIssues is present only when a schedule failed validation, so plans
+ * for veteran-only rosters keep their original shape.
  */
 export function planContractExpiry(players = []) {
   const releases = [];
   const decrements = [];
   const retained = [];
+  const scheduleIssues = [];
   for (const player of Array.isArray(players) ? players : []) {
     if (!isRostered(player)) continue;
     const years = contractYears(player);
@@ -91,9 +98,25 @@ export function planContractExpiry(players = []) {
     const nextYears = years - 1;
     const contract = { ...player.contract, years: nextYears };
     if (player.contract.yearsRemaining != null) contract.yearsRemaining = nextYears;
+    // Rookie-scale contracts move to next year's scheduled pay so every
+    // direct reader of baseAnnual sees the right contract year. An invalid
+    // schedule is reported and left alone: baseAnnual is never guessed.
+    const schedule = getContractSchedule(player.contract);
+    if (schedule.status === 'scheduled') {
+      const nextBase = schedule.byYear[schedule.index + 1];
+      const baseAnnualChanged = nextBase !== player.contract.baseAnnual;
+      contract.baseAnnual = nextBase;
+      decrements.push({ playerId: player.id, contract, teamId: player.teamId, baseAnnualChanged });
+      continue;
+    }
+    if (schedule.status === 'invalid') {
+      scheduleIssues.push({ playerId: player.id, teamId: player.teamId, reason: schedule.reason });
+    }
     decrements.push({ playerId: player.id, contract });
   }
-  return { releases, decrements, retained };
+  return scheduleIssues.length > 0
+    ? { releases, decrements, retained, scheduleIssues }
+    : { releases, decrements, retained };
 }
 
 /**

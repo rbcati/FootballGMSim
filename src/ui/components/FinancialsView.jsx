@@ -219,9 +219,9 @@ export default function FinancialsView({ league, actions }) {
         baseAnnual: p.contract?.baseAnnual ?? p.baseAnnual ?? 0,
         signingBonus: p.contract?.signingBonus ?? 0,
         yearsTotal: p.contract?.yearsTotal ?? 1,
-        canRestructure: isContractRestructureEligible(p, { currentSeason: league?.year }),
+        canRestructure: isContractRestructureEligible(p, { currentSeason: league?.year, phase: league?.phase }),
       })),
-    [players, league?.year],
+    [players, league?.year, league?.phase],
   );
 
   // Sorted player list

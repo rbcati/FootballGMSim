@@ -8,12 +8,15 @@ import {
 // ── Round 1 slotting hierarchy ────────────────────────────────────────────────
 
 describe('generateSlottedRookieContract — round 1 slotting', () => {
-  it('Pick #1 has a significantly higher baseAnnual than Pick #32', () => {
+  // PR 4 (intentional update): baseAnnual is now the Year-1 non-prorated pay,
+  // which equals the Article 26 minimum for every Round 1 slot; slot value
+  // lives in the signing bonus, so the hierarchy is checked on the Year-1 cap
+  // hit and the four-year total instead of baseAnnual.
+  it('Pick #1 has a significantly higher Year-1 cap hit than Pick #32', () => {
     const pick1 = generateSlottedRookieContract(1, 2025);
     const pick32 = generateSlottedRookieContract(32, 2025);
-    expect(pick1.baseAnnual).toBeGreaterThan(pick32.baseAnnual);
-    // $35M vs $8M — at least 3× difference
-    expect(pick1.baseAnnual).toBeGreaterThanOrEqual(pick32.baseAnnual * 3);
+    expect(pick1.baseAnnual).toBe(pick32.baseAnnual);
+    expect(calculateContractCapHit(pick1)).toBeGreaterThanOrEqual(calculateContractCapHit(pick32) * 3);
   });
 
   it('Pick #1 has a higher cap hit than Pick #32', () => {
@@ -25,8 +28,9 @@ describe('generateSlottedRookieContract — round 1 slotting', () => {
   it('Pick #1 total contract value is significantly higher than Pick #32', () => {
     const c1 = generateSlottedRookieContract(1, 2025);
     const c32 = generateSlottedRookieContract(32, 2025);
-    const totalValue1 = c1.baseAnnual * c1.yearsTotal + c1.signingBonus;
-    const totalValue32 = c32.baseAnnual * c32.yearsTotal + c32.signingBonus;
+    const sum = (a) => a.reduce((t, v) => t + v, 0);
+    const totalValue1 = sum(c1.nonProratedSalaryByYear) + c1.signingBonus;
+    const totalValue32 = sum(c32.nonProratedSalaryByYear) + c32.signingBonus;
     // Pick #1 should be at least 2× the total value of Pick #32
     expect(totalValue1).toBeGreaterThan(totalValue32 * 2);
   });
@@ -39,10 +43,14 @@ describe('generateSlottedRookieContract — round 1 slotting', () => {
     expect(generateSlottedRookieContract(10, 2025).guaranteedPct).toBe(1.0);
   });
 
-  it('Pick #32 has a lower guaranteedPct than Pick #1', () => {
+  // PR 4 (intentional update): every Round 1 rookie deal is fully guaranteed
+  // under the market-guarantee assumption; the taper starts in Round 2.
+  it('Pick #32 is fully guaranteed like Pick #1; Round 2 guarantees less', () => {
     const c1 = generateSlottedRookieContract(1, 2025);
     const c32 = generateSlottedRookieContract(32, 2025);
-    expect(c32.guaranteedPct).toBeLessThan(c1.guaranteedPct);
+    const c40 = generateSlottedRookieContract(40, 2025);
+    expect(c32.guaranteedPct).toBe(c1.guaranteedPct);
+    expect(c40.guaranteedPct).toBeLessThan(c32.guaranteedPct);
   });
 
   it('1st round picks are fifthYearOptionEligible', () => {
@@ -135,9 +143,12 @@ describe('generateSlottedRookieContract — schema compliance', () => {
     expect(generateSlottedRookieContract(1, 2025).incentives).toHaveLength(0);
   });
 
+  // PR 4 (intentional update): total value is the per-year schedule plus the
+  // signing bonus, not baseAnnual × yearsTotal.
   it('guaranteedMoney is consistent with guaranteedPct × total value', () => {
-    const c = generateSlottedRookieContract(1, 2025);
-    const expectedGM = (c.baseAnnual * c.yearsTotal + c.signingBonus) * c.guaranteedPct;
+    const c = generateSlottedRookieContract(40, 2025);
+    const total = c.nonProratedSalaryByYear.reduce((t, v) => t + v, 0) + c.signingBonus;
+    const expectedGM = total * c.guaranteedPct;
     expect(c.guaranteedMoney).toBeCloseTo(expectedGM, 1);
   });
 });
@@ -163,12 +174,15 @@ describe('generateSlottedRookieContract — scale invariants', () => {
     });
   });
 
-  it('compensatory picks beyond #224 receive the same slot as #224', () => {
+  // PR 4 (intentional update): the modeled floor is the #257 anchor (the last
+  // pick of a full draft with compensatory picks), not #224.
+  it('picks beyond #257 receive the same slot as #257', () => {
     const c224 = generateSlottedRookieContract(224, 2025);
-    const c250 = generateSlottedRookieContract(250, 2025);
+    const c257 = generateSlottedRookieContract(257, 2025);
     const c300 = generateSlottedRookieContract(300, 2025);
-    expect(c250.baseAnnual).toBe(c224.baseAnnual);
-    expect(c300.baseAnnual).toBe(c224.baseAnnual);
+    expect(calculateContractCapHit(c224)).toBeGreaterThanOrEqual(calculateContractCapHit(c257));
+    expect(c300.signingBonus).toBe(c257.signingBonus);
+    expect(c300.nonProratedSalaryByYear).toEqual(c257.nonProratedSalaryByYear);
   });
 
   it('baseAnnual never increases at round boundaries (non-increasing across all transitions)', () => {
@@ -182,11 +196,20 @@ describe('generateSlottedRookieContract — scale invariants', () => {
     });
   });
 
-  it('future draft year inflates all contract values (4% annual growth)', () => {
+  // PR 4 (intentional update): the 4% compound growth model is gone. Year-1
+  // non-prorated pay follows the Article 26 minimum for the league year
+  // (+$45K a year); slot totals scale with economy.currentSalaryCap.
+  it('future draft year raises the Year-1 minimum by $45K a league year', () => {
     const c2025 = generateSlottedRookieContract(1, 2025);
     const c2030 = generateSlottedRookieContract(1, 2030);
-    expect(c2030.baseAnnual).toBeGreaterThan(c2025.baseAnnual);
-    expect(c2030.baseAnnual).toBeCloseTo(c2025.baseAnnual * Math.pow(1.04, 5), 1);
+    expect(c2030.baseAnnual).toBeCloseTo(c2025.baseAnnual + 5 * 0.045, 6);
+  });
+
+  it('a larger salary cap scales the slot total proportionally', () => {
+    const base = generateSlottedRookieContract(1, { draftLeagueYear: 2026, economy: { currentSalaryCap: 301.2 } });
+    const big = generateSlottedRookieContract(1, { draftLeagueYear: 2026, economy: { currentSalaryCap: 331.32 } });
+    const total = (c) => c.nonProratedSalaryByYear.reduce((t, v) => t + v, 0) + c.signingBonus;
+    expect(total(big) / total(base)).toBeCloseTo(1.1, 4);
   });
 
   it('guaranteedPct is always within [0, 1] for all picks', () => {
@@ -208,36 +231,25 @@ describe('generateSlottedRookieContract — scale invariants', () => {
 });
 
 // ── Edge case safety ──────────────────────────────────────────────────────────
+// PR 4 (intentional update): a malformed pick number now throws RangeError
+// instead of silently signing a Round 1 contract; the worker refuses the pick.
+// A missing draft year falls back to the 2026 calibration league year, and a
+// past year uses that year's Article 26 minimums (2021 table before 2021).
 
 describe('generateSlottedRookieContract — edge case safety', () => {
-  it('handles pick 0 without throwing (defaults to pick 1)', () => {
-    expect(() => generateSlottedRookieContract(0, 2025)).not.toThrow();
-    const c = generateSlottedRookieContract(0, 2025);
-    expect(c.baseAnnual).toBe(generateSlottedRookieContract(1, 2025).baseAnnual);
+  it.each([0, -5, null, undefined, 1.5, NaN])('rejects malformed pick %s with RangeError', (pick) => {
+    expect(() => generateSlottedRookieContract(pick, 2025)).toThrow(RangeError);
   });
 
-  it('handles negative pick numbers without throwing', () => {
-    expect(() => generateSlottedRookieContract(-5, 2025)).not.toThrow();
-  });
-
-  it('handles null pick without throwing', () => {
-    expect(() => generateSlottedRookieContract(null, 2025)).not.toThrow();
-  });
-
-  it('handles undefined pick without throwing', () => {
-    expect(() => generateSlottedRookieContract(undefined, 2025)).not.toThrow();
-  });
-
-  it('handles null draftYear without throwing (falls back to 2025 baseline)', () => {
+  it('handles null draftYear without throwing (falls back to the 2026 calibration year)', () => {
     expect(() => generateSlottedRookieContract(1, null)).not.toThrow();
     const c = generateSlottedRookieContract(1, null);
-    expect(c.baseAnnual).toBe(generateSlottedRookieContract(1, 2025).baseAnnual);
+    expect(c.baseAnnual).toBe(generateSlottedRookieContract(1, 2026).baseAnnual);
+    expect(calculateContractCapHit(c)).toBe(10.412836);
   });
 
-  it('handles past draftYear without deflating below baseline', () => {
-    const past = generateSlottedRookieContract(1, 2020);
-    const baseline = generateSlottedRookieContract(1, 2025);
-    // yearFactor never goes below 1.0 — past years clamp to baseline
-    expect(past.baseAnnual).toBe(baseline.baseAnnual);
+  it('a past draft year uses that year\'s minimum (2021 table before 2021)', () => {
+    expect(generateSlottedRookieContract(1, 2021).baseAnnual).toBe(0.66);
+    expect(generateSlottedRookieContract(1, 2020).baseAnnual).toBe(0.66);
   });
 });
