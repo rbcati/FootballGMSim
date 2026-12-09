@@ -18,6 +18,8 @@ import {
   normalizeContractDetails,
   calculateContractCapHit,
 } from './realisticContracts.js';
+import { getContractSchedule } from './contractYears.js';
+import { roundToDollarM, combineCapAmounts } from './capPrecision.js';
 
 function n(v, d = 0) {
   const x = Number(v);
@@ -70,6 +72,14 @@ export function getAnnualBaseSalary(player = {}) {
  */
 export function getAnnualBonusProration(player = {}) {
   const c = normalizeContract(player);
+  const schedule = getContractSchedule(c);
+  if (schedule.status === 'scheduled') {
+    // Rookie-scale bonus: prorated over bonusProrationYears (never re-spread by
+    // a longer yearsTotal), carried at whole-dollar precision.
+    return schedule.index < schedule.bonusProrationYears
+      ? roundToDollarM(c.signingBonus / schedule.bonusProrationYears)
+      : 0;
+  }
   return round2(c.signingBonus / Math.max(1, c.yearsTotal));
 }
 
@@ -105,6 +115,13 @@ export function getActiveCapHit(player = {}) {
  */
 export function calculateReleaseDeadCap(player = {}) {
   const c = normalizeContract(player);
+  const schedule = getContractSchedule(c);
+  if (schedule.status === 'scheduled') {
+    const yearlyProration = roundToDollarM(c.signingBonus / schedule.bonusProrationYears);
+    const remainingProrationYears = Math.max(0, schedule.bonusProrationYears - schedule.index);
+    const total = roundToDollarM(yearlyProration * remainingProrationYears);
+    return { yearlyProration, deadCapThisYear: total, deadCapDeferred: 0, total };
+  }
   const yearlyProration = round2(c.signingBonus / Math.max(1, c.yearsTotal));
   const total = round2(yearlyProration * Math.max(0, c.yearsRemaining));
   return {
@@ -141,23 +158,35 @@ export function calculateTeamCapObligations(team = {}, players = [], leagueSetti
   );
   const deadCap = n(team?.deadCap, 0);
   const staffPayroll = n(team?.staffPayroll, 0);
-
-  const playerPayroll = round2(
-    players.reduce((sum, p) => sum + getActiveCapHit(p), 0),
-  );
-
-  const totalCapUsed = round2(playerPayroll + deadCap + staffPayroll);
-  const capRoom = round2(capTotal - totalCapUsed);
+  const parts = splitPlayerCapHits(players);
+  const legacyPlayerPayroll = round2(parts.legacy);
+  const legacyTotal = round2(legacyPlayerPayroll + deadCap + staffPayroll);
+  const totalCapUsed = combineCapAmounts(legacyTotal, parts.exact);
 
   return {
-    playerPayroll,
+    playerPayroll: combineCapAmounts(legacyPlayerPayroll, parts.exact),
     deadCap,
     staffPayroll,
     totalCapUsed,
     capTotal,
-    capRoom,
+    capRoom: combineCapAmounts(round2(capTotal - legacyTotal), -parts.exact),
     overCap: totalCapUsed > capTotal,
   };
+}
+
+/**
+ * Sum players' active cap hits as { legacy, exact }: veteran contracts on the
+ * $0.01M pipeline, scheduled rookie contracts at whole-dollar precision.
+ */
+function splitPlayerCapHits(players = []) {
+  let legacy = 0;
+  let exact = 0;
+  for (const p of Array.isArray(players) ? players : []) {
+    const hit = getActiveCapHit(p);
+    if (getContractSchedule(normalizeContract(p)).status === 'scheduled') exact += hit;
+    else legacy += hit;
+  }
+  return { legacy, exact: roundToDollarM(exact) };
 }
 
 /**
@@ -212,15 +241,22 @@ export function buildTeamCapSnapshot({
   includeStaffPayroll = true,
 } = {}) {
   const legalLimit = n(salaryCap, 301.2);
-  const rosterCap = round2((roster ?? []).reduce((sum, p) => sum + getActiveCapHit(p), 0));
+  const parts = splitPlayerCapHits(roster ?? []);
+  const legacyRosterCap = round2(parts.legacy);
+  const rosterCap = combineCapAmounts(legacyRosterCap, parts.exact);
   const deadCap = Math.max(0, n(team?.deadCap, 0));
   const staffPayroll = includeStaffPayroll ? Math.max(0, n(team?.staffPayroll, 0)) : 0;
-  const pending = Math.max(0, n(pendingCommitments, 0));
-  const totalCommitted = round2(rosterCap + deadCap + staffPayroll + pending);
-  const capRoom = round2(legalLimit - totalCommitted);
+  // Pending commitments (e.g. the projected rookie cap reserve) are carried at
+  // the same whole-dollar precision as rookie cap hits, so a draft pick moves
+  // an amount from pending to the roster without any rounding residue.
+  const pending = roundToDollarM(Math.max(0, n(pendingCommitments, 0)));
+  const legacyCommitted = round2(legacyRosterCap + deadCap + staffPayroll);
+  const exactCommitted = roundToDollarM(parts.exact + pending);
+  const totalCommitted = combineCapAmounts(legacyCommitted, exactCommitted);
+  const capRoom = combineCapAmounts(round2(legalLimit - legacyCommitted), -exactCommitted);
   const buffer = Math.max(0, n(targetBuffer, 0));
   const targetCommitted = round2(legalLimit - buffer);
-  const targetRoom = round2(targetCommitted - totalCommitted);
+  const targetRoom = combineCapAmounts(round2(targetCommitted - legacyCommitted), -exactCommitted);
 
   return {
     salaryCap: legalLimit,
@@ -236,8 +272,8 @@ export function buildTeamCapSnapshot({
     targetRoom,
     isLegallyCompliant: totalCommitted <= legalLimit,
     isWithinPlanningTarget: totalCommitted <= targetCommitted,
-    overageVsLegal: round2(Math.max(0, totalCommitted - legalLimit)),
-    overageVsTarget: round2(Math.max(0, totalCommitted - targetCommitted)),
+    overageVsLegal: Math.max(0, combineCapAmounts(round2(legacyCommitted - legalLimit), exactCommitted)),
+    overageVsTarget: Math.max(0, combineCapAmounts(round2(legacyCommitted - targetCommitted), exactCommitted)),
   };
 }
 
@@ -262,9 +298,18 @@ export function buildTeamCapSnapshot({
  */
 export function canTeamAffordContract(team = {}, players = [], contract = {}, leagueSettings = {}) {
   const obligations = calculateTeamCapObligations(team, players, leagueSettings);
-  const newHit = calculateContractCapHit(normalizeContractDetails(contract));
-  const projectedCap = round2(obligations.totalCapUsed + newHit);
-  const capRoom = round2(obligations.capTotal - projectedCap);
+  const normalizedNew = normalizeContractDetails(contract);
+  const newHit = calculateContractCapHit(normalizedNew);
+  const newIsExact = getContractSchedule(normalizedNew).status === 'scheduled';
+  // Keep the legacy ($0.01M) and exact (whole-dollar) parts apart so a
+  // veteran signing is priced exactly as before and rookie amounts are never
+  // rounded away.
+  const parts = splitPlayerCapHits(players);
+  const legacyTotal = round2(round2(parts.legacy) + obligations.deadCap + obligations.staffPayroll);
+  const legacyProjected = newIsExact ? legacyTotal : round2(legacyTotal + newHit);
+  const exactProjected = roundToDollarM(parts.exact + (newIsExact ? newHit : 0));
+  const projectedCap = combineCapAmounts(legacyProjected, exactProjected);
+  const capRoom = combineCapAmounts(round2(obligations.capTotal - legacyProjected), -exactProjected);
   const ok = projectedCap <= obligations.capTotal;
 
   const reason = ok

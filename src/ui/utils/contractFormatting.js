@@ -1,5 +1,5 @@
 import { formatMoneyM, toFiniteNumber } from './numberFormatting.js';
-import { contractRemainingYears } from '../../core/contracts/contractYears.js';
+import { contractRemainingYears, isScheduledRookieContract } from '../../core/contracts/contractYears.js';
 import { calculateContractCapHit, normalizeContractDetails } from '../../core/contracts/realisticContracts.js';
 
 function normalizeSalaryUnit(value) {
@@ -41,6 +41,16 @@ export function playerCurrentCapHit(player) {
   const contract = player?.contract;
   if (!contract || typeof contract !== 'object') return null;
   return calculateContractCapHit(normalizeContractDetails(contract, player), { includeLikelyIncentives: true });
+}
+
+/**
+ * Display digits for a player's cap hit ($M). Scheduled rookie contracts are
+ * carried at whole-dollar precision, so they show three decimals ($10.413M);
+ * every other contract keeps the one-decimal display. Display only — the
+ * stored value is never rounded here.
+ */
+export function capHitDisplayDigits(player) {
+  return isScheduledRookieContract(player?.contract) ? 3 : 1;
 }
 
 export function contractYearsRemaining(player) {

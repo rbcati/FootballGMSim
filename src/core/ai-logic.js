@@ -20,7 +20,9 @@ import { isSignableFreeAgent } from './freeAgency/membership.js';
 import { evaluateReSigningPriority } from './retention/reSigning.js';
 import { buildFreeAgencyMarketAnalysis } from './freeAgency/freeAgencyMarketAnalysis.js';
 import { buildContractFromMarket, evaluateContractMarket } from './contractModel.js';
-import { repairLegacyPlayerContract } from './contracts/realisticContracts.js';
+import { repairLegacyPlayerContract, splitRosterCapHits } from './contracts/realisticContracts.js';
+import { combineCapAmounts } from './contracts/capPrecision.js';
+import { resolveFreeAgentSigning, getRookieLockoutDetail } from './contracts/rookieContractRules.js';
 import { evaluatePendingOfferCapReservation } from './pendingOfferCapModel.js';
 import { evaluatePlayerMarketRealism, normalizePositionGroup } from './marketRealismModel.js';
 import { executeAIOffseasonCuts } from './roster/aiRosterCuts.js';
@@ -66,7 +68,7 @@ export function buildMinimumRosterContract(player = {}, team = {}, context = {})
     const years = replacementLevel ? 1 : Math.max(1, Number(market.suggestedYears ?? 1));
     const annual = replacementLevel ? Number(Constants.SALARY_CAP.MIN_CONTRACT) : Number(market.suggestedAnnual);
     const signingBonus = replacementLevel ? 0 : Number(market.signingBonus ?? 0);
-    return {
+    const contract = {
         ...buildContractFromMarket(
             { ...market, suggestedAnnual: annual, suggestedYears: years, signingBonus },
             { startYear: year, signedYear: year },
@@ -84,6 +86,9 @@ export function buildMinimumRosterContract(player = {}, team = {}, context = {})
         franchiseTag: null,
         rfaTender: null,
     };
+    // An unsigned undrafted rookie can only sign his 3-year UDFA contract, so
+    // roster-fill planning prices him at that contract's real cap hit.
+    return resolveFreeAgentSigning(player, contract, { meta: context.meta ?? cache.getMeta?.() ?? null }).contract;
 }
 
 function minimumRosterCapHit() {
@@ -213,11 +218,13 @@ function canonicalSignedContract(player = {}, contract = {}) {
 }
 
 function minimumRosterSigningPatch(contract, player = {}) {
-    const canonical = canonicalSignedContract(player, contract);
+    const signing = resolveFreeAgentSigning(player, contract, { meta: cache.getMeta?.() ?? null });
+    const canonical = canonicalSignedContract(player, signing.contract);
     return {
         teamId: undefined,
         status: 'active',
         offers: [],
+        ...signing.playerPatch,
         ...canonical,
         contractYearsLeft: canonical.contract.yearsRemaining ?? canonical.contract.years,
         tag: null,
@@ -363,20 +370,23 @@ class AiLogic {
         // a player-only figure here used to overwrite the worker's value and
         // hand every later spending decision the staff payroll as phantom room.
         const players = cache.getPlayersByTeam(teamId);
-        const playerPayroll = players.reduce((sum, p) => sum + Number(getActiveCapHit(p) ?? 0), 0);
+        // Veteran hits on the $0.01M pipeline, scheduled rookie hits at
+        // whole-dollar precision (same split as calculateTeamPayroll).
+        const { legacy: legacyPlayerPayroll, exact: rookiePayroll } = splitRosterCapHits(players, (p) => Number(getActiveCapHit(p) ?? 0));
         const team = cache.getTeam(teamId);
         if (!team) return { ok: false, capRoom: 0, capUsed: 0, floor: -AiLogic.DEAD_CAP_ALLOWANCE, error: 'Team not found' };
 
         const capTotal = team.capTotal ?? AiLogic._getSalaryCap();
         const deadCap  = Math.max(0, Number(team.deadCap ?? 0));
         const staffPayroll = Math.max(0, Number(team.staffPayroll ?? 0));
-        const capUsed = playerPayroll + staffPayroll + deadCap;
-        const capRoom = Math.round((capTotal - capUsed) * 100) / 100;
+        const legacyCapUsed = legacyPlayerPayroll + staffPayroll + deadCap;
+        const capUsed = combineCapAmounts(Math.round(legacyCapUsed * 100) / 100, rookiePayroll);
+        const capRoom = combineCapAmounts(Math.round((capTotal - legacyCapUsed) * 100) / 100, -rookiePayroll);
         const floor = -AiLogic.DEAD_CAP_ALLOWANCE;
         cache.updateTeam(teamId, {
-            capUsed: Math.round(capUsed * 100) / 100,
+            capUsed,
             capRoom,
-            playerPayroll: Math.round(playerPayroll * 100) / 100,
+            playerPayroll: combineCapAmounts(Math.round(legacyPlayerPayroll * 100) / 100, rookiePayroll),
         });
 
         if (capRoom < floor) {
@@ -1217,7 +1227,7 @@ class AiLogic {
             const candidates = workRoster
                 .filter((p) => !touched.has(p.id))
                 .filter((p) => Number(p?.contract?.lastRestructuredSeason) !== Number(season))
-                .filter((p) => canRestructure(p, { capRoom: s.capRoom, deadCapItems: [] }).eligible)
+                .filter((p) => canRestructure(p, { capRoom: s.capRoom, deadCapItems: [] }, { phase: cache.getMeta?.()?.phase }).eligible)
                 .map((p) => ({ p, hit: getActiveCapHit(p) }))
                 .sort((a, b) => (b.hit - a.hit) || String(a.p.id).localeCompare(String(b.p.id)));
             if (!candidates.length) break;
@@ -2206,7 +2216,10 @@ class AiLogic {
 
             if (decision.signed && decision.offer) {
                 // SIGN PLAYER
-                const { offer } = decision;
+                // An unsigned UDFA commits his 3-year undrafted rookie contract;
+                // everyone else commits the offer with any rookie schedule removed.
+                const signing = resolveFreeAgentSigning(player, decision.offer.contract, { meta: cache.getMeta?.() ?? null });
+                const offer = { ...decision.offer, contract: signing.contract };
                 const teamId = offer.teamId;
 
                 // Verify team still has cap space (race condition check)
@@ -2223,10 +2236,12 @@ class AiLogic {
                     const priorContract = player.contract;
                     const priorTeamId = player.teamId;
                     const priorStatus = player.status;
+                    const priorUdfaStatus = player.udfaStatus;
                     cache.updatePlayer(player.id, {
                         teamId,
                         status: 'active',
                         contract: offer.contract,
+                        ...signing.playerPatch,
                         offers: [] // Clear offers
                     });
 
@@ -2238,6 +2253,7 @@ class AiLogic {
                             teamId: priorTeamId,
                             status: priorStatus,
                             contract: priorContract,
+                            ...(signing.playerPatch.udfaStatus ? { udfaStatus: priorUdfaStatus } : {}),
                         });
                         AiLogic.updateTeamCap(teamId);
                         player.offers = (player.offers || []).filter(o => o.teamId !== teamId);

@@ -302,7 +302,7 @@ describe('evaluateDraftTradeUp', () => {
       },
       // 3 teams required: with only 2, the weakest team (ovr:30) lands at percentile=0.5 → 'mid'.
       // A 3rd mid-tier team pushes id:20 (ovr:30) to percentile=0.33 → 'rebuilder' → willing to move down.
-      // Buyer capSpace=50 to clear the round-1 rookie contract at pick #5 (~$31.5M).
+      // Buyer capSpace=50 clears the pick #5 rookie Year-1 cap hit (~$8.7M, projectRookieSlotCost).
       teams:   [makeTeam({ id: 10, ovr: 90, capSpace: 50 }), makeTeam({ id: 20, ovr: 30 }), makeTeam({ id: 99, ovr: 75 })],
       rosters: [],
       draftPool: [makeProspect()],
@@ -375,7 +375,7 @@ describe('findDraftTradeUpOpportunity', () => {
         draftTradeUpEvaluatedPickIdx: -1,
       },
       teams: [
-        makeTeam({ id: 10, ovr: 90, capSpace: 50 }), // capSpace=50 clears round-1 rookie cost at pick #5 (~$31.5M)
+        makeTeam({ id: 10, ovr: 90, capSpace: 50 }), // capSpace=50 clears the pick #5 rookie Year-1 cap hit (~$8.7M)
         makeTeam({ id: 20, ovr: 30 }),
         makeTeam({ id: 99, ovr: 75 }),
       ],

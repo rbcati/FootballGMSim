@@ -135,7 +135,7 @@ describe('integration — combine metrics on draft prospects', () => {
 
 describe('integration — AI-to-AI pick ownership swap', () => {
   it('applyDraftTradeUp transfers currentPick.teamId to buyer and buyer later pick to seller', () => {
-    // capSpace=50 clears round-1 rookie contract at pick #3 (~$33.3M from ROOKIE_SCALE max=35).
+    // capSpace=50 clears the pick #3 rookie Year-1 cap hit (projectRookieSlotCost).
     const seller = makeTeam({ id: 5, name: 'Sellers', abbr: 'SEL', wins: 5, losses: 11, capSpace: 50 });
     const buyer  = makeTeam({ id: 10, name: 'Buyers', abbr: 'BUY', wins: 5, losses: 11, capSpace: 50 });
     const allTeams = [seller, buyer];

@@ -14,6 +14,8 @@
  *  - Fully deterministic: same inputs → same outputs.
  */
 
+import { isRookieRenegotiationLocked } from './rookieContractRules.js';
+
 // ── Constants ─────────────────────────────────────────────────────────────────
 
 /**
@@ -58,10 +60,14 @@ function safeNum(v, fallback = 0) {
  * @param {object} player    – player data
  * @param {string} posture   – DEADLINE_POSTURE value (contender/seller/rebuild/etc.)
  * @param {number} capSpace  – team's effective cap space
+ * @param {{ phase?: string }} [options] league phase (ROOKIE_LOCKOUT: a rookie
+ *   contract with no or an unknown phase is never extended)
  * @returns {boolean}
  */
-export function shouldAIExtendPlayer(team, player, posture, capSpace) {
+export function shouldAIExtendPlayer(team, player, posture, capSpace, { phase } = {}) {
   const factors = AI_EXTENSION_FACTORS[posture] ?? AI_EXTENSION_FACTORS.middle;
+
+  if (isRookieRenegotiationLocked(player, { phase })) return false;
 
   const ovr = safeNum(player?.ovr, 0);
   const age = safeNum(player?.age, 30);
@@ -197,16 +203,16 @@ export function willPlayerAcceptAIExtension(player, offer, adjustedDemand, moral
  * @param {object[]} players  – roster players for this team
  * @param {string}   posture  – DEADLINE_POSTURE value
  * @param {number}   capSpace – team's effective cap space
- * @param {object}   context  – { demandByPlayerId: Map<id, { baseAnnual }> }
+ * @param {object}   context  – { demandByPlayerId: Map<id, { baseAnnual }>, phase }
  *                              Pre-computed demand snapshots (optional).
  * @returns {object[]} players to attempt extending, priority-sorted
  */
 export function getAIExtensionTargets(team, players, posture, capSpace, context = {}) {
   const factors = AI_EXTENSION_FACTORS[posture] ?? AI_EXTENSION_FACTORS.middle;
-  const { demandByPlayerId = new Map() } = context;
+  const { demandByPlayerId = new Map(), phase = null } = context;
 
   // Filter: apply shouldAIExtendPlayer
-  const eligible = players.filter((p) => shouldAIExtendPlayer(team, p, posture, capSpace));
+  const eligible = players.filter((p) => shouldAIExtendPlayer(team, p, posture, capSpace, { phase }));
 
   // Sort: OVR desc, then age asc (highest value, youngest first)
   eligible.sort((a, b) => {

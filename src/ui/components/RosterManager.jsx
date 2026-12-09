@@ -147,10 +147,10 @@ function SortHeader({ label, sortKey, currentSort, currentDir, onSort }) {
 
 // ── RestructureModal ──────────────────────────────────────────────────────────
 
-function RestructureModal({ player, team, season, onConfirm, onClose }) {
+function RestructureModal({ player, team, season, phase, onConfirm, onClose }) {
   const summary = useMemo(
-    () => getRestructureSummaryForUI(player, team, season),
-    [player, team, season],
+    () => getRestructureSummaryForUI(player, team, season, { phase }),
+    [player, team, season, phase],
   );
 
   if (!summary.eligible) {
@@ -375,6 +375,7 @@ export default function RosterManager({ league, actions }) {
           player={restructureTarget}
           team={team}
           season={currentSeason}
+          phase={league?.phase}
           onConfirm={handleRestructureConfirm}
           onClose={() => setRestructureTarget(null)}
         />
@@ -709,7 +710,7 @@ export default function RosterManager({ league, actions }) {
                       >
                         <div style={{ display: "flex", gap: 4, justifyContent: "center" }}>
                           {(() => {
-                            const { eligible: canRe } = getRestructureSummaryForUI(player, team, currentSeason);
+                            const { eligible: canRe } = getRestructureSummaryForUI(player, team, currentSeason, { phase: league?.phase });
                             if (!canRe) return null;
                             return (
                               <button

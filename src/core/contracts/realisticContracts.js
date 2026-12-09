@@ -1,3 +1,6 @@
+import { getContractSchedule } from './contractYears.js';
+import { round2 as roundCents, roundToDollarM, combineCapAmounts } from './capPrecision.js';
+
 const TAG_TYPES = ['none', 'franchise', 'transition'];
 
 /**
@@ -109,7 +112,24 @@ export function normalizeContractDetails(contract = {}, player = {}) {
     fifthYearOptionExercised: !!contract?.fifthYearOptionExercised,
     restrictedFreeAgent: !!contract?.restrictedFreeAgent,
     incentives: normalizeIncentives(contract?.incentives),
+    // Rookie-scale schedule fields are carried through verbatim (never
+    // repaired or clamped) so getContractSchedule can validate them; contracts
+    // without them keep exactly the shape they always had.
+    ...rookieScheduleFields(contract),
   };
+}
+
+function rookieScheduleFields(contract) {
+  if (!contract || typeof contract !== 'object') return {};
+  const out = {};
+  if (contract.nonProratedSalaryByYear !== undefined) {
+    out.nonProratedSalaryByYear = Array.isArray(contract.nonProratedSalaryByYear)
+      ? contract.nonProratedSalaryByYear.slice()
+      : contract.nonProratedSalaryByYear;
+  }
+  if (contract.bonusProrationYears !== undefined) out.bonusProrationYears = contract.bonusProrationYears;
+  if (contract.rookieContractType !== undefined) out.rookieContractType = contract.rookieContractType;
+  return out;
 }
 
 function scoreContractSource(source = {}) {
@@ -192,13 +212,56 @@ export function normalizeLoadedLeagueContracts(league = {}) {
   };
 }
 
-export function calculateContractCapHit(contract = {}, { includeLikelyIncentives = true } = {}) {
+/**
+ * Article 13 salary-cap charge for one contract year.
+ *
+ * Unscheduled (veteran / legacy) contracts: baseAnnual + signingBonus /
+ * yearsTotal + likely incentives, rounded to $0.01M — unchanged.
+ *
+ * Scheduled rookie-scale contracts: that year's non-prorated pay +
+ * signingBonus / bonusProrationYears (only while the proration window runs)
+ * + likely incentives, carried at whole-dollar (1e-6 $M) precision.
+ *
+ * `yearOffset` projects a future contract year (0 = current season). It
+ * returns null past the end of the contract, or for a future year of a
+ * contract whose schedule is invalid — never a Year-1 fallback.
+ */
+export function calculateContractCapHit(contract = {}, { includeLikelyIncentives = true, yearOffset = 0 } = {}) {
   const c = normalizeContractDetails(contract);
-  const proratedBonus = c.signingBonus / Math.max(1, c.yearsTotal);
   const likelyIncentives = c.incentives
     .filter((inc) => inc.capTreatment === 'likely')
     .reduce((sum, inc) => sum + inc.amount, 0);
-  return Math.round((c.baseAnnual + proratedBonus + (includeLikelyIncentives ? likelyIncentives : 0)) * 100) / 100;
+  const incentivesCharge = includeLikelyIncentives ? likelyIncentives : 0;
+  const schedule = getContractSchedule(contract);
+  if (schedule.status === 'scheduled') {
+    if (!Number.isInteger(yearOffset) || yearOffset < 0 || yearOffset >= schedule.years) return null;
+    const yearIndex = schedule.index + yearOffset;
+    const base = yearOffset === 0 ? c.baseAnnual : schedule.byYear[yearIndex];
+    const proratedBonus = yearIndex < schedule.bonusProrationYears ? c.signingBonus / schedule.bonusProrationYears : 0;
+    return roundToDollarM(base + proratedBonus + incentivesCharge);
+  }
+  if (yearOffset !== 0) {
+    if (!Number.isInteger(yearOffset) || yearOffset < 0) return null;
+    if (schedule.status === 'invalid' || yearOffset >= c.yearsRemaining) return null;
+  }
+  const proratedBonus = c.signingBonus / Math.max(1, c.yearsTotal);
+  return Math.round((c.baseAnnual + proratedBonus + incentivesCharge) * 100) / 100;
+}
+
+/**
+ * Split a roster's cap hits into the legacy ($0.01M) part and the exact
+ * whole-dollar part carried by scheduled rookie contracts.
+ */
+export function splitRosterCapHits(entries = [], hitFor = (entry) => calculateContractCapHit(entry?.contract ?? entry)) {
+  let legacy = 0;
+  let exact = 0;
+  for (const entry of Array.isArray(entries) ? entries : []) {
+    const hit = Number(hitFor(entry) ?? 0);
+    const contract = entry?.contract ?? entry;
+    if (getContractSchedule(contract).status === 'scheduled') exact += hit;
+    else legacy += hit;
+  }
+  return { legacy, exact: roundToDollarM(exact) };
 }
 
 export function estimateHoldoutRisk(player = {}, teamContext = {}) {
@@ -224,16 +287,21 @@ export function estimateHoldoutRisk(player = {}, teamContext = {}) {
 }
 
 export function calculateTeamPayroll({ roster = [], staffPayroll = 0, deadCap = 0, capFloor = 0, capLimit = 0 } = {}) {
-  const playerPayroll = roster.reduce((sum, p) => sum + calculateContractCapHit(p?.contract ?? p, { includeLikelyIncentives: true }), 0);
-  const totalPayroll = playerPayroll + Math.max(0, n(staffPayroll, 0)) + Math.max(0, n(deadCap, 0));
+  // Veteran contracts, staff and dead money run through the original $0.01M
+  // pipeline; scheduled rookie cap hits are added on top at whole-dollar
+  // precision (see capPrecision.js). A roster with no scheduled rookie
+  // produces exactly the values it always did.
+  const { legacy, exact } = splitRosterCapHits(roster, (p) => calculateContractCapHit(p?.contract ?? p, { includeLikelyIncentives: true }));
+  const legacyTotal = legacy + Math.max(0, n(staffPayroll, 0)) + Math.max(0, n(deadCap, 0));
+  const totalPayroll = combineCapAmounts(roundCents(legacyTotal), exact);
   return {
-    playerPayroll: Math.round(playerPayroll * 100) / 100,
+    playerPayroll: combineCapAmounts(roundCents(legacy), exact),
     staffPayroll: Math.max(0, n(staffPayroll, 0)),
     deadCap: Math.max(0, n(deadCap, 0)),
-    totalPayroll: Math.round(totalPayroll * 100) / 100,
-    overCap: capLimit > 0 ? totalPayroll > capLimit : false,
-    belowFloor: capFloor > 0 ? totalPayroll < capFloor : false,
-    capSpace: capLimit > 0 ? Math.round((capLimit - totalPayroll) * 100) / 100 : 0,
+    totalPayroll,
+    overCap: capLimit > 0 ? legacyTotal + exact > capLimit : false,
+    belowFloor: capFloor > 0 ? legacyTotal + exact < capFloor : false,
+    capSpace: capLimit > 0 ? combineCapAmounts(roundCents(capLimit - legacyTotal), -exact) : 0,
   };
 }
 
