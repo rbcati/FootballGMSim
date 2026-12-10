@@ -525,18 +525,16 @@ describe('START_NEW_SEASON cap authority (staff payroll, dead money, atomic refu
     return clone((await News.getRecent(4000)).slice().sort((a, b) => String(a.id).localeCompare(String(b.id))));
   }
 
-  it('repairs an AI team the staff payroll puts over the cap instead of committing it over the cap', async () => {
+  it('repairs an AI team its player payroll puts over the cap instead of committing it over the cap', async () => {
     const aiTeamId = Number(cache.getAllTeams().find((team) => Number(team.id) !== USER_TEAM_ID).id);
-    // Push this team's player payroll so that players + dead money fit the
-    // cap with room to spare but players + staff do not, even next season.
+    // Push this team's player payroll over the cap, even next season. Staff
+    // payroll is an operating expense (PR A) and plays no part in it.
     const team = cache.getTeam(aiTeamId);
-    const staff = Number(team.staffPayroll ?? 0);
-    expect(staff).toBeGreaterThan(5);
     const cap = Number(team.capTotal);
     const players = roster(aiTeamId);
     const others = players.slice(1).reduce((sum, p) => sum + Number(p.contract?.baseAnnual ?? 0), 0);
     const star = players[0];
-    const target = cap + 30 - staff - others; // 30M over next year's projected growth
+    const target = cap + 30 - others; // 30M over next year's projected growth
     cache.updatePlayer(star.id, { contract: { ...star.contract, baseAnnual: target, signingBonus: 0, years: 1, yearsRemaining: 1, yearsTotal: 1 } });
     const other = players[1];
     cache.updatePlayer(other.id, { contract: { ...other.contract, baseAnnual: 25, signingBonus: 0, years: 3, yearsRemaining: 3, yearsTotal: 3 } });
@@ -572,7 +570,7 @@ describe('START_NEW_SEASON cap authority (staff payroll, dead money, atomic refu
     const players = roster(aiTeamId);
     const others = players.slice(1).reduce((sum, p) => sum + Number(p.contract?.baseAnnual ?? 0), 0);
     const star = players[0];
-    cache.updatePlayer(star.id, { contract: { ...star.contract, baseAnnual: Number(team.capTotal) + 30 - Number(team.staffPayroll ?? 0) - others, signingBonus: 0, years: 1, yearsRemaining: 1, yearsTotal: 1 } });
+    cache.updatePlayer(star.id, { contract: { ...star.contract, baseAnnual: Number(team.capTotal) + 30 - others, signingBonus: 0, years: 1, yearsRemaining: 1, yearsTotal: 1 } });
     for (let i = 0; i < 6; i += 1) {
       cache.setPlayer({ ...clone(players[2 + i]), id: `greedy-retry-fa-${i}`, teamId: null, status: 'free_agent', ovr: 55, potential: 55, age: 26, contract: { baseAnnual: 0.8, signingBonus: 0, years: 1, yearsRemaining: 1, yearsTotal: 1 } });
     }

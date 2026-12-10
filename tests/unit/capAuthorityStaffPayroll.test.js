@@ -1,11 +1,11 @@
 /**
- * One cap authority (PR #1809 stage 1).
+ * One cap authority (PR #1809 stage 1; PR A: NFL player cap).
  *
- * The worker's recalculateTeamCap charges active player cap hits + staff
- * payroll + dead money against the cap. Every other cap reader must agree:
- * the AI cap snapshot used by roster repair and cap planning, AiLogic's own
- * team cap writer and the rollover's compliance check. A reader that drops staff
- * payroll hands later spending decisions that payroll as phantom room.
+ * The worker's recalculateTeamCap charges active player cap hits + dead money
+ * against the player salary cap. Staff payroll is a team operating expense and
+ * is never charged. Every other cap reader must agree: the AI cap snapshot used
+ * by roster repair and cap planning, AiLogic's own team cap writer, the
+ * rollover's compliance check and the shared legality gate.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -38,14 +38,14 @@ function seed({ players = 300, staff = 30, dead = 2, cap = 320 } = {}) {
 
 beforeEach(() => seed());
 
-describe('cap authority: staff payroll counts everywhere', () => {
-  it('buildTeamCapSnapshot charges staff payroll with player cap hits and dead money', () => {
+describe('cap authority: staff payroll is never player cap', () => {
+  it('buildTeamCapSnapshot reports staff payroll but charges only player cap hits and dead money', () => {
     const team = h.state.teams.get(7);
     const snap = buildTeamCapSnapshot({ team, roster: h.mockCache.getPlayersByTeam(7), salaryCap: 320 });
     expect(snap.staffPayroll).toBe(30);
-    expect(snap.totalCommitted).toBeCloseTo(300 + 30 + 2, 1);
-    expect(snap.capRoom).toBeCloseTo(320 - 332, 1);
-    expect(snap.isLegallyCompliant).toBe(false);
+    expect(snap.totalCommitted).toBeCloseTo(300 + 2, 1);
+    expect(snap.capRoom).toBeCloseTo(320 - 302, 1);
+    expect(snap.isLegallyCompliant).toBe(true);
   });
 
   it('a team without staff payroll on record keeps the previous totals', () => {
@@ -57,16 +57,14 @@ describe('cap authority: staff payroll counts everywhere', () => {
   it('AiLogic.updateTeamCap writes the same capUsed/capRoom as the worker authority', () => {
     const result = AiLogic.updateTeamCap(7);
     const team = h.state.teams.get(7);
-    expect(team.capUsed).toBeCloseTo(332, 1);
-    expect(team.capRoom).toBeCloseTo(-12, 1);
-    expect(result.capRoom).toBeCloseTo(-12, 1);
+    expect(team.capUsed).toBeCloseTo(302, 1);
+    expect(team.capRoom).toBeCloseTo(18, 1);
+    expect(result.capRoom).toBeCloseTo(18, 1);
   });
 
   it('the shared legality gate is unchanged: player cap hits + dead money', () => {
-    // Deliberately not widened in this PR: league generation builds rosters up
-    // to the cap without staff payroll, so charging staff here would make
-    // brand-new leagues illegal. Spending decisions (AI snapshot, capRoom) and
-    // the rollover use the full charges above.
+    // The legality gate and every spending decision (AI snapshot, capRoom,
+    // rollover) measure the same player cap: contracts + dead money.
     const team = h.state.teams.get(7);
     const { issues } = validateLeagueTeamLegality({ teams: [team], players: h.mockCache.getPlayersByTeam(7), phase: 'regular', hardCap: 320 });
     expect(issues.find((issue) => issue.code === 'cap_limit')).toBeUndefined();
@@ -74,10 +72,10 @@ describe('cap authority: staff payroll counts everywhere', () => {
     expect(over.issues.find((issue) => issue.code === 'cap_limit')?.message).toMatch(/TST is over cap \(302\.0M \/ 300\.0M\)/);
   });
 
-  it('a team under the cap including staff payroll has positive room', () => {
+  it('staff payroll does not reduce a team\'s player-cap room', () => {
     seed({ players: 280, staff: 30, dead: 2, cap: 320 });
     const team = h.state.teams.get(7);
     expect(AiLogic.updateTeamCap(7).ok).toBe(true);
-    expect(team.capRoom).toBeCloseTo(8, 0);
+    expect(team.capRoom).toBeCloseTo(38, 0);
   });
 });

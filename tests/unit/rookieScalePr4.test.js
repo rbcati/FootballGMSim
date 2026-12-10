@@ -73,9 +73,11 @@ describe('Pick #1 whole-dollar precision', () => {
     const rookie = { contract: generateSlottedRookieContract(1, 2026) };
     const payroll = calculateTeamPayroll({ roster: [vet, rookie], staffPayroll: 1.234, deadCap: 0.5, capLimit: 301.2 });
     const vetHit = Math.round((3.333 + 1 / 3) * 100) / 100; // legacy veteran hit (cents)
-    const legacy = Math.round((vetHit + 1.234 + 0.5) * 100) / 100;
+    // Staff payroll (1.234) is reported but is not player cap (PR A).
+    expect(payroll.staffPayroll).toBe(1.234);
+    const legacy = Math.round((vetHit + 0.5) * 100) / 100;
     expect(payroll.totalPayroll).toBe(Math.round((legacy + 10.412836) * 1e6) / 1e6);
-    expect(payroll.capSpace).toBe(Math.round((Math.round((301.2 - (vetHit + 1.234 + 0.5)) * 100) / 100 - 10.412836) * 1e6) / 1e6);
+    expect(payroll.capSpace).toBe(Math.round((Math.round((301.2 - (vetHit + 0.5)) * 100) / 100 - 10.412836) * 1e6) / 1e6);
   });
 });
 
@@ -84,7 +86,8 @@ describe('veteran-only payroll is bit-identical to the pre-PR formula', () => {
   const legacyPayroll = ({ roster = [], staffPayroll = 0, deadCap = 0, capFloor = 0, capLimit = 0 }) => {
     const n = (v, f = 0) => (Number.isFinite(Number(v)) ? Number(v) : f);
     const playerPayroll = roster.reduce((s, p) => s + calculateContractCapHit(p?.contract ?? p, { includeLikelyIncentives: true }), 0);
-    const totalPayroll = playerPayroll + Math.max(0, n(staffPayroll, 0)) + Math.max(0, n(deadCap, 0));
+    // PR A: staff payroll is an operating expense, no longer player cap.
+    const totalPayroll = playerPayroll + Math.max(0, n(deadCap, 0));
     return {
       playerPayroll: Math.round(playerPayroll * 100) / 100,
       staffPayroll: Math.max(0, n(staffPayroll, 0)),

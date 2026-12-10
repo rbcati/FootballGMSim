@@ -143,8 +143,9 @@ export function calculateReleaseDeadCap(player = {}) {
  * Returns:
  *   playerPayroll  — sum of active cap hits across the roster
  *   deadCap        — current-year dead cap from team record (defaults to 0)
- *   staffPayroll   — coaching/staff payroll from team record (defaults to 0)
- *   totalCapUsed   — playerPayroll + deadCap + staffPayroll
+ *   staffPayroll   — coaching/staff payroll from team record (defaults to 0),
+ *                    reported only: an operating expense, not player cap
+ *   totalCapUsed   — playerPayroll + deadCap
  *   capTotal       — hard cap ceiling
  *   capRoom        — capTotal - totalCapUsed
  *   overCap        — boolean
@@ -160,7 +161,7 @@ export function calculateTeamCapObligations(team = {}, players = [], leagueSetti
   const staffPayroll = n(team?.staffPayroll, 0);
   const parts = splitPlayerCapHits(players);
   const legacyPlayerPayroll = round2(parts.legacy);
-  const legacyTotal = round2(legacyPlayerPayroll + deadCap + staffPayroll);
+  const legacyTotal = round2(legacyPlayerPayroll + deadCap);
   const totalCapUsed = combineCapAmounts(legacyTotal, parts.exact);
 
   return {
@@ -201,26 +202,21 @@ function splitPlayerCapHits(players = []) {
  *   totalCommitted = rosterCap + deadCap + pendingCommitments
  *   capRoom        = salaryCap - totalCommitted
  *
- * Staff payroll is deliberately EXCLUDED — the legality gate does not count it
- * toward cap compliance, so neither may the planner (otherwise the AI would
- * over-cut chasing a stricter ceiling than the gate enforces).
+ * Staff payroll is EXCLUDED: coaching and front-office salaries are a team
+ * operating expense, not NFL player salary cap, so neither the legality gate
+ * nor the planner counts them.
  *
  * The legal ceiling is the live economy cap; the planning target subtracts an
  * optional difficulty buffer. The buffer is advisory only — it must never be
  * used as the legal ceiling.
  *
  * @param {object}  args
- * @param {object}  args.team               team record (reads team.deadCap and
- *                                          team.staffPayroll: coaching/front-office
- *                                          salaries count against the same cap, as
- *                                          in the worker's recalculateTeamCap)
+ * @param {object}  args.team               team record (reads team.deadCap)
  * @param {Array}   args.roster             active roster players
  * @param {number}  args.salaryCap          live legal salary cap ($M)
  * @param {number} [args.targetBuffer=0]    planning buffer below the legal cap
- * @param {boolean} [args.includeStaffPayroll=true] false measures only what the
- *                                          shared legality gate charges (player cap
- *                                          hits + dead money), e.g. for invariants
- *                                          that mirror that gate.
+ * @param {boolean} [args.includeStaffPayroll] accepted for compatibility and
+ *                                          ignored: staff payroll is never player cap.
  * @param {number} [args.pendingCommitments=0] cap that legally counts now but is
  *                                          not yet on the roster (e.g. reserved
  *                                          offers). Included in totalCommitted.
@@ -238,19 +234,19 @@ export function buildTeamCapSnapshot({
   salaryCap,
   targetBuffer = 0,
   pendingCommitments = 0,
-  includeStaffPayroll = true,
 } = {}) {
   const legalLimit = n(salaryCap, 301.2);
   const parts = splitPlayerCapHits(roster ?? []);
   const legacyRosterCap = round2(parts.legacy);
   const rosterCap = combineCapAmounts(legacyRosterCap, parts.exact);
   const deadCap = Math.max(0, n(team?.deadCap, 0));
-  const staffPayroll = includeStaffPayroll ? Math.max(0, n(team?.staffPayroll, 0)) : 0;
+  // Reported for display only; never part of the player-cap totals below.
+  const staffPayroll = Math.max(0, n(team?.staffPayroll, 0));
   // Pending commitments (e.g. the projected rookie cap reserve) are carried at
   // the same whole-dollar precision as rookie cap hits, so a draft pick moves
   // an amount from pending to the roster without any rounding residue.
   const pending = roundToDollarM(Math.max(0, n(pendingCommitments, 0)));
-  const legacyCommitted = round2(legacyRosterCap + deadCap + staffPayroll);
+  const legacyCommitted = round2(legacyRosterCap + deadCap);
   const exactCommitted = roundToDollarM(parts.exact + pending);
   const totalCommitted = combineCapAmounts(legacyCommitted, exactCommitted);
   const capRoom = combineCapAmounts(round2(legalLimit - legacyCommitted), -exactCommitted);
@@ -282,7 +278,7 @@ export function buildTeamCapSnapshot({
  * Does NOT mutate state.
  *
  * Parameters:
- *   team           — team object (capTotal, deadCap, staffPayroll)
+ *   team           — team object (capTotal, deadCap); staff payroll is not player cap
  *   players        — current roster array
  *   contract       — proposed contract { baseAnnual, signingBonus, yearsTotal, … }
  *   leagueSettings — optional { salaryCap | currentSalaryCap }
@@ -305,7 +301,7 @@ export function canTeamAffordContract(team = {}, players = [], contract = {}, le
   // veteran signing is priced exactly as before and rookie amounts are never
   // rounded away.
   const parts = splitPlayerCapHits(players);
-  const legacyTotal = round2(round2(parts.legacy) + obligations.deadCap + obligations.staffPayroll);
+  const legacyTotal = round2(round2(parts.legacy) + obligations.deadCap);
   const legacyProjected = newIsExact ? legacyTotal : round2(legacyTotal + newHit);
   const exactProjected = roundToDollarM(parts.exact + (newIsExact ? newHit : 0));
   const projectedCap = combineCapAmounts(legacyProjected, exactProjected);

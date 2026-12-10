@@ -59,6 +59,45 @@ export function ensureTeamStaff(team, { year = 2025 } = {}) {
   return existing;
 }
 
+/** A staff member's annual salary ($M); 0 for a missing, malformed or negative figure. */
+export function staffMemberSalary(member) {
+  if (!member || typeof member !== 'object' || Array.isArray(member)) return 0;
+  const salary = Number(member?.contract?.annualSalary ?? member?.annualSalary ?? 0);
+  return Number.isFinite(salary) && salary > 0 ? salary : 0;
+}
+
+function isStaffMember(value) {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
+/**
+ * Annual staff payroll ($M): a team operating expense, never NFL player cap.
+ *
+ * Each canonical role in CORE_STAFF_ROLES is paid once. Alias keys never add
+ * payroll: ensureTeamStaff points leadScout/proScout at the scoutDirector and
+ * capAdvisor at the headTrainer (the same member), and a legacy key (offCoord,
+ * scout, physio, …) is read only when its canonical role is empty, as
+ * ensureTeamStaff itself maps it. One member object filling two roles is also
+ * counted once. Reads only: the staff record is never modified.
+ */
+export function computeStaffPayroll(staff) {
+  if (!isStaffMember(staff)) return 0;
+  const counted = new Set();
+  let total = 0;
+  for (const roleKey of Object.keys(CORE_STAFF_ROLES)) {
+    let member = isStaffMember(staff[roleKey]) ? staff[roleKey] : null;
+    if (!member) {
+      const legacyKey = Object.keys(LEGACY_ROLE_ALIASES)
+        .find((key) => LEGACY_ROLE_ALIASES[key] === roleKey && isStaffMember(staff[key]));
+      member = legacyKey ? staff[legacyKey] : null;
+    }
+    if (!member || counted.has(member)) continue;
+    counted.add(member);
+    total += staffMemberSalary(member);
+  }
+  return Math.round(total * 100) / 100;
+}
+
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, Number(v) || 0));
 
 export function computeStaffTeamBonuses(team, leagueSettings = {}) {

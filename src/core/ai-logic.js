@@ -22,6 +22,7 @@ import { buildFreeAgencyMarketAnalysis } from './freeAgency/freeAgencyMarketAnal
 import { buildContractFromMarket, evaluateContractMarket } from './contractModel.js';
 import { repairLegacyPlayerContract, splitRosterCapHits } from './contracts/realisticContracts.js';
 import { combineCapAmounts } from './contracts/capPrecision.js';
+import { projectTeamPlayerCap, projectedCapRoomNextYearOf } from './contracts/playerCapProjection.js';
 import { resolveFreeAgentSigning, getRookieLockoutDetail } from './contracts/rookieContractRules.js';
 import { evaluatePendingOfferCapReservation } from './pendingOfferCapModel.js';
 import { evaluatePlayerMarketRealism, normalizePositionGroup } from './marketRealismModel.js';
@@ -365,10 +366,9 @@ class AiLogic {
      *   callers committing a transaction must treat `ok === false` as a rejection.
      */
     static updateTeamCap(teamId) {
-        // One cap authority: the same charges the worker's recalculateTeamCap
-        // writes (active player cap hits + staff payroll + dead money). Writing
-        // a player-only figure here used to overwrite the worker's value and
-        // hand every later spending decision the staff payroll as phantom room.
+        // One cap authority: the same player-cap charges the worker's
+        // recalculateTeamCap writes (active player cap hits + dead money).
+        // Staff salaries are a team operating expense, never player cap.
         const players = cache.getPlayersByTeam(teamId);
         // Veteran hits on the $0.01M pipeline, scheduled rookie hits at
         // whole-dollar precision (same split as calculateTeamPayroll).
@@ -378,15 +378,25 @@ class AiLogic {
 
         const capTotal = team.capTotal ?? AiLogic._getSalaryCap();
         const deadCap  = Math.max(0, Number(team.deadCap ?? 0));
-        const staffPayroll = Math.max(0, Number(team.staffPayroll ?? 0));
-        const legacyCapUsed = legacyPlayerPayroll + staffPayroll + deadCap;
+        const legacyCapUsed = legacyPlayerPayroll + deadCap;
         const capUsed = combineCapAmounts(Math.round(legacyCapUsed * 100) / 100, rookiePayroll);
         const capRoom = combineCapAmounts(Math.round((capTotal - legacyCapUsed) * 100) / 100, -rookiePayroll);
         const floor = -AiLogic.DEAD_CAP_ALLOWANCE;
+        const meta = cache.getMeta();
+        const playerCapProjection = projectTeamPlayerCap({
+            roster: players,
+            capLimit: capTotal,
+            deadCap,
+            deadMoneyNextYear: team.deadMoneyNextYear ?? 0,
+            economy: meta?.economy ?? null,
+            season: Number(meta?.year ?? 0),
+        });
         cache.updateTeam(teamId, {
             capUsed,
             capRoom,
             playerPayroll: combineCapAmounts(Math.round(legacyPlayerPayroll * 100) / 100, rookiePayroll),
+            playerCapProjection,
+            projectedCapRoomNextYear: projectedCapRoomNextYearOf(playerCapProjection),
         });
 
         if (capRoom < floor) {
@@ -931,11 +941,10 @@ class AiLogic {
      * shrinks and a team can spend itself below a fillable roster.
      */
     /**
-     * Room under the team's real cap: every rostered contract, dead money and
-     * staff salaries (team.staffPayroll, kept by the worker's cap
-     * recalculation). team.capRoom alone depends on which path last wrote it
-     * (AiLogic.updateTeamCap leaves staff out), so roster-floor decisions use
-     * this instead.
+     * Room under the team's player salary cap, recomputed from every rostered
+     * contract and dead money (staff salaries are an operating expense and
+     * never count), so roster-floor decisions do not depend on which path last
+     * wrote team.capRoom.
      */
     static authoritativeCapRoom(teamId) {
         const team = cache.getTeam(teamId);
@@ -943,14 +952,14 @@ class AiLogic {
         const used = cache.getPlayersByTeam(teamId).reduce((sum, p) => sum + Number(getActiveCapHit(p) ?? 0), 0);
         return resolveFillCap(team, cache.getMeta())
             - used
-            - Math.max(0, Number(team.deadCap ?? 0))
-            - Math.max(0, Number(team.staffPayroll ?? 0));
+            - Math.max(0, Number(team.deadCap ?? 0));
     }
 
     /**
      * True when re-committing `player` at `newCapHit` still leaves the league
      * minimum for every slot that is empty once this window's expiring
-     * contracts run out, against the real cap (staff and dead money included).
+     * contracts run out, against the player cap (dead money included; staff
+     * salaries are an operating expense, not cap).
      */
     static extensionKeepsRosterFloor(teamId, player, newCapHit) {
         const team = cache.getTeam(teamId);
@@ -964,8 +973,7 @@ class AiLogic {
         const room = resolveFillCap(team, cache.getMeta())
             - committedCost
             - Number(newCapHit || 0)
-            - Math.max(0, Number(team.deadCap ?? 0))
-            - Math.max(0, Number(team.staffPayroll ?? 0));
+            - Math.max(0, Number(team.deadCap ?? 0));
         const reserve = AiLogic.rosterFloorCapReserve(committed.length + 1, room, { capAtHalfRoom: false });
         return room >= reserve - 0.001;
     }

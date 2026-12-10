@@ -193,6 +193,8 @@ export default function FinancialsView({ league, actions }) {
   }, [league?.phase, fetchRoster]);
 
   const team = rosterData?.team ?? {};
+  // Worker cap authority slice (recalculateTeamCap); absent in older payloads.
+  const playerCap = rosterData?.playerCap ?? null;
   const userTeam = (league?.teams ?? []).find((t) => t.id === teamId) ?? null;
   const players = rosterData?.players ?? [];
 
@@ -204,23 +206,27 @@ export default function FinancialsView({ league, actions }) {
   const capRoom = Math.round((hardCap - capUsedTotal) * 100) / 100;
   const isOverCap = capUsedTotal > hardCap;
   const june1 = june1Label(phase);
-  const capFloor = Number(team?.capFloor ?? league?.settings?.capFloor ?? 210);
-  const capStatus = team?.capStatus ?? (capUsedTotal > hardCap ? 'over' : capUsedTotal < capFloor ? 'below_floor' : 'healthy');
-  const financials = team?.financials ?? null;
+  const capFloor = Number(playerCap?.capFloor ?? team?.capFloor ?? league?.settings?.capFloor ?? 210);
+  const capStatus = playerCap?.capStatus ?? team?.capStatus ?? (capUsedTotal > hardCap ? 'over' : capUsedTotal < capFloor ? 'below_floor' : 'healthy');
+  const financials = playerCap?.financials ?? team?.financials ?? null;
 
   // Enrich players with computed cap hit
   const enriched = useMemo(
     () =>
       players.map((p) => ({
         ...p,
-        capHit: capHitOf(p),
+        // The worker sends each player's authoritative cap hit; older payloads
+        // fall back to the screen's own formula.
+        capHit: Number.isFinite(playerCap?.capHitByPlayerId?.[String(p.id)])
+          ? playerCap.capHitByPlayerId[String(p.id)]
+          : capHitOf(p),
         yearsRemaining: p.contract?.years ?? p.years ?? 0,
         baseAnnual: p.contract?.baseAnnual ?? p.baseAnnual ?? 0,
         signingBonus: p.contract?.signingBonus ?? 0,
         yearsTotal: p.contract?.yearsTotal ?? 1,
         canRestructure: isContractRestructureEligible(p, { currentSeason: league?.year, phase: league?.phase }),
       })),
-    [players, league?.year, league?.phase],
+    [players, playerCap, league?.year, league?.phase],
   );
 
   // Sorted player list
@@ -303,7 +309,24 @@ export default function FinancialsView({ league, actions }) {
       setApplyingBatch(false);
     }
   }, [actions, expiringDashboard.rows, fetchRoster, teamId]);
-  const capByYear = useMemo(() => projectCommittedCapByYear(enriched), [enriched]);
+  // Year +0..+3 come from the worker's player-cap projection (the same model
+  // as team.projectedCapRoomNextYear: Year +0 is capUsed, dead money included,
+  // with the projected cap ceiling per year). Payloads without it fall back to
+  // the screen's own contract-only commitments against the current cap.
+  const capByYear = useMemo(() => {
+    const projection = Array.isArray(playerCap?.projection) ? playerCap.projection : null;
+    if (projection?.length) {
+      return projection.map((slot) => ({
+        yearOffset: Number(slot.yearOffset) + 1,
+        committed: Number(slot.capUsed ?? 0),
+        room: Number(slot.capRoom ?? 0),
+      }));
+    }
+    return projectCommittedCapByYear(enriched).map((slot) => ({ ...slot, room: hardCap - slot.committed }));
+  }, [playerCap, enriched, hardCap]);
+  const playerContractsTotal = Number.isFinite(playerCap?.playerPayroll)
+    ? playerCap.playerPayroll
+    : enriched.reduce((s, p) => s + p.capHit, 0);
 
   const expiringDeals = useMemo(
     () => [...enriched].filter((p) => Number(p.yearsRemaining) === 1).sort((a, b) => (b.capHit ?? 0) - (a.capHit ?? 0)).slice(0, 8),
@@ -573,7 +596,7 @@ export default function FinancialsView({ league, actions }) {
         <StatBox
           label="Net Cash Flow"
           value={financials ? fmt(financials.netCashFlow) : '—'}
-          sub={financials ? 'Revenue - payroll - facilities' : 'Projection pending'}
+          sub={financials ? 'Revenue - player payroll - staff - facilities' : 'Projection pending'}
           danger={Number(financials?.netCashFlow ?? 0) < 0}
         />
       </div>
@@ -590,6 +613,7 @@ export default function FinancialsView({ league, actions }) {
                 <StatBox label="Broadcasting" value={fmt(financials.broadcasting)} />
                 <StatBox label="Sponsorships" value={fmt(financials.sponsorships)} />
                 <StatBox label="Facilities cost" value={fmt(financials.facilities)} danger />
+                <StatBox label="Staff payroll" value={fmt(financials.staffPayroll ?? playerCap?.staffPayroll ?? 0)} sub="Operating expense · not salary cap" danger />
               </div>
               <div style={{ fontSize: 11, color: 'var(--text-subtle)' }}>Facility upgrades directly affect long-term development, injury recovery and scouting confidence.</div>
             </>
@@ -605,7 +629,7 @@ export default function FinancialsView({ league, actions }) {
               <div key={slot.yearOffset} style={{ border: "1px solid var(--hairline)", borderRadius: 8, padding: "8px 10px", background: "var(--surface-strong)" }}>
                 <div style={{ fontSize: 11, color: "var(--text-secondary)" }}>Year +{slot.yearOffset - 1}</div>
                 <div style={{ fontSize: 17, fontWeight: 800 }}>{fmt(slot.committed)}</div>
-                <div style={{ fontSize: 11, color: "var(--text-muted)" }}>{fmt(Math.max(hardCap - slot.committed, 0))} projected room*</div>
+                <div style={{ fontSize: 11, color: "var(--text-muted)" }}>{fmt(Math.max(slot.room, 0))} projected room*</div>
               </div>
             ))}
           </div>
@@ -620,7 +644,7 @@ export default function FinancialsView({ league, actions }) {
               </div>
             ))}
           </div>
-          <div style={{ fontSize: 11, color: "var(--text-subtle)" }}>*Commitment view uses current contracts only; no speculative future signings.</div>
+          <div style={{ fontSize: 11, color: "var(--text-subtle)" }}>*Player salary cap only: current contracts plus dead money, against each year's projected cap; no speculative future signings. Staff salaries are an operating expense, not cap.</div>
         </CardContent>
       </Card>
 
@@ -726,7 +750,7 @@ export default function FinancialsView({ league, actions }) {
             <span>Player Contracts</span>
             <span style={{ fontSize: 12, fontWeight: 400, color: "var(--text-secondary)" }}>
               {enriched.length} players · Total cap hit:{" "}
-              {fmt(enriched.reduce((s, p) => s + p.capHit, 0))}
+              {fmt(playerContractsTotal)}
             </span>
           </CardTitle>
         </CardHeader>
