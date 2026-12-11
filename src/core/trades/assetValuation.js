@@ -18,6 +18,7 @@ import {
   getPickBaseValueFromMatrix,
   applyFuturePickDecayToPickValue,
 } from './tradeValuationModifiers.js';
+import { getPickTradability, resolvePickSeason } from '../draft/pickTradability.js';
 
 // Single definition of the positional market/pay weights, shared by every
 // trade consumer (previously duplicated inside worker.js).
@@ -105,8 +106,26 @@ export function getPlayerAssetValue(player, context = {}) {
   return Math.max(0, value - contractPenalty);
 }
 
-/** Score a draft pick on the unified scale (matrix base × future-pick decay). */
-export function getPickAssetValue(pick, currentSeason = null) {
+/**
+ * Score a draft pick on the unified scale (matrix base × future-pick decay).
+ *
+ * A pick that can no longer become a selection is worth exactly 0:
+ *   - currentSeason unknown (null), no tradability context → today's value
+ *     (null means "unknown", not "unused");
+ *   - currentSeason known and the pick's season is earlier  → 0;
+ *   - a tradability context is supplied (buildPickTradabilityContext) and
+ *     says the pick is not tradable (used in the active draft, …) → 0;
+ *   - otherwise the normal current / future value.
+ *
+ * @param {object} pick
+ * @param {number|null} currentSeason
+ * @param {object|null} [tradabilityContext]
+ */
+export function getPickAssetValue(pick, currentSeason = null, tradabilityContext = null) {
+  if (tradabilityContext && !getPickTradability(pick, tradabilityContext).tradable) return 0;
+  const season = resolvePickSeason(pick);
+  const current = currentSeason == null || currentSeason === '' ? null : Number(currentSeason);
+  if (season != null && current != null && Number.isFinite(current) && season < current) return 0;
   const base = getPickBaseValueFromMatrix(pick?.round);
   return applyFuturePickDecayToPickValue(pick, base, currentSeason);
 }
@@ -127,7 +146,7 @@ export function getAssetValue(asset, league = null, context = {}) {
       ?? league?.seasonId
       ?? league?.year
       ?? null;
-    return getPickAssetValue(asset, currentSeason);
+    return getPickAssetValue(asset, currentSeason, context?.pickTradability ?? null);
   }
   return getPlayerAssetValue(asset, context);
 }

@@ -31,6 +31,7 @@ import { Constants }    from './constants.js';
 import { Utils as U }   from './utils.js';
 import { buildAiTeamStrategy } from './aiTeamStrategy.js';
 import { getAssetValue } from './trades/assetValuation.js';
+import { buildPickTradabilityContext, filterTradablePicks, resolvePickSeason } from './draft/pickTradability.js';
 import {
   adjustTradeValueForMarketRealism,
   buildTradeRealismReasonTags,
@@ -580,13 +581,18 @@ function getDeadlinePressure(week, aiDirection) {
   return 1.0;
 }
 
-function resolveTradablePick(team, season, preferredRound = 3) {
-  const picks = Array.isArray(team?.picks) ? team.picks : [];
-  const pool = picks
-    .filter((pk) => Number(pk?.season ?? 0) >= season)
+/**
+ * The AI's sweetener pick: a TRADABLE pick (not spent, not a past season —
+ * getPickTradability) of the league year or later. `season` is the league's
+ * calendar year (meta.year); the ordinal meta.season matched every pick.
+ */
+function resolveTradablePick(team, season, preferredRound = 3, pickTradability = null) {
+  const ctx = pickTradability ?? buildPickTradabilityContext(null, { currentYear: season });
+  const pool = filterTradablePicks(team?.picks, ctx)
+    .filter((pk) => (resolvePickSeason(pk) ?? -Infinity) >= season)
     .sort((a, b) => {
-      const aSeason = Number(a?.season ?? 0);
-      const bSeason = Number(b?.season ?? 0);
+      const aSeason = resolvePickSeason(a) ?? 0;
+      const bSeason = resolvePickSeason(b) ?? 0;
       if (aSeason !== bSeason) return aSeason - bSeason;
       return Number(a?.round ?? 7) - Number(b?.round ?? 7);
     });
@@ -833,7 +839,12 @@ export function generateAITradeProposalsForUser({
       && U.random() < 0.35
     ) {
       const preferredRound = U.random() < 0.65 ? 3 : 4;
-      const aiPick = resolveTradablePick(aiTeam, Number(meta?.season ?? meta?.year ?? 1), preferredRound);
+      const aiPick = resolveTradablePick(
+        aiTeam,
+        Number(meta?.year ?? meta?.season ?? 1),
+        preferredRound,
+        buildPickTradabilityContext(meta, { currentYear: meta?.year ?? meta?.season ?? null }),
+      );
       if (aiPick?.id != null) {
         proposal.offering.pickIds.push(aiPick.id);
         const snapshot = pickSnapshot(aiPick, teamsById);

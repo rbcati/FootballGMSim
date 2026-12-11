@@ -342,6 +342,14 @@ import {
   buildUngeneratedRegularPicks,
   resolveDraftSlotsFromInventory,
 } from '../core/draft/draftPickInventory.js';
+import {
+  buildPickTradabilityContext,
+  getPickTradability,
+  filterTradablePicks,
+  resolvePickSeason,
+  selectTradeUpFuturePicks,
+  validateTradePickSides,
+} from '../core/draft/pickTradability.js';
 import { generateDynamicEvents, calculateSeasonAwards } from '../core/events/eventSystem.js';
 import { validateCustomRoster, validateDraftClass, validateLeagueFile, validateLeagueSettingsPayload, summarizeValidationErrors } from './modding/schemaValidation.js';
 import { buildDraftOrder } from './modding/ruleEngine.js';
@@ -1145,6 +1153,9 @@ function buildViewState() {
   const standingsContext = resolveStandingsContext(meta);
   const standingsRows = resolveStandingsRows(meta, standingsContext);
   const tradeDeadline = getTradeDeadlineSnapshot(meta);
+  // One tradability pass per view: every pick carries `tradable` so pick
+  // selectors never offer a spent or past-season pick.
+  const pickTradabilityCtx = currentPickTradabilityContext(meta);
   const teams = cache.getAllTeams().map(t => {
     // Attach recorded season totals so the League Stats hub (which reads
     // player.seasonStats) shows real leaders instead of all-zero placeholders.
@@ -1207,15 +1218,20 @@ function buildViewState() {
     owner: t?.owner ?? null,
     tradeRequestAlerts: getActiveTradeRequests(t, roster),
     picks: Array.isArray(t?.picks)
-      ? t.picks.map((pk) => ({
-        id: pk.id,
-        round: pk.round,
-        season: pk.season,
-        currentOwner: pk.currentOwner,
-        originalOwner: pk.originalOwner,
-        isCompensatory: !!pk?.isCompensatory,
-        compensatoryForName: pk?.compensatoryForName ?? null,
-      }))
+      ? t.picks.map((pk) => {
+        const tradability = getPickTradability(pk, pickTradabilityCtx);
+        return {
+          id: pk.id,
+          round: pk.round,
+          season: pk.season,
+          currentOwner: pk.currentOwner,
+          originalOwner: pk.originalOwner,
+          isCompensatory: !!pk?.isCompensatory,
+          compensatoryForName: pk?.compensatoryForName ?? null,
+          tradable: tradability.tradable === true,
+          untradableReason: tradability.reason ?? null,
+        };
+      })
       : [],
   });
   });
@@ -1566,10 +1582,15 @@ function allPlayersOnTeam(teamId, playerIds = []) {
   });
 }
 
-function allPicksOnTeam(teamId, pickIds = []) {
+/**
+ * Every pick is held by `teamId` (the record sits in that team's `picks`; the
+ * holder is the owner, not a possibly stale `currentOwner`) and can still be
+ * traded (getPickTradability: not spent, not a past season).
+ */
+function allPicksOnTeam(teamId, pickIds = [], tradabilityContext = currentPickTradabilityContext()) {
   return (pickIds ?? []).every((pickId) => {
-    const pick = resolvePickById(pickId);
-    return pick && Number(pick.currentOwner) === Number(teamId);
+    const pick = resolveTeamPick(teamId, pickId);
+    return !!pick && getPickTradability(pick, tradabilityContext).tradable;
   });
 }
 
@@ -1793,13 +1814,76 @@ function awardCompensatoryPicksForUpcomingDraft(metaObj = ensureCompMeta(cache.g
   return commitCompensatoryAwards(stageCompensatoryAwards(metaObj));
 }
 
-function calcAssetBundleValue({ playerIds = [], pickIds = [] } = {}, context = {}) {
+/** Tradability context for the live league (league year + active draft board). */
+function currentPickTradabilityContext(metaObj = cache.getMeta()) {
+  return buildPickTradabilityContext(metaObj);
+}
+
+/**
+ * Value a bundle the AI evaluates. Picks are resolved ONLY from the sending
+ * team's own inventory, each id counts once, and a pick that is not tradable
+ * (spent, past season, not on the active board) is worth 0 — so a forged,
+ * non-owned, duplicated or spent pick id can never buy anything.
+ *
+ * @param {{ playerIds?: any[], pickIds?: any[] }} bundle
+ * @param {object} context  valuation context (currentSeason, week, …)
+ * @param {number|string|null} sendingTeamId  the team giving these assets
+ */
+function calcAssetBundleValue({ playerIds = [], pickIds = [] } = {}, context = {}, sendingTeamId = null) {
   const players = playerIds.map((pid) => cache.getPlayer(canonicalIdKey(pid))).filter(Boolean);
-  const picks = pickIds.map((pid) => resolvePickById(pid)).filter(Boolean);
+  const meta = cache.getMeta();
+  const pickTradability = context?.pickTradability ?? currentPickTradabilityContext(meta);
+  const seen = new Set();
+  const picks = [];
+  for (const pid of pickIds ?? []) {
+    if (pid == null || seen.has(String(pid))) continue;
+    seen.add(String(pid));
+    const pick = sendingTeamId == null ? null : resolveTeamPick(sendingTeamId, pid);
+    if (!pick || !getPickTradability(pick, pickTradability).tradable) continue;
+    picks.push(pick);
+  }
   return calculatePackageAdjustedValue(
     { players, picks },
-    { ...context, lowPremiumPositions: LOW_PREMIUM_POSITIONS },
+    {
+      ...context,
+      currentSeason: context?.currentSeason ?? meta?.year ?? null,
+      pickTradability,
+      lowPremiumPositions: LOW_PREMIUM_POSITIONS,
+    },
   );
+}
+
+/** The pick record `pickId` if (and only if) `teamId` holds it. */
+function resolveTeamPick(teamId, pickId) {
+  if (pickId == null || teamId == null) return null;
+  const team = cache.getTeam(Number(teamId)) ?? cache.getAllTeams().find((t) => String(t?.id) === String(teamId));
+  const picks = Array.isArray(team?.picks) ? team.picks : [];
+  return picks.find((pk) => String(pk?.id) === String(pickId)) ?? null;
+}
+
+/** Short label for trade rejection copy, e.g. "2027 1st-round pick". */
+function describeTradePick(pick) {
+  const season = resolvePickSeason(pick);
+  const round = Number(pick?.round);
+  const ord = round === 1 ? '1st' : round === 2 ? '2nd' : round === 3 ? '3rd' : Number.isFinite(round) ? `${round}th` : '?';
+  return `the ${season ?? ''}${season != null ? ' ' : ''}${ord}-round pick`.trim();
+}
+
+/**
+ * Draft-pick legality for a proposed trade: the sending side holds every pick
+ * it offers, each pick is tradable, no id repeats within a side, and no id
+ * appears on both sides. Returns { ok, reason, code }.
+ */
+function evaluateTradePickLegality({ fromTeamId, toTeamId, offering = {}, receiving = {} }) {
+  return validateTradePickSides({
+    teams: cache.getAllTeams(),
+    fromTeamId,
+    toTeamId,
+    offeringPickIds: offering?.pickIds ?? [],
+    receivingPickIds: receiving?.pickIds ?? [],
+    tradabilityContext: currentPickTradabilityContext(),
+    describePick: describeTradePick,
+  });
 }
 
 function resolvePickById(pickId) {
@@ -1813,11 +1897,16 @@ function resolvePickById(pickId) {
   return null;
 }
 
+/**
+ * Move pick records (by id) from one team's inventory to another's. Returns
+ * the ids actually moved; an id the sender does not hold is skipped (callers
+ * that must move every pick compare the result).
+ */
 function transferPickOwnership(pickIds = [], fromTeamId, toTeamId) {
-  if (!Array.isArray(pickIds) || pickIds.length === 0) return;
+  if (!Array.isArray(pickIds) || pickIds.length === 0) return [];
   const fromTeam = cache.getTeam(Number(fromTeamId));
   const toTeam = cache.getTeam(Number(toTeamId));
-  if (!fromTeam || !toTeam) return;
+  if (!fromTeam || !toTeam) return [];
 
   const fromPicks = Array.isArray(fromTeam?.picks) ? [...fromTeam.picks] : [];
   const toPicks = Array.isArray(toTeam?.picks) ? [...toTeam.picks] : [];
@@ -1834,6 +1923,7 @@ function transferPickOwnership(pickIds = [], fromTeamId, toTeamId) {
   cache.updateTeam(Number(fromTeamId), { picks: fromPicks });
   cache.updateTeam(Number(toTeamId), { picks: toPicks });
   syncActiveDraftSlotOwners(moved, Number(toTeamId));
+  return moved;
 }
 
 /**
@@ -1861,19 +1951,34 @@ function syncActiveDraftSlotOwners(pickIds = [], toTeamId) {
 }
 
 /**
+ * Round-1 trade-up sweeteners for buildTradeUpPackage: the league's real pick
+ * inventory (team.picks), limited to tradable round 2–3 picks of a LATER draft
+ * than the one running. Each copy's owner is the team holding the record —
+ * stale currentOwner / teamId fields are not trusted — so the package can only
+ * name a pick its buyer actually holds, and transferPickOwnership moves it once.
+ * (The DraftPicks store is a creation-time snapshot and is never consulted.)
+ */
+function buildDraftTradeUpFuturePicks(metaObj = cache.getMeta()) {
+  return selectTradeUpFuturePicks(cache.getAllTeams(), metaObj);
+}
+
+/**
  * Move the inventory record behind a draft board slot to the slot's new
  * drafting team (draft-day slot swaps), so the league inventory and the board
  * never disagree on who owns a pick.
  */
 function moveSlotInventoryRecord(slot, fromTeamId, toTeamId) {
-  const pickId = slot?.inventoryPickId ?? null;
-  if (pickId == null || fromTeamId == null || toTeamId == null) return;
+  // Compensatory slot ids have always been the pick id; regular slots carry
+  // the pick id as inventoryPickId (older boards have no id to move by).
+  const pickId = slot?.inventoryPickId ?? (slot?.isCompensatory ? slot?.id : null) ?? null;
+  if (pickId == null || fromTeamId == null || toTeamId == null) return false;
+  if (String(fromTeamId) === String(toTeamId)) return false;
   const holder = cache.getTeam(Number(fromTeamId));
   if (!(holder?.picks ?? []).some((pk) => String(pk?.id) === String(pickId))) {
     console.warn(`[Worker] Draft slot ${pickId}: team ${fromTeamId} does not hold the pick record; inventory not moved.`);
-    return;
+    return false;
   }
-  transferPickOwnership([pickId], Number(fromTeamId), Number(toTeamId));
+  return transferPickOwnership([pickId], Number(fromTeamId), Number(toTeamId)).length === 1;
 }
 
 function ensureTeamDepthChart(teamId, context = {}) {
@@ -4109,13 +4214,13 @@ async function handleAdvanceWeek(payload, id, operationScope = null) {
 
           if (existing) {
             // Optionally improve the offer
-            const improved = improveAIOffer(existing, targetPlayer, aiTeam, allPlayers, allPicks, blockSeason, blockWeek, seed);
+            const improved = improveAIOffer(existing, targetPlayer, aiTeam, allPlayers, allPicks, blockSeason, blockWeek, seed, { pickTradability: currentPickTradabilityContext(blockMeta) });
             if (improved) {
               const idx = liveOffers.indexOf(existing);
               liveOffers[idx] = improved;
             }
           } else {
-            const offer = buildAITradeOffer(targetPlayer, aiTeam, allPlayers, allPicks, blockSeason, blockWeek, seed);
+            const offer = buildAITradeOffer(targetPlayer, aiTeam, allPlayers, allPicks, blockSeason, blockWeek, seed, { pickTradability: currentPickTradabilityContext(blockMeta) });
             if (offer) newOffers.push(offer);
           }
         }
@@ -4170,13 +4275,20 @@ async function handleAdvanceWeek(payload, id, operationScope = null) {
       try {
         const ai2aiTeams   = cache.getAllTeams();
         const ai2aiRosters = cache.getAllPlayers();
-        const ai2aiPicks   = ai2aiTeams.flatMap(t => Array.isArray(t.picks) ? t.picks : []);
+        // Only tradable picks (not spent, not a past season) are candidates.
+        const ai2aiPickCtx = currentPickTradabilityContext();
+        const ai2aiPicks   = ai2aiTeams.flatMap(t => filterTradablePicks(t.picks, ai2aiPickCtx));
         const ai2aiSeason  = Number(meta.currentSeasonId ?? meta.season ?? 0);
         const ai2aiSeed    = ((ai2aiSeason * 10007 + week * 997) >>> 0);
 
-        const executedTrades = runWeeklyAIToAITrading(ai2aiTeams, ai2aiRosters, ai2aiPicks, ai2aiSeason, week, ai2aiSeed);
+        const executedTrades = runWeeklyAIToAITrading(ai2aiTeams, ai2aiRosters, ai2aiPicks, ai2aiSeason, week, ai2aiSeed, { pickTradability: ai2aiPickCtx });
 
         for (const trade of executedTrades) {
+          // A pick named by stale legacy ownership fields that team A does not
+          // actually hold (or that is no longer tradable) would otherwise be
+          // "paid" but never moved: skip the whole trade instead.
+          const ai2aiPickIds = (trade.offeredPicks ?? []).map((pk) => pk?.id).filter((pid) => pid != null);
+          if (!allPicksOnTeam(trade.teamAId, ai2aiPickIds, ai2aiPickCtx)) continue;
           // Move player from B to A
           const player = cache.getPlayer(trade.playerId);
           if (player) {
@@ -9379,6 +9491,9 @@ function evaluateTradeLegality({ fromTeamId, toTeamId, offering = {}, receiving 
     return { ok: false, reason: 'Trade blocked: missing, duplicate or incorrectly owned player.' };
   }
 
+  const pickLegality = evaluateTradePickLegality({ fromTeamId, toTeamId, offering, receiving });
+  if (!pickLegality.ok) return { ok: false, reason: pickLegality.reason, code: pickLegality.code, pickId: pickLegality.pickId };
+
   const fromProjectedCap = (fromTeam?.capUsed ?? 0) - capHitOf(offering.playerIds) + capHitOf(receiving.playerIds);
   const toProjectedCap = (toTeam?.capUsed ?? 0) - capHitOf(receiving.playerIds) + capHitOf(offering.playerIds);
   if (fromProjectedCap > hardCap) return { ok: false, reason: `Trade blocked: ${fromTeam.name} would exceed the $${hardCap}M hard cap.` };
@@ -9413,6 +9528,14 @@ async function handleTradeOffer({ fromTeamId, toTeamId, offering, receiving }, i
     }, id);
     return;
   }
+  // Draft picks are checked before any valuation: a spent, past-season,
+  // non-owned or repeated pick fails at once with its own reason rather than
+  // surfacing as a "value" rejection.
+  const pickLegality = evaluateTradePickLegality({ fromTeamId, toTeamId, offering, receiving });
+  if (!pickLegality.ok) {
+    post(toUI.TRADE_RESPONSE, { accepted: false, rejectionType: 'invalid_pick', reason: pickLegality.reason, pickId: pickLegality.pickId }, id);
+    return;
+  }
   const week = Number(meta?.currentWeek ?? 1);
   const diff = meta.difficulty || 'Normal';
   const isDraftDay = meta?.phase === 'draft';
@@ -9441,8 +9564,8 @@ async function handleTradeOffer({ fromTeamId, toTeamId, offering, receiving }, i
     depthNeedsMap: aiDepthNeeds,
     effectiveIncomingCapRoom: Number(to?.capRoom ?? 0) + capHitOf(receiving?.playerIds ?? []),
   };
-  const offerVal    = calcAssetBundleValue(offering, valuationContext);
-  const receiveVal  = calcAssetBundleValue(receiving, valuationContext);
+  const offerVal    = calcAssetBundleValue(offering, valuationContext, fromTeamId);
+  const receiveVal  = calcAssetBundleValue(receiving, valuationContext, toTeamId);
   const receivingPlayers = (receiving?.playerIds ?? []).map((pid) => cache.getPlayer(canonicalIdKey(pid))).filter(Boolean);
   const playerAvailability = receivingPlayers.map((p) => ({
     player: p,
@@ -9630,6 +9753,7 @@ async function executeAcceptedTrade({ fromTeamId, toTeamId, offering, receiving 
   const originalPlayers = [...(offering?.playerIds ?? []), ...(receiving?.playerIds ?? [])]
     .map(pid => structuredClone(cache.getPlayer(canonicalIdKey(pid))));
   const originalTeams = [fromTeamId, toTeamId].map(tid => structuredClone(cache.getTeam(Number(tid))));
+  const originalDraftState = cache.getMeta()?.draftState ? structuredClone(cache.getMeta().draftState) : null;
   try {
     // Trading away a player accelerates his remaining signing-bonus proration onto
     // the team that gives him up (just like a release). The acquiring team picks up
@@ -9651,6 +9775,17 @@ async function executeAcceptedTrade({ fromTeamId, toTeamId, offering, receiving 
     if (!allPlayersOnTeam(toTeamId, offering?.playerIds) || !allPlayersOnTeam(fromTeamId, receiving?.playerIds)) {
       throw new Error('Trade failed: required roster mutations did not complete.');
     }
+    // Picks move inside the rollback scope. transferPickOwnership also moves
+    // the board slot of an unmade current-draft pick (syncActiveDraftSlotOwners),
+    // so the inventory and the active draft board stay in step; each record
+    // moves exactly once.
+    const offeringPickIds = (offering?.pickIds ?? []).map(String);
+    const receivingPickIds = (receiving?.pickIds ?? []).map(String);
+    const movedOut = transferPickOwnership(offeringPickIds, Number(fromTeamId), Number(toTeamId));
+    const movedIn = transferPickOwnership(receivingPickIds, Number(toTeamId), Number(fromTeamId));
+    if (movedOut.length !== offeringPickIds.length || movedIn.length !== receivingPickIds.length) {
+      throw new Error('Trade failed: a draft pick in the package could not be transferred.');
+    }
     recalculateTeamCap(Number(fromTeamId));
     recalculateTeamCap(Number(toTeamId));
     // Rosters just changed on both sides — invalidate/recalculate cached scheme fits.
@@ -9663,10 +9798,9 @@ async function executeAcceptedTrade({ fromTeamId, toTeamId, offering, receiving 
   } catch (error) {
     for (const player of originalPlayers) cache.updatePlayer(player.id, player);
     for (const team of originalTeams) cache.updateTeam(team.id, team);
+    if (originalDraftState) cache.setMeta({ draftState: originalDraftState });
     throw error;
   }
-  transferPickOwnership(offering?.pickIds ?? [], Number(fromTeamId), Number(toTeamId));
-  transferPickOwnership(receiving?.pickIds ?? [], Number(toTeamId), Number(fromTeamId));
 
   const latestMeta = ensureDynastyMeta(cache.getMeta());
   const tradeRecord = {
@@ -9844,6 +9978,16 @@ async function handleCounterIncomingTrade({ offerId, offering, receiving }, id) 
     playerIds: Array.isArray(receiving?.playerIds) ? receiving.playerIds : [],
     pickIds: Array.isArray(receiving?.pickIds) ? receiving.pickIds : [],
   };
+  const counterPickLegality = evaluateTradePickLegality({
+    fromTeamId: Number(latestMeta?.userTeamId),
+    toTeamId: Number(offer.offeringTeamId),
+    offering: userBundle,
+    receiving: aiBundle,
+  });
+  if (!counterPickLegality.ok) {
+    post(toUI.TRADE_RESPONSE, { accepted: false, counterStatus: 'invalid', rejectionType: 'invalid_pick', reason: counterPickLegality.reason, pickId: counterPickLegality.pickId }, id);
+    return;
+  }
 
   const counterAiRoster = cache.getPlayersByTeam(Number(offer.offeringTeamId));
   const counterAiPosture = classifyTeamStrategicPosture(
@@ -9860,8 +10004,8 @@ async function handleCounterIncomingTrade({ offerId, offering, receiving }, id) 
     depthNeedsMap: counterAiDepthNeeds,
     effectiveIncomingCapRoom: Number(aiTeam?.capRoom ?? 0) + capHitOf(aiBundle?.playerIds ?? []),
   };
-  const aiReceivesValue = calcAssetBundleValue(userBundle, counterValuationContext);
-  const aiGivesValue = calcAssetBundleValue(aiBundle, counterValuationContext);
+  const aiReceivesValue = calcAssetBundleValue(userBundle, counterValuationContext, Number(latestMeta?.userTeamId));
+  const aiGivesValue = calcAssetBundleValue(aiBundle, counterValuationContext, Number(offer.offeringTeamId));
   const response = evaluateCounterOffer({
     aiTeam,
     userTeam,
@@ -10628,6 +10772,8 @@ function buildDraftStateView() {
         : null,
       isCompensatory: !!pk?.isCompensatory,
       compensatoryForName: pk?.compensatoryForName ?? null,
+      // The league inventory record behind the slot (what a trade moves).
+      inventoryPickId: pk?.inventoryPickId ?? (pk?.isCompensatory ? pk?.id : null) ?? null,
       isUser:     pk.teamId === userTeamId,
     };
   });
@@ -10649,6 +10795,7 @@ function buildDraftStateView() {
         : null,
       isCompensatory: !!currentPick?.isCompensatory,
       compensatoryForName: currentPick?.compensatoryForName ?? null,
+      inventoryPickId: currentPick?.inventoryPickId ?? (currentPick?.isCompensatory ? currentPick?.id : null) ?? null,
       isUser:     currentPick.teamId === userTeamId,
     };
   }
@@ -11373,13 +11520,24 @@ async function handleCounterTradeOffer({ offerId, counterPlayers, counterPicks }
     pickIds:   (offer.offerPicks   ?? []).map(p => String(p.id)),
   };
 
+  const blockCounterPickLegality = evaluateTradePickLegality({
+    fromTeamId: userTeamId,
+    toTeamId: aiTeamId,
+    offering: userBundle,
+    receiving: aiBundle,
+  });
+  if (!blockCounterPickLegality.ok) {
+    post(toUI.TRADE_RESPONSE, { accepted: false, rejectionType: 'invalid_pick', reason: blockCounterPickLegality.reason, pickId: blockCounterPickLegality.pickId }, id);
+    return;
+  }
+
   // Pre-compute values for the pure evaluator
   const valContext = {
     week:          Number(latestMeta?.currentWeek ?? 1),
     currentSeason: latestMeta?.year ?? latestMeta?.currentSeasonId ?? 0,
   };
-  const aiReceivesValue = calcAssetBundleValue(userBundle, valContext);
-  const aiGivesValue    = calcAssetBundleValue(aiBundle,   valContext);
+  const aiReceivesValue = calcAssetBundleValue(userBundle, valContext, userTeamId);
+  const aiGivesValue    = calcAssetBundleValue(aiBundle,   valContext, aiTeamId);
 
   const seed   = ((Number(aiTeamId) * 7001 + Number(offer.targetPlayerId) * 3017 + Number(latestMeta?.currentWeek ?? 0)) >>> 0);
   const result = evaluateAIBlockCounterOffer(offer, { aiReceivesValue, aiGivesValue }, aiTeam, seed);
@@ -11420,7 +11578,7 @@ async function handleCounterTradeOffer({ offerId, counterPlayers, counterPicks }
     const targetPlayer = cache.getPlayer(canonicalIdKey(offer.targetPlayerId));
 
     const improved = aiTeam && targetPlayer
-      ? improveAIOffer(offer, targetPlayer, aiTeam, allPlayers, allPicks, season, week, seed)
+      ? improveAIOffer(offer, targetPlayer, aiTeam, allPlayers, allPicks, season, week, seed, { pickTradability: currentPickTradabilityContext(latestMeta) })
       : null;
 
     const updatedOffers = offers.map(o => {
@@ -11923,7 +12081,7 @@ async function handleSimDraftPick(payload = {}, id) {
         teams:       cache.getAllTeams(),
         rosters:     allActivePlayers.filter((p) => p.status !== 'draft_eligible'),
         draftPool:   allActivePlayers.filter((p) => p.status === 'draft_eligible').sort((a, b) => (b.ovr ?? 0) - (a.ovr ?? 0)),
-        futurePicks: cache.getAllDraftPicks(),
+        futurePicks: buildDraftTradeUpFuturePicks(),
       };
       const tuOpportunity = offseasonProfiler.measure('draft.trade-up.evaluate', { pickNumber: Number(pick?.overall ?? currentPickIndex + 1), prospects: tuState.draftPool.length, teams: tuState.teams.length }, () => findDraftTradeUpOpportunity(tuState));
       if (tuOpportunity?.type === 'ai_to_ai') {
@@ -12083,7 +12241,7 @@ async function handleSimDraftPick(payload = {}, id) {
             teams:       cache.getAllTeams(),
             rosters:     allActivePlayers2.filter((p) => p.status !== 'draft_eligible'),
             draftPool:   allActivePlayers2.filter((p) => p.status === 'draft_eligible').sort((a, b) => (b.ovr ?? 0) - (a.ovr ?? 0)),
-            futurePicks: cache.getAllDraftPicks(),
+            futurePicks: buildDraftTradeUpFuturePicks(),
           };
           const tuOpp2 = findDraftTradeUpOpportunity(tuState2);
           if (tuOpp2?.type === 'ai_to_user') {
@@ -12172,19 +12330,29 @@ async function handleAcceptDraftTrade({ proposal }, id) {
 
   // Pick-for-pick swap is the default draft trade structure.
   const userOriginalTeam = currentPick.teamId;
-  currentPick.teamId = aiTeamId;
-  aiOriginalPick.teamId = userOriginalTeam;
-
   const sweetenerRound = Number(proposal?.sweetenerRound ?? 0);
-  if (sweetenerRound > 0) {
-    const extra = picks.find((pk, idx) =>
+  const extra = sweetenerRound > 0
+    ? picks.find((pk, idx) =>
       idx > currentPickIndex &&
       pk.teamId === aiTeamId &&
       !pk.playerId &&
       Number(pk?.round ?? 9) >= sweetenerRound &&
       Number(pk?.overall ?? 0) > Number(aiOriginalPick?.overall ?? 0)
-    );
-    if (extra) extra.teamId = userOriginalTeam;
+    )
+    : null;
+
+  // Each swapped board slot moves with its inventory record (team.picks), once,
+  // so the league inventory and the board never disagree on who owns a pick.
+  const swaps = [
+    { slot: currentPick, from: userOriginalTeam, to: aiTeamId },
+    { slot: aiOriginalPick, from: aiTeamId, to: userOriginalTeam },
+    ...(extra ? [{ slot: extra, from: aiTeamId, to: userOriginalTeam }] : []),
+  ];
+  for (const { slot, from, to } of swaps) {
+    moveSlotInventoryRecord(slot, from, to);
+    slot.teamId = to;
+    slot.currentOwner = to;
+    slot.isTraded = String(slot.originalTeamId ?? to) !== String(to);
   }
 
   // Persist and flush

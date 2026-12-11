@@ -4,6 +4,11 @@ import {
   TEAM_STRATEGIC_POSTURE,
   classifyTeamStrategicPosture,
 } from './teamStrategicDirection.js';
+import {
+  buildPickTradabilityContext,
+  filterTradablePicks,
+  getPickTradability,
+} from '../draft/pickTradability.js';
 
 const STARTER_COUNTS = Object.freeze({
   QB: 1,
@@ -115,8 +120,20 @@ function pickValue(pick, currentSeason) {
   const round = Math.max(1, Math.min(7, num(pick?.round, 7)));
   const base = { 1: 320, 2: 210, 3: 135, 4: 85, 5: 52, 6: 30, 7: 18 }[round] ?? 18;
   const season = num(pick?.season ?? pick?.year, currentSeason);
-  const yearsOut = Math.max(0, season - num(currentSeason, season));
-  return Math.round(base * Math.pow(0.86, yearsOut));
+  const rawYearsOut = season - num(currentSeason, season);
+  // A pick from a draft that has already happened can never become a selection.
+  if (rawYearsOut < 0) return 0;
+  return Math.round(base * Math.pow(0.86, rawYearsOut));
+}
+
+/**
+ * The pick tradability context for a block/offer pass: the caller's own
+ * (built from meta, so it sees an active draft board) or, for pure callers
+ * that only know a season number, one for that league year.
+ */
+function pickTradabilityFor(context = {}) {
+  if (context?.pickTradability) return context.pickTradability;
+  return buildPickTradabilityContext(null, { currentYear: context?.currentSeason ?? context?.year ?? null });
 }
 
 function isInjured(player) {
@@ -324,7 +341,8 @@ export function generateAITradeBlock(team, roster, context = {}, options = {}) {
     });
   }
 
-  const picks = Array.isArray(team?.picks) ? team.picks : [];
+  // Spent / past-season picks never reach the block.
+  const picks = filterTradablePicks(team?.picks, pickTradabilityFor(context));
   for (const pick of picks) {
     if (!pick || pick.id == null || !isTeamPick(pick, team.id)) continue;
     const reason = classifyTradeBlockReason({ assetType: 'pick', pick }, team, roster, sharedContext, cfg);
@@ -403,8 +421,9 @@ function selectUserAssetForAI(aiTeam, aiRoster, userCandidates, context) {
   }) ?? userCandidates[0] ?? null;
 }
 
-function pickSweetenerForTeam(team, currentSeason, targetGap) {
-  const picks = (Array.isArray(team?.picks) ? team.picks : [])
+function pickSweetenerForTeam(team, currentSeason, targetGap, pickTradability = null) {
+  const ctx = pickTradability ?? pickTradabilityFor({ currentSeason });
+  const picks = filterTradablePicks(team?.picks, ctx)
     .filter((pick) => pick?.id != null && isTeamPick(pick, team?.id) && num(pick?.round, 8) >= 3)
     .sort((a, b) => {
       const valueDiff = pickValue(a, currentSeason) - pickValue(b, currentSeason);
@@ -501,12 +520,21 @@ export function pruneStaleInboundOffers(offers = [], leagueState = {}, userTeamI
 
   const teamsById = new Map((Array.isArray(teams) ? teams : []).map((team) => [Number(team?.id), team]));
   const playersById = new Map((Array.isArray(players) ? players : []).map((player) => [Number(player?.id), player]));
+  // pickId → { pick, holder }: the team whose inventory holds the record owns it.
   const picksById = new Map();
   for (const team of teamsById.values()) {
     for (const pick of Array.isArray(team?.picks) ? team.picks : []) {
-      if (pick?.id != null) picksById.set(String(pick.id), pick);
+      if (pick?.id != null && !picksById.has(String(pick.id))) picksById.set(String(pick.id), { pick, holder: Number(team?.id) });
     }
   }
+  const pickCtx = options?.pickTradability
+    ?? buildPickTradabilityContext(meta, { currentYear: meta?.year ?? meta?.season ?? null });
+  // A pick that no longer exists, is held by another team, or is spent /
+  // past-season makes the whole offer stale.
+  const pickStillValid = (id, teamId) => {
+    const entry = picksById.get(String(id));
+    return !!entry && entry.holder === teamId && getPickTradability(entry.pick, pickCtx).tradable;
+  };
 
   const keep = [];
   const seenIds = new Set();
@@ -525,8 +553,8 @@ export function pruneStaleInboundOffers(offers = [], leagueState = {}, userTeamI
 
     const aiPlayersValid = (offer?.offering?.playerIds ?? []).every((id) => Number(playersById.get(Number(id))?.teamId) === aiTeamId);
     const userPlayersValid = (offer?.receiving?.playerIds ?? []).every((id) => Number(playersById.get(Number(id))?.teamId) === userId);
-    const aiPicksValid = (offer?.offering?.pickIds ?? []).every((id) => Number(picksById.get(String(id))?.currentOwner ?? aiTeamId) === aiTeamId);
-    const userPicksValid = (offer?.receiving?.pickIds ?? []).every((id) => Number(picksById.get(String(id))?.currentOwner ?? userId) === userId);
+    const aiPicksValid = (offer?.offering?.pickIds ?? []).every((id) => pickStillValid(id, aiTeamId));
+    const userPicksValid = (offer?.receiving?.pickIds ?? []).every((id) => pickStillValid(id, userId));
     if (!aiPlayersValid || !userPlayersValid || !aiPicksValid || !userPicksValid) continue;
 
     const signature = offer.signature ?? buildOfferSignature(offer);
@@ -571,7 +599,8 @@ export function generateInboundOffersToUser(leagueState = {}, userTeamId, option
   if (!userTeam) return [];
 
   const currentSeason = num(meta?.year ?? meta?.season, season);
-  const context = { userTeamId: userId, currentSeason, year: currentSeason, week, phase };
+  const pickTradability = buildPickTradabilityContext(meta, meta?.year != null ? {} : { currentYear: currentSeason });
+  const context = { userTeamId: userId, currentSeason, year: currentSeason, week, phase, pickTradability };
   const userRoster = rosterForTeam(players, userId);
   const userCandidates = buildUserRequestCandidates(userTeam, userRoster, context, cfg);
   if (userCandidates.length === 0) return [];
@@ -604,7 +633,7 @@ export function generateInboundOffersToUser(leagueState = {}, userTeamId, option
       const userValue = userAsset.value ?? playerValue(userAsset.player);
       let adjustedAiAsset = aiAsset;
       if (aiValue < userValue * 0.82) {
-        const sweetener = pickSweetenerForTeam(aiTeam, currentSeason, userValue - aiValue);
+        const sweetener = pickSweetenerForTeam(aiTeam, currentSeason, userValue - aiValue, pickTradability);
         if (!sweetener) continue;
         adjustedAiAsset = {
           ...aiAsset,

@@ -69,6 +69,19 @@ function getTeamDraftPicks(team = {}, league = {}) {
   const all = Array.isArray(league?.draftPicks) ? league.draftPicks : [];
   return all.filter((pick) => Number(pick?.ownerTeamId ?? pick?.teamId ?? pick?.tid) === Number(team?.id));
 }
+
+/**
+ * Only picks a trade can still use become chips: the worker's `tradable` flag
+ * (false for spent / past-season / off-board picks) and, when the league year
+ * is known, nothing from a draft that has already happened.
+ */
+function isTradablePickChipSource(pick = {}, currentSeason = null) {
+  if (pick?.tradable === false) return false;
+  const season = Number(pick?.season ?? pick?.year);
+  const current = currentSeason == null ? NaN : Number(currentSeason);
+  if (Number.isFinite(season) && Number.isFinite(current) && season < current) return false;
+  return true;
+}
 function classifyPickTier(valueScore = 0) {
   if (valueScore >= 170) return 'premium';
   if (valueScore >= 130) return 'starter';
@@ -354,6 +367,7 @@ export function buildTradeFinderAnalysis({ userTeam, league = {}, teams = [], us
   const targetNeeds = Object.values(buildNeedMap(userRoster, footballConfig, userRosterByPosition)).sort((a, b) => b.needScore - a.needScore).slice(0, 6);
   const { userSurplus, chipPool, nonStarterIds } = buildUserSurplus(userRoster, footballConfig, userRosterByPosition);
   const userPickChips = getTeamDraftPicks(userTeam, league).reduce((acc, p) => {
+    if (!isTradablePickChipSource(p, currentSeason)) return acc;
     const chip = buildDraftPickChip(p, userTeamId, currentSeason);
     if (chip?.pickId) acc.push(chip);
     return acc;

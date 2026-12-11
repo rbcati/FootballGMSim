@@ -12,6 +12,7 @@
 
 import { getAssetValue } from './assetValuation.js';
 import { applyTradePersonaModifier } from '../ai/frontOfficePersonaEngine.js';
+import { filterTradablePicks } from '../draft/pickTradability.js';
 
 // ── Constants ──────────────────────────────────────────────────────────────────
 
@@ -173,10 +174,15 @@ export function findStarterGap(team, roster, position) {
 
 // ── findTradableAsset ──────────────────────────────────────────────────────────
 
-export function findTradableAsset(team, roster, allPicks, targetPosition, role, seed) {
+export function findTradableAsset(team, roster, allPicks, targetPosition, role, seed, options = {}) {
   const teamId = Number(team?.id);
   const teamRoster = (roster ?? []).filter(p => Number(p?.teamId) === teamId);
-  const teamPicks = (allPicks ?? []).filter(pk => Number(pk?.currentTeamId ?? pk?.teamId ?? -1) === teamId);
+  // Untradable picks (spent, past season, not on the active board) never
+  // become candidates; the rest are valued against the league year.
+  const pickTradability = options?.pickTradability ?? null;
+  const pickPool = pickTradability ? filterTradablePicks(allPicks, pickTradability) : (allPicks ?? []);
+  const teamPicks = pickPool.filter(pk => Number(pk?.currentTeamId ?? pk?.teamId ?? -1) === teamId);
+  const pickValueContext = { currentSeason: pickTradability?.currentYear ?? null, pickTradability };
 
   if (role === 'contender') {
     // Contender sends picks or depth (OVR 60–72, not a starter at a position of need)
@@ -184,7 +190,9 @@ export function findTradableAsset(team, roster, allPicks, targetPosition, role, 
       const ovr = Number(p?.ovr ?? 0);
       return ovr >= 60 && ovr <= 72;
     });
-    const pickValues = teamPicks.map(pk => ({ player: null, type: 'pick', value: getAssetValue(pk, null, {}), pick: pk }));
+    const pickValues = teamPicks
+      .map(pk => ({ player: null, type: 'pick', value: getAssetValue(pk, null, pickValueContext), pick: pk }))
+      .filter(row => row.value > 0);
     const playerValues = depthPlayers.map(p => ({ player: p, type: 'player', value: getAssetValue(p, null, {}) }));
     const candidates = [...pickValues, ...playerValues].sort((a, b) => b.value - a.value);
     return candidates[0] ?? null;
@@ -236,7 +244,7 @@ export function validateTradeBalance(contenderGives, contenderReceives, rebuilde
 
 // ── attemptAIToAITrade ─────────────────────────────────────────────────────────
 
-export function attemptAIToAITrade(allTeams, allRosters, allPicks, season, week, seed, usedPairs = new Set()) {
+export function attemptAIToAITrade(allTeams, allRosters, allPicks, season, week, seed, usedPairs = new Set(), options = {}) {
   const startTime = Date.now();
   const evalBudgetMs = isDeadlineWindow(week) ? DEADLINE_CONFIG.max_eval_ms_deadline : MAX_EVAL_DURATION_MS;
 
@@ -271,12 +279,12 @@ export function attemptAIToAITrade(allTeams, allRosters, allPicks, season, week,
   // Find Team B's tradable asset at that position
   const rosterB = (allRosters ?? []).filter(p => Number(p?.teamId) === Number(teamB.id));
   lcgSeed = lcgStep(lcgSeed);
-  const rebuilderAsset = findTradableAsset(teamB, rosterB, allPicks, targetPosition, 'rebuilder', lcgSeed);
+  const rebuilderAsset = findTradableAsset(teamB, rosterB, allPicks, targetPosition, 'rebuilder', lcgSeed, options);
   if (!rebuilderAsset || rebuilderAsset.type !== 'player') return null;
 
   // Find Team A's tradable asset (picks/depth to send)
   lcgSeed = lcgStep(lcgSeed);
-  const contenderAsset = findTradableAsset(teamA, rosterA, allPicks, targetPosition, 'contender', lcgSeed);
+  const contenderAsset = findTradableAsset(teamA, rosterA, allPicks, targetPosition, 'contender', lcgSeed, options);
   if (!contenderAsset) return null;
 
   // Cap check
@@ -329,7 +337,7 @@ export function attemptAIToAITrade(allTeams, allRosters, allPicks, season, week,
 
 // ── runWeeklyAIToAITrading ─────────────────────────────────────────────────────
 
-export function runWeeklyAIToAITrading(allTeams, allRosters, allPicks, season, week, seed) {
+export function runWeeklyAIToAITrading(allTeams, allRosters, allPicks, season, week, seed, options = {}) {
   if (!isTradeWindowOpen(week)) return [];
 
   const startTime = Date.now();
@@ -345,7 +353,7 @@ export function runWeeklyAIToAITrading(allTeams, allRosters, allPicks, season, w
     if (elapsed > evalBudgetMs * maxAttempts) break;
 
     const attemptSeed = (seed + i * 7919) >>> 0;
-    const trade = attemptAIToAITrade(allTeams, allRosters, allPicks, season, week, attemptSeed, usedPairs);
+    const trade = attemptAIToAITrade(allTeams, allRosters, allPicks, season, week, attemptSeed, usedPairs, options);
     if (!trade) continue;
 
     const pairKey = `${Math.min(trade.teamAId, trade.teamBId)}_${Math.max(trade.teamAId, trade.teamBId)}`;
