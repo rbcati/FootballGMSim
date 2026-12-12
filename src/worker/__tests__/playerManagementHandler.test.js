@@ -77,3 +77,28 @@ describe('handleUpdatePlayerManagement extensionDecision persistence', () => {
     expect(guardBody.includes('return;')).toBe(true);
   });
 });
+
+// PR D: intent-only management updates can never record a recommitment
+// (extended / tagged / franchise_tagged / rfa_tendered). Those make contract
+// expiry skip the decrement, so they are written only by the handlers that
+// commit the new contract. The behavior itself is covered end to end in
+// tests/integration/rookieScalePr4.worker.test.js.
+describe('handleUpdatePlayerManagement rejects RECOMMITTED_DECISIONS', () => {
+  const fn = extractFunction(workerSource, 'handleUpdatePlayerManagement');
+
+  it('rejects every RECOMMITTED decision with an ERROR before building the patch', () => {
+    const guardIdx = fn.indexOf("RECOMMITTED_DECISIONS.has(updates.extensionDecision)");
+    const patchIdx = fn.indexOf('const patch = {}');
+    expect(guardIdx).toBeGreaterThan(-1);
+    expect(guardIdx).toBeLessThan(patchIdx);
+    const guardBody = fn.slice(guardIdx, patchIdx);
+    expect(guardBody.includes('post(toUI.ERROR')).toBe(true);
+    expect(guardBody.includes('return;')).toBe(true);
+  });
+
+  it('the allowlist keeps only intent values', () => {
+    const validSet = fn.match(/validExtensionDecisions = new Set\(\[([^\]]*)\]\)/);
+    for (const keep of ["'pending'", "'deferred'", "'let_walk'"]) expect(validSet[1]).toContain(keep);
+    for (const drop of ["'extended'", "'tagged'", "'franchise_tagged'", "'rfa_tendered'"]) expect(validSet[1]).not.toContain(drop);
+  });
+});

@@ -56,6 +56,16 @@ export const ROOKIE_UNLOCK_YEAR_INDEX = Object.freeze({ drafted: 2, undrafted: 1
 
 export const ROOKIE_LOCKOUT_CODE = 'ROOKIE_LOCKOUT';
 
+/**
+ * Phase used by the lockout check. Older saves rest in the legacy 'offseason'
+ * phase for the re-signing window (handleAdvanceOffseason still accepts it),
+ * so it is read as 'offseason_resign'. Every other value is returned
+ * unchanged; ROOKIE_UNLOCK_PHASES itself stays explicit.
+ */
+export function normalizeLockoutPhase(phase) {
+  return phase === 'offseason' ? 'offseason_resign' : phase;
+}
+
 function contractOf(playerOrContract) {
   if (!playerOrContract || typeof playerOrContract !== 'object') return null;
   if (playerOrContract.contract && typeof playerOrContract.contract === 'object') return playerOrContract.contract;
@@ -67,7 +77,8 @@ function contractOf(playerOrContract) {
  * Lockout detail for a player (or a bare contract) in a phase.
  * @returns {{ locked: boolean, code: string|null, reason: string, rookieContractType?: string, index?: number, unlockIndex?: number }}
  */
-export function getRookieLockoutDetail(playerOrContract, { phase } = {}) {
+export function getRookieLockoutDetail(playerOrContract, { phase: rawPhase } = {}) {
+  const phase = normalizeLockoutPhase(rawPhase);
   const contract = contractOf(playerOrContract);
   const type = contract?.rookieContractType;
   if (type == null) return { locked: false, code: null, reason: 'not_rookie_contract' };
@@ -104,6 +115,29 @@ export function describeRookieLockout(detail, playerName = 'This player') {
   }
   const season = detail.rookieContractType === 'undrafted' ? 'second' : 'third';
   return `${playerName} is on a rookie contract: no extension, renegotiation or restructure until after his ${season} regular season.`;
+}
+
+/**
+ * Rookie-lockout view for UI and worker surfaces.
+ *
+ * `canExtend` and `canRestructure` only mean "not blocked by the rookie
+ * lockout". They do NOT replace the other eligibility checks: a restructure
+ * still needs restructureEngine.canRestructure() (years left, restructure
+ * count, base salary, dead-cap threshold) and an extension still goes through
+ * the worker's evaluateExtensionTerms (demand, agent, cap room).
+ *
+ * @returns {{ canExtend: boolean, canRestructure: boolean, locked: boolean, detail: object, message: string|null }}
+ */
+export function getRookieRenegotiationEligibility(player, { phase } = {}) {
+  const detail = getRookieLockoutDetail(player, { phase });
+  const message = describeRookieLockout(detail, player?.name ?? 'This player');
+  return {
+    canExtend: !detail.locked,
+    canRestructure: !detail.locked,
+    locked: detail.locked,
+    detail,
+    message,
+  };
 }
 
 /**

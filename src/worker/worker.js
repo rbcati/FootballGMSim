@@ -113,7 +113,7 @@ import {
 } from '../core/contract-market.js';
 import { getTeamContextForNegotiation } from '../core/teamContext/negotiationContext.js';
 import { evaluateContractOffer } from '../core/contracts/negotiation.js';
-import { planContractExpiry } from '../core/contracts/contractExpiry.js';
+import { planContractExpiry, RECOMMITTED_DECISIONS } from '../core/contracts/contractExpiry.js';
 import { buildNextPlayoffRound, resolveSuperBowlResult, PlayoffBracketError, PLAYOFF_WEEKS } from '../core/playoffs/playoffBracket.js';
 import {
   hydratePlayerAgent,
@@ -379,7 +379,7 @@ import {
   applyPositionalNeedModifiers,
 } from '../core/trades/tradePositionalNeeds.js';
 import { applyContractCapBurdenModifiers } from '../core/trades/tradeFinancialModifiers.js';
-import { signedContractWithLength, stripRookieSchedule, getContractSchedule } from '../core/contracts/contractYears.js';
+import { signedContractWithLength, stripRookieSchedule, getContractSchedule, contractRemainingYears } from '../core/contracts/contractYears.js';
 import { captureRosterIdentity, buildDepartureLedger, formatDispositionNotice, playerRemainingYears } from '../core/roster/rosterDispositions.js';
 import {
   serializeLeagueDelta,
@@ -1145,6 +1145,26 @@ function buildTeamContractSnapshot(teamId) {
 let meta = getSafeMeta();
 
 /**
+ * Attach the rookie-lockout state to a serialized contract. Computed from the
+ * RAW player contract and the authoritative meta.phase, never from the
+ * normalized view contract (normalizeContractDetails clamps years into
+ * [1, yearsTotal], which would turn an invalid years:0 contract into a valid
+ * index). `viewPhase` is the phase the UI receives in the same view state
+ * (meta.phase ?? 'regular'), so a UI surface can tell whether this detail
+ * matches the phase it is rendering.
+ */
+function withRookieLockout(serializedContract, rawPlayer, meta) {
+  if (!serializedContract || typeof serializedContract !== 'object') return serializedContract;
+  return {
+    ...serializedContract,
+    rookieLockout: {
+      ...getRookieLockoutDetail(rawPlayer, { phase: meta?.phase }),
+      viewPhase: meta?.phase ?? 'regular',
+    },
+  };
+}
+
+/**
  * Build the minimal "view state" slice the UI needs to render the current screen.
  * NEVER includes per-game stat arrays or historical data.
  */
@@ -1167,6 +1187,13 @@ function buildViewState() {
     )).map((player) => player && typeof player === 'object' ? ({
       ...player,
       depthChart: player.depthChart ? { ...player.depthChart } : player.depthChart,
+      // Only rookie-typed contracts get a new contract object: every other
+      // contract keeps its cache reference, so the STATE_UPDATE delta's
+      // reference check still skips re-serializing it (a veteran or legacy
+      // contract is never locked; the UI helper computes that locally).
+      contract: player.contract?.rookieContractType != null
+        ? withRookieLockout(player.contract, player, meta)
+        : player.contract,
     }) : player);
     // Readout-only clones: never write corrected fit into simulation/valuation data.
     const displayFits = new Map(computeTeamSchemeFits(roster,
@@ -2039,6 +2066,7 @@ function validateAndRepairAllTeamDepthCharts(stage = 'pre-sim') {
  * Build a compact player list for a single team roster view.
  */
 function buildRosterView(teamId) {
+  const meta = cache.getMeta();
   const team = cache.getTeam(teamId);
   ensureTeamDepthChart(teamId);
   const players = cache.getPlayersByTeam(teamId);
@@ -2076,8 +2104,9 @@ function buildRosterView(teamId) {
     // inside p.contract, but makePlayer() during league init writes those fields
     // directly on the player object (legacy flat format).  Merge both so the UI
     // always receives a properly-shaped contract object.
+    // rookieLockout is computed from the raw p.contract, not the normalized copy.
     const contract = p.contract || p.baseAnnual != null
-      ? normalizeContractDetails(p.contract ?? {}, p)
+      ? withRookieLockout(normalizeContractDetails(p.contract ?? {}, p), p, meta)
       : null;
 
     return {
@@ -6943,8 +6972,22 @@ async function handleApplyFranchiseTag({ playerId, teamId }, id) {
       post(toUI.ERROR, { message: 'Invalid player for franchise tag.' }, id);
       return;
   }
-  if (meta.phase !== 'offseason_resign') {
+  // Legacy saves rest in 'offseason' for the re-signing window.
+  if (meta?.phase !== 'offseason_resign' && meta?.phase !== 'offseason') {
       post(toUI.ERROR, { message: 'Franchise tag can only be applied during re-signing phase.' }, id);
+      return;
+  }
+  // Only an expiring contract (exactly one season left, the one just played)
+  // can be tagged. Fails closed on a missing, zero, negative or non-finite
+  // length. Rookie contracts in their final year (drafted Year 4, undrafted
+  // Year 3) have years === 1 and stay tag-eligible: the rookie renegotiation
+  // lockout is deliberately not consulted here.
+  const remainingYears = contractRemainingYears(player.contract);
+  if (!Number.isFinite(remainingYears) || remainingYears !== 1) {
+      post(toUI.ERROR, {
+        message: `${player.name ?? 'This player'} is not on an expiring contract and cannot be franchise tagged.`,
+        code: 'TAG_NOT_EXPIRING',
+      }, id);
       return;
   }
 
@@ -9062,6 +9105,9 @@ async function handleGetExtensionAsk({ playerId }, id) {
     leverageLabel: extNegCtx.leverageLabel,
     reputationLabel: extNegCtx.reputationLabel,
     feedbackLine: extNegCtx.feedbackLine,
+    // Read-only lock state so the modal can show the rookie lockout before
+    // submission. GET_EXTENSION_QUOTE and EXTEND_CONTRACT stay hard-blocked.
+    rookieLockout: getRookieLockoutDetail(player, { phase: meta?.phase }),
   };
   post(toUI.EXTENSION_ASK, { ask }, id);
 }
@@ -11204,7 +11250,19 @@ async function handleUpdatePlayerManagement({ playerId, teamId, updates = {} }, 
 
   const validTradeStatuses = new Set(['untouchable', 'soft_block', 'available', 'actively_shopping', 'not_available']);
   const validPlanFlags = new Set(['shortlist_extension', 'trade_candidate', 'defer_offseason', 'prioritize_deadline']);
-  const validExtensionDecisions = new Set(['pending', 'deferred', 'let_walk', 'extended', 'tagged']);
+  // Intent only. Decisions that mean "this contract was re-written"
+  // (RECOMMITTED_DECISIONS: extended, tagged, franchise_tagged, rfa_tendered)
+  // are written solely by the handlers that commit the new contract; accepting
+  // them here would make contract expiry skip the decrement for a contract
+  // that was never re-written (and re-lock a rookie next season).
+  if (typeof updates.extensionDecision === 'string' && RECOMMITTED_DECISIONS.has(updates.extensionDecision)) {
+    post(toUI.ERROR, {
+      message: `"${updates.extensionDecision}" can only be recorded by committing the contract action itself.`,
+      code: 'DECISION_REQUIRES_COMMIT',
+    }, id);
+    return;
+  }
+  const validExtensionDecisions = new Set(['pending', 'deferred', 'let_walk']);
 
   const patch = {};
   if (typeof updates.tradeStatus === 'string' && validTradeStatuses.has(updates.tradeStatus)) {
@@ -11312,14 +11370,25 @@ async function handleOfferExtensionToWithdraw({ playerId }, id) {
   if (!player) { post(toUI.ERROR, { message: 'Player not found' }, id); return; }
   if (!player.tradeRequest) { post(toUI.ERROR, { message: 'No active trade request' }, id); return; }
 
-  // Extension eligibility: must have <= 2 contract years remaining
-  const yearsLeft = Number(player.contractYearsLeft ?? player.contract?.yearsRemaining ?? 1);
+  const meta   = ensureDynastyMeta(cache.getMeta());
+
+  // ROOKIE_LOCKOUT: a locked rookie contract cannot be extended, so an
+  // extension offer cannot settle his trade request. Checked before any
+  // morale or trade-request change.
+  const rookieLock = getRookieLockoutDetail(player, { phase: meta?.phase });
+  if (rookieLock.locked) {
+    post(toUI.ERROR, { message: describeRookieLockout(rookieLock, player?.name ?? 'This player'), code: ROOKIE_LOCKOUT_CODE }, id);
+    return;
+  }
+
+  // Extension eligibility: must have <= 2 contract years remaining.
+  // contract.years is the authority; legacy mirrors are fallbacks only.
+  const yearsLeft = Number(player.contract?.years ?? player.contractYearsLeft ?? player.contract?.yearsRemaining ?? 1);
   if (yearsLeft > 2) {
     post(toUI.ERROR, { message: 'Player is not eligible for extension (> 2 years remaining)' }, id);
     return;
   }
 
-  const meta   = ensureDynastyMeta(cache.getMeta());
   const season = meta.currentSeasonId ?? meta.season ?? 0;
   const week   = meta.currentWeek ?? 0;
   const team   = cache.getTeam(player.teamId);

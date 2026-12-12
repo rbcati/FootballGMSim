@@ -13,6 +13,7 @@ import { buildStaffPhilosophySummary } from '../../core/staff/staffPhilosophy.js
 import { buildGameDayReadinessModel } from '../utils/gameDayReadinessModel.js';
 import { getNextUserGame, getPreviousUserGame } from '../utils/userWeeklyGames.js';
 import FranchiseLegacyView from './FranchiseLegacyView.jsx';
+import { getPlayerRookieLockout } from '../utils/rookieLockoutView.js';
 
 export const TEAM_SECTIONS = ['Lineup', 'Overview', 'Roster / Depth', 'Contracts', 'Development', 'Injuries'];
 const CRITICAL_POSITION_MIN = { QB: 2, RB: 3, WR: 5, TE: 3, OL: 8, DL: 8, LB: 6, CB: 5, S: 4, K: 1, P: 1 };
@@ -175,16 +176,30 @@ export default function TeamHub({ league, actions, onOpenGameDetail, onPlayerSel
           </SectionCard>
 
           {tradeRequests.length > 0 && <SectionCard title="Player trade requests" subtitle="Respond to pending player decisions." variant="compact">
-            {tradeRequests.map((request) => <article key={request.playerId} data-testid={`trade-request-alert-${request.playerId}`} className="app-row-stack">
+            {tradeRequests.map((request) => {
+              // ROOKIE_LOCKOUT: a locked rookie cannot be extended, so an
+              // extension offer cannot settle his request (the worker refuses it).
+              const requestPlayer = roster.find((p) => String(p?.id) === String(request.playerId)) ?? null;
+              const rookieLock = getPlayerRookieLockout(requestPlayer ?? { name: request.playerName }, league?.phase);
+              return <article key={request.playerId} data-testid={`trade-request-alert-${request.playerId}`} className="app-row-stack">
               <strong>{request.playerName} · {request.pos} · {request.ovr} OVR</strong>
               <p>Reason: {String(request.reason ?? 'undisclosed').replaceAll('_', ' ')}{request.stonewalledWeeks > 0 ? ` · ${request.stonewalledWeeks} weeks unresolved` : ''}</p>
               {request.stonewalledWeeks >= 4 && <StatusChip label="Locker room morale at risk" tone="warning" />}
               <CtaRow actions={[
                 { label: 'Honor — List on Block', compact: true, disabled: typeof actions?.honorTradeRequest !== 'function', onClick: () => actions?.honorTradeRequest?.(request.playerId) },
-                { label: 'Offer Extension', compact: true, disabled: typeof actions?.offerExtensionToWithdraw !== 'function', onClick: () => actions?.offerExtensionToWithdraw?.(request.playerId) },
+                {
+                  label: 'Offer Extension',
+                  compact: true,
+                  disabled: typeof actions?.offerExtensionToWithdraw !== 'function' || rookieLock.locked,
+                  title: rookieLock.locked ? rookieLock.message ?? undefined : undefined,
+                  testId: `trade-request-offer-extension-${request.playerId}`,
+                  onClick: () => { if (!rookieLock.locked) actions?.offerExtensionToWithdraw?.(request.playerId); },
+                },
                 { label: 'Stonewall', compact: true, disabled: typeof actions?.stonewallTradeRequest !== 'function', onClick: () => actions?.stonewallTradeRequest?.(request.playerId) },
               ]} />
-            </article>)}
+              {rookieLock.locked ? <p data-testid={`trade-request-rookie-lockout-${request.playerId}`} style={{ fontSize: 'var(--text-xs)', color: 'var(--text-muted)' }}>{rookieLock.message}</p> : null}
+            </article>;
+            })}
           </SectionCard>}
 
           <SectionCard title="Position pressure" subtitle="Where your depth chart is currently stressed." variant="compact">

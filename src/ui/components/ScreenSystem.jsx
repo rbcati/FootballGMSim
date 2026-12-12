@@ -158,6 +158,8 @@ export function CtaRow({ actions = [] }) {
           className={`btn ${action.compact ? 'btn-sm' : ''}`}
           onClick={action.onClick}
           disabled={action.disabled}
+          title={action.title}
+          data-testid={action.testId}
         >
           {action.label}
         </button>
