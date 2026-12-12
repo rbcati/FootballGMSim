@@ -14,6 +14,10 @@
  *  4. Rollover + save/reload matrix: Y1 hit, Y2–Y4 projections, then
  *     Y1→Y2, Y2→Y3, Y3→Y4 expiries with a reload after each. Stored team cap
  *     (user and AI) is exact right after expiry, before any free-agent offer.
+ *  5. PR D: OFFER_EXTENSION_TO_WITHDRAW honours the lockout, GET_EXTENSION_ASK
+ *     carries it, APPLY_FRANCHISE_TAG requires years === 1, management intent
+ *     cannot record a recommitment, view-state rookieLockout comes from the
+ *     raw contract, and traded / legacy / legacy-'offseason' cases reload.
  */
 import 'fake-indexeddb/auto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -26,7 +30,9 @@ import {
   getRookieScaleConfig,
   projectRookieSlotCost,
 } from '../../src/core/contracts/rookieScaleConfig.js';
-import { buildUdfaContract } from '../../src/core/contracts/rookieContractRules.js';
+import { buildUdfaContract, getRookieLockoutDetail } from '../../src/core/contracts/rookieContractRules.js';
+import { generateSlottedRookieContract } from '../../src/core/contracts/rookieWageScale.js';
+import { planContractExpiry } from '../../src/core/contracts/contractExpiry.js';
 import { getRestructureSummaryForUI } from '../../src/core/contracts/restructureEngine.js';
 import {
   calculateContractCapHit,
@@ -35,7 +41,7 @@ import {
 } from '../../src/core/contracts/realisticContracts.js';
 
 const payloadOf = (msg) => (msg?.payload?._jsonPayload ? JSON.parse(msg.payload._jsonPayload) : msg?.payload);
-const TERMINAL = new Set([toUI.DRAFT_STATE, toUI.FULL_STATE, toUI.ERROR, toUI.STATE_UPDATE]);
+const TERMINAL = new Set([toUI.DRAFT_STATE, toUI.FULL_STATE, toUI.ERROR, toUI.STATE_UPDATE, toUI.EXTENSION_ASK]);
 const dollars = (m) => Math.round(Number(m) * 1e6);
 const isWholeDollar = (m) => Math.abs(Number(m) * 1e6 - Math.round(Number(m) * 1e6)) < 1e-3;
 
@@ -340,4 +346,231 @@ describe.sequential('PR 4 rookie scale through the worker', () => {
       }
     }
   }, 900000);
+});
+
+// ── PR D: lockout enforcement on the remaining worker paths ─────────────────
+// Replies that can be ERROR go through send() (routed by request id;
+// dispatchWorker rejects on ERROR). Runs after the rollover matrix: the user's real drafted rookie is now in
+// Year 4 (years 1). Other cases use synthetic rookie-scale contracts placed on
+// user-team players, so every lockout year and phase can be exercised.
+describe('PR D: rookie lockout and contract eligibility through the real worker', () => {
+  const LY = 2026;
+  const draftedAt = (index) => {
+    const c = generateSlottedRookieContract(10, LY);
+    return { ...c, years: 4 - index, yearsRemaining: 4 - index, baseAnnual: c.nonProratedSalaryByYear[index] };
+  };
+  const udfaAt = (index) => {
+    const c = buildUdfaContract({ startLeagueYear: LY });
+    return { ...c, years: 3 - index, yearsRemaining: 3 - index, baseAnnual: c.nonProratedSalaryByYear[index] };
+  };
+  // A pool of user-team veterans whose contracts are replaced per case.
+  let pool;
+  let next = 0;
+  const fresh = (contract, extra = {}) => {
+    const p = pool[next++ % pool.length];
+    cache.updatePlayer(p.id, { contract, tradeRequest: null, holdout: null, extensionDecision: null, isTagged: false, ...extra });
+    return cache.getPlayer(p.id);
+  };
+  const setPhase = (phase) => cache.setMeta({ phase });
+
+  beforeAll(() => {
+    pool = cache.getPlayersByTeam(USER)
+      .filter((p) => p.id !== state.userRookieId && p.contract?.rookieContractType == null)
+      .slice(0, 12);
+    expect(pool.length).toBeGreaterThanOrEqual(8);
+  });
+
+  it('OFFER_EXTENSION_TO_WITHDRAW: locked rookie → ROOKIE_LOCKOUT with no morale or trade-request change; unlocked → withdrawn', async () => {
+    const request = { status: 'pending', requestedSeason: 's1', requestedWeek: 3, stonewalledWeeks: 1, reason: 'playing_time' };
+    for (const [label, contract] of [['drafted index 2', draftedAt(2)], ['UDFA index 1', udfaAt(1)]]) {
+      setPhase('regular');
+      const p = fresh(contract, { tradeRequest: request, morale: 41 });
+      const before = JSON.stringify({ tr: p.tradeRequest, m: p.morale, me: p.moraleEvents ?? null });
+      const blocked = await send(toWorker.OFFER_EXTENSION_TO_WITHDRAW, { playerId: p.id });
+      expect(blocked.type, label).toBe(toUI.ERROR);
+      expect(payloadOf(blocked), label).toMatchObject({ code: 'ROOKIE_LOCKOUT' });
+      expect(payloadOf(blocked).message).toMatch(/rookie contract/);
+      const after = cache.getPlayer(p.id);
+      expect(JSON.stringify({ tr: after.tradeRequest, m: after.morale, me: after.moraleEvents ?? null }), label).toBe(before);
+
+      // Same contract once the lockout season is complete (re-signing window).
+      setPhase('offseason_resign');
+      const ok = await send(toWorker.OFFER_EXTENSION_TO_WITHDRAW, { playerId: p.id });
+      expect(ok.type, label).toBe(toUI.STATE_UPDATE);
+      expect(cache.getPlayer(p.id).tradeRequest.status, label).toBe('withdrawn');
+    }
+
+    // Year 1 drafted rookie in the re-signing window is still locked.
+    setPhase('offseason_resign');
+    const y1 = fresh(draftedAt(0), { tradeRequest: request });
+    const y1Res = await send(toWorker.OFFER_EXTENSION_TO_WITHDRAW, { playerId: y1.id });
+    expect(payloadOf(y1Res)).toMatchObject({ code: 'ROOKIE_LOCKOUT' });
+    expect(cache.getPlayer(y1.id).tradeRequest.status).toBe('pending');
+  }, 120000);
+
+  it('OFFER_EXTENSION_TO_WITHDRAW reads contract.years before the stale legacy mirrors', async () => {
+    setPhase('regular');
+    const vet = fresh({ baseAnnual: 6, signingBonus: 0, years: 3, yearsRemaining: 3, yearsTotal: 3 },
+      { tradeRequest: { status: 'pending', reason: 'scheme_fit', stonewalledWeeks: 0 } });
+    cache.updatePlayer(vet.id, { contractYearsLeft: 1 }); // stale mirror, no contract patch → no resync
+    expect(cache.getPlayer(vet.id).contractYearsLeft).toBe(1);
+    const res = await send(toWorker.OFFER_EXTENSION_TO_WITHDRAW, { playerId: vet.id });
+    expect(res.type).toBe(toUI.ERROR);
+    expect(payloadOf(res).message).toMatch(/> 2 years remaining/);
+    expect(cache.getPlayer(vet.id).tradeRequest.status).toBe('pending');
+  }, 60000);
+
+  it('GET_EXTENSION_ASK carries the rookie lockout detail; quote and commit stay hard-blocked', async () => {
+    setPhase('regular');
+    const p = fresh(draftedAt(1));
+    const ask = payloadOf(await send(toWorker.GET_EXTENSION_ASK, { playerId: p.id })).ask;
+    expect(ask.rookieLockout).toMatchObject({ locked: true, code: 'ROOKIE_LOCKOUT', reason: 'before_unlock_season', index: 1, unlockIndex: 2 });
+    const quote = payloadOf(await dispatchWorker(toWorker.GET_EXTENSION_QUOTE, { playerId: p.id, teamId: USER }));
+    expect(quote).toMatchObject({ canCommit: false, blockCode: 'ROOKIE_LOCKOUT' });
+    const ext = payloadOf(await dispatchWorker(toWorker.EXTEND_CONTRACT, { playerId: p.id, teamId: USER, contract: { years: 4, yearsTotal: 4, baseAnnual: 30, signingBonus: 10, guaranteedPct: 0.9 } }));
+    expect(ext).toMatchObject({ status: 'declined', rejectionCode: 'ROOKIE_LOCKOUT' });
+
+    const vet = fresh({ baseAnnual: 6, signingBonus: 0, years: 1, yearsRemaining: 1, yearsTotal: 3 });
+    const vetAsk = payloadOf(await send(toWorker.GET_EXTENSION_ASK, { playerId: vet.id })).ask;
+    expect(vetAsk.rookieLockout).toMatchObject({ locked: false, reason: 'not_rookie_contract' });
+  }, 60000);
+
+  it("APPLY_FRANCHISE_TAG: only years === 1 contracts, in offseason_resign or legacy 'offseason'", async () => {
+    const tag = (id) => send(toWorker.APPLY_FRANCHISE_TAG, { playerId: id, teamId: USER });
+    setPhase('offseason_resign');
+    const refused = [
+      ['drafted Year 1 (years 4)', draftedAt(0)],
+      ['drafted Year 3 (years 2, renegotiation unlocked)', draftedAt(2)],
+      ['UDFA Year 2 (years 2)', udfaAt(1)],
+      ['years 0', { ...draftedAt(3), years: 0, yearsRemaining: 0 }],
+      ['years missing', (() => { const { years, yearsRemaining, ...rest } = draftedAt(3); return rest; })()],
+      ['veteran years 2', { baseAnnual: 9, signingBonus: 0, years: 2, yearsRemaining: 2, yearsTotal: 4 }],
+    ];
+    for (const [label, contract] of refused) {
+      const p = fresh(contract);
+      const before = JSON.stringify(cache.getPlayer(p.id).contract);
+      const res = await tag(p.id);
+      expect(res.type, label).toBe(toUI.ERROR);
+      expect(payloadOf(res), label).toMatchObject({ code: 'TAG_NOT_EXPIRING' });
+      expect(JSON.stringify(cache.getPlayer(p.id).contract), label).toBe(before);
+      expect(cache.getPlayer(p.id).isTagged, label).toBe(false);
+    }
+
+    // Drafted rookie finishing Year 4: the real drafted rookie from the matrix.
+    const real = cache.getPlayer(state.userRookieId);
+    expect(real.contract).toMatchObject({ years: 1, rookieContractType: 'drafted' });
+    const realRes = await tag(real.id);
+    expect(realRes.type, JSON.stringify(payloadOf(realRes))).toBe(toUI.STATE_UPDATE);
+    expect(cache.getPlayer(real.id)).toMatchObject({ isTagged: true, extensionDecision: 'tagged' });
+    expect(cache.getPlayer(real.id).contract).toMatchObject({ years: 1, yearsTotal: 1 });
+
+    // UDFA finishing Year 3, legacy 'offseason' phase.
+    setPhase('offseason');
+    const udfa = fresh(udfaAt(2));
+    const udfaRes = await tag(udfa.id);
+    expect(udfaRes.type, JSON.stringify(payloadOf(udfaRes))).toBe(toUI.STATE_UPDATE);
+    expect(cache.getPlayer(udfa.id)).toMatchObject({ isTagged: true, extensionDecision: 'tagged' });
+
+    // Expiring contract outside the re-signing window: still refused by phase.
+    setPhase('regular');
+    const outOfWindow = fresh(udfaAt(2));
+    const phaseRes = await tag(outOfWindow.id);
+    expect(phaseRes.type).toBe(toUI.ERROR);
+    expect(payloadOf(phaseRes).message).toMatch(/re-signing phase/);
+  }, 180000);
+
+  it('UPDATE_PLAYER_MANAGEMENT rejects every RECOMMITTED decision and keeps let_walk / deferred / null', async () => {
+    setPhase('offseason_resign');
+    const p = fresh(draftedAt(2), { extensionDecision: 'pending' });
+    for (const decision of ['extended', 'tagged', 'franchise_tagged', 'rfa_tendered']) {
+      const res = await send(toWorker.UPDATE_PLAYER_MANAGEMENT, { playerId: p.id, teamId: USER, updates: { extensionDecision: decision } });
+      expect(res.type, decision).toBe(toUI.ERROR);
+      expect(payloadOf(res), decision).toMatchObject({ code: 'DECISION_REQUIRES_COMMIT' });
+      expect(cache.getPlayer(p.id).extensionDecision, decision).toBe('pending');
+    }
+    for (const decision of ['let_walk', 'deferred', null]) {
+      const res = await send(toWorker.UPDATE_PLAYER_MANAGEMENT, { playerId: p.id, teamId: USER, updates: { extensionDecision: decision } });
+      expect(res.type, String(decision)).toBe(toUI.STATE_UPDATE);
+      expect(cache.getPlayer(p.id).extensionDecision, String(decision)).toBe(decision);
+    }
+    // Rejected recommitments cannot freeze the index: one expiry still moves 2 → 3.
+    const current = cache.getPlayer(p.id);
+    expect(getRookieLockoutDetail(current, { phase: 'offseason_resign' }).index).toBe(2);
+    const plan = planContractExpiry([current]);
+    expect(plan.retained).toEqual([]);
+    expect(plan.decrements.map((d) => d.contract.years)).toEqual([1]);
+  }, 120000);
+
+  it('view state: rookieLockout comes from the RAW contract (years 0 stays invalid_year_index), not the clamped view contract', async () => {
+    setPhase('regular');
+    const raw = { ...draftedAt(3), years: 0, yearsRemaining: 0 };
+    const p = fresh(raw);
+    const other = pool.find((x) => x.id !== p.id);
+    // Any STATE_UPDATE carries teams[].roster once a roster contract changed.
+    const res = await send(toWorker.UPDATE_PLAYER_MANAGEMENT, { playerId: other.id, teamId: USER, updates: { extensionDecision: 'deferred' } });
+    expect(res.type).toBe(toUI.STATE_UPDATE);
+    const view = payloadOf(res);
+    const team = (view.teams ?? []).find((t) => Number(t.id) === Number(USER));
+    expect(team, 'user team in the STATE_UPDATE delta').toBeTruthy();
+    const row = team.roster.find((r) => String(r.id) === String(p.id));
+    expect(row.contract.rookieLockout).toMatchObject({ locked: true, code: 'ROOKIE_LOCKOUT', viewPhase: 'regular' });
+    expect(row.contract.rookieLockout.reason).toMatch(/^invalid_year_index/);
+    // The normalized contract would have clamped years to 1 and looked valid.
+    const clamped = normalizeContractDetails(raw, {});
+    expect(clamped.years).toBe(1);
+    expect(getRookieLockoutDetail({ contract: clamped }, { phase: 'regular' }).reason).not.toMatch(/^invalid_year_index/);
+
+    // A veteran contract keeps its shape (no rookieLockout added in view state).
+    const vetRow = team.roster.find((r) => r.contract && r.contract.rookieContractType == null);
+    expect(vetRow.contract.rookieLockout).toBeUndefined();
+  }, 60000);
+
+  it('traded rookie keeps his lockout; legacy rookie without rookieContractType stays unlocked; both survive save/reload', async () => {
+    setPhase('regular');
+    const aiTeamId = state.aiTeamId;
+    const aiPlayer = cache.getPlayersByTeam(aiTeamId).find((x) => x.contract?.rookieContractType == null);
+    cache.updatePlayer(aiPlayer.id, { contract: draftedAt(1), tradeRequest: null });
+    const beforeTrade = getRookieLockoutDetail(cache.getPlayer(aiPlayer.id), { phase: 'regular' });
+    // A trade changes only teamId (trade-logic executeTrade); apply the same patch.
+    cache.updatePlayer(aiPlayer.id, { teamId: USER });
+    const traded = cache.getPlayer(aiPlayer.id);
+    expect(getRookieLockoutDetail(traded, { phase: 'regular' })).toEqual(beforeTrade);
+    expect(payloadOf(await dispatchWorker(toWorker.GET_EXTENSION_QUOTE, { playerId: traded.id, teamId: USER }))).toMatchObject({ blockCode: 'ROOKIE_LOCKOUT' });
+
+    const legacy = fresh({ baseAnnual: 1.1, signingBonus: 0.2, years: 4, yearsRemaining: 4, yearsTotal: 4, rookieScale: true });
+    expect(getRookieLockoutDetail(cache.getPlayer(legacy.id), { phase: 'regular' })).toMatchObject({ locked: false, reason: 'not_rookie_contract' });
+    const legacyQuote = payloadOf(await dispatchWorker(toWorker.GET_EXTENSION_QUOTE, { playerId: legacy.id, teamId: USER }));
+    expect(legacyQuote.blockCode ?? null).not.toBe('ROOKIE_LOCKOUT');
+
+    await dispatchWorker(toWorker.SAVE_NOW);
+    await dispatchWorker(toWorker.LOAD_SAVE, { leagueId });
+    expect(getRookieLockoutDetail(cache.getPlayer(traded.id), { phase: cache.getMeta().phase })).toEqual(beforeTrade);
+    expect(String(cache.getPlayer(traded.id).teamId)).toBe(String(USER));
+    expect(getRookieLockoutDetail(cache.getPlayer(legacy.id), { phase: cache.getMeta().phase }).locked).toBe(false);
+  }, 180000);
+
+  it("legacy save resting in phase 'offseason': drafted index 2 and UDFA index 1 unlock, and the state round-trips a reload", async () => {
+    setPhase('offseason');
+    const drafted = fresh(draftedAt(2));
+    const udfa = fresh(udfaAt(1));
+    const opt = { ...draftedAt(2), fifthYearOptionEligible: true, fifthYearOptionExercised: false };
+    const withOption = fresh(opt);
+    for (const p of [drafted, udfa, withOption]) {
+      const quote = payloadOf(await dispatchWorker(toWorker.GET_EXTENSION_QUOTE, { playerId: p.id, teamId: USER }));
+      expect(quote.blockCode ?? null).not.toBe('ROOKIE_LOCKOUT');
+    }
+    await dispatchWorker(toWorker.SAVE_NOW);
+    const loaded = await dispatchWorker(toWorker.LOAD_SAVE, { leagueId });
+    expect(loaded.type).toBe(toUI.FULL_STATE);
+    expect(cache.getMeta().phase).toBe('offseason');
+    for (const p of [drafted, udfa, withOption]) {
+      expect(getRookieLockoutDetail(cache.getPlayer(p.id), { phase: cache.getMeta().phase }).locked).toBe(false);
+    }
+    // Fifth-year option flags are untouched by the lockout path.
+    expect(cache.getPlayer(withOption.id).contract).toMatchObject({ fifthYearOptionEligible: true, fifthYearOptionExercised: false });
+    // The full view state after reload carries the same unlocked detail.
+    const team = payloadOf(loaded).teams.find((t) => Number(t.id) === Number(USER));
+    const row = team.roster.find((r) => String(r.id) === String(drafted.id));
+    expect(row.contract.rookieLockout).toMatchObject({ locked: false, reason: 'unlocked', viewPhase: 'offseason' });
+  }, 180000);
 });

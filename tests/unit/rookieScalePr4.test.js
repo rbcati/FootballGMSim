@@ -35,8 +35,13 @@ import { getMinimumSalaryDollars } from '../../src/core/contracts/minimumSalary.
 import { getContractStartLeagueYear, getDraftLeagueYear, getSeasonLeagueYear } from '../../src/core/contracts/leagueYear.js';
 import {
   LEAGUE_PHASES,
+  ROOKIE_UNLOCK_PHASES,
   buildUdfaContract,
+  describeRookieLockout,
   getRookieLockoutDetail,
+  getRookieRenegotiationEligibility,
+  isRookieRenegotiationLocked,
+  normalizeLockoutPhase,
   resolveFreeAgentSigning,
 } from '../../src/core/contracts/rookieContractRules.js';
 import { canRestructure } from '../../src/core/contracts/restructureEngine.js';
@@ -283,7 +288,9 @@ describe('ROOKIE_LOCKOUT over the full phase enum', () => {
   const at = (type, yearsTotal, index) => ({
     contract: { ...(type === 'drafted' ? generateSlottedRookieContract(10, 2026) : buildUdfaContract({ startLeagueYear: 2026 })), years: yearsTotal - index, yearsRemaining: yearsTotal - index },
   });
-  const UNLOCK = new Set(['playoffs', 'offseason_resign']);
+  // The legacy 'offseason' phase is the re-signing window in older saves and
+  // is read as 'offseason_resign' (PR D).
+  const UNLOCK = new Set(['playoffs', 'offseason_resign', 'offseason']);
 
   it('drafted contracts: locked before index 2, index 2 unlocks only in playoffs/offseason_resign, index 3 unlocked', () => {
     for (const phase of LEAGUE_PHASES) {
@@ -387,5 +394,123 @@ describe('cap-hit display precision', () => {
     expect(playerCurrentCapHit(rookie).toFixed(capHitDisplayDigits(rookie))).toBe('10.413');
     expect(playerCurrentCapHit(rookie)).toBe(10.412836);
     expect(capHitDisplayDigits({ contract: { baseAnnual: 5, years: 2, yearsTotal: 2 } })).toBe(1);
+  });
+});
+
+// ── PR D: lockout phase normalization, eligibility view, index stability ────
+
+describe('PR D: rookie lockout phase normalization and eligibility', () => {
+  const at = (type, yearsTotal, index, extra = {}) => ({
+    name: 'Rook',
+    contract: {
+      ...(type === 'drafted' ? generateSlottedRookieContract(10, 2026) : buildUdfaContract({ startLeagueYear: 2026 })),
+      years: yearsTotal - index,
+      yearsRemaining: yearsTotal - index,
+      ...extra,
+    },
+  });
+
+  it('ROOKIE_UNLOCK_PHASES stays explicit; only the legacy offseason phase is normalized', () => {
+    expect(ROOKIE_UNLOCK_PHASES).toEqual(['playoffs', 'offseason_resign']);
+    expect(normalizeLockoutPhase('offseason')).toBe('offseason_resign');
+    for (const phase of LEAGUE_PHASES.filter((p) => p !== 'offseason')) expect(normalizeLockoutPhase(phase)).toBe(phase);
+    expect(normalizeLockoutPhase(undefined)).toBeUndefined();
+    expect(normalizeLockoutPhase('progression_complete')).toBe('progression_complete');
+  });
+
+  it("legacy 'offseason' unlocks drafted index 2 and UDFA index 1 exactly like 'offseason_resign'", () => {
+    for (const [type, total, idx] of [['drafted', 4, 2], ['undrafted', 3, 1]]) {
+      const legacy = getRookieLockoutDetail(at(type, total, idx), { phase: 'offseason' });
+      const resign = getRookieLockoutDetail(at(type, total, idx), { phase: 'offseason_resign' });
+      expect(legacy).toEqual(resign);
+      expect(legacy).toMatchObject({ locked: false, reason: 'unlocked', index: idx });
+    }
+    // Earlier years stay locked in the legacy window.
+    expect(getRookieLockoutDetail(at('drafted', 4, 1), { phase: 'offseason' }).reason).toBe('before_unlock_season');
+    expect(getRookieLockoutDetail(at('undrafted', 3, 0), { phase: 'offseason' }).reason).toBe('before_unlock_season');
+  });
+
+  it('fifth-year option flags never change the lockout, and the lockout never changes the flags', () => {
+    for (const phase of LEAGUE_PHASES) {
+      for (let idx = 0; idx < 4; idx += 1) {
+        const plain = at('drafted', 4, idx);
+        const eligibleOpt = at('drafted', 4, idx, { fifthYearOptionEligible: true, fifthYearOptionExercised: false });
+        const exercised = at('drafted', 4, idx, { fifthYearOptionEligible: true, fifthYearOptionExercised: true });
+        const noOpt = at('drafted', 4, idx, { fifthYearOptionEligible: false });
+        const base = getRookieLockoutDetail(plain, { phase });
+        for (const variant of [eligibleOpt, exercised, noOpt]) expect(getRookieLockoutDetail(variant, { phase })).toEqual(base);
+        const before = JSON.stringify(exercised.contract);
+        getRookieRenegotiationEligibility(exercised, { phase });
+        expect(JSON.stringify(exercised.contract)).toBe(before);
+      }
+    }
+    // Drafted Round-1 contracts keep their option eligibility; UDFA deals never have it.
+    expect(generateSlottedRookieContract(10, 2026).fifthYearOptionEligible).toBe(true);
+    expect(buildUdfaContract({ startLeagueYear: 2026 }).fifthYearOptionEligible).toBe(false);
+  });
+
+  it('getRookieRenegotiationEligibility mirrors the lockout detail and message', () => {
+    const locked = getRookieRenegotiationEligibility(at('drafted', 4, 1), { phase: 'regular' });
+    expect(locked).toMatchObject({ canExtend: false, canRestructure: false, locked: true });
+    expect(locked.detail).toEqual(getRookieLockoutDetail(at('drafted', 4, 1), { phase: 'regular' }));
+    expect(locked.message).toBe(describeRookieLockout(locked.detail, 'Rook'));
+    expect(locked.message).toMatch(/third regular season/);
+
+    const open = getRookieRenegotiationEligibility(at('undrafted', 3, 1), { phase: 'offseason' });
+    expect(open).toMatchObject({ canExtend: true, canRestructure: true, locked: false, message: null });
+
+    const vet = getRookieRenegotiationEligibility({ contract: { baseAnnual: 5, years: 1, yearsTotal: 3 } }, { phase: 'regular' });
+    expect(vet).toMatchObject({ canExtend: true, canRestructure: true, locked: false });
+    expect(vet.detail.reason).toBe('not_rookie_contract');
+    // "Not blocked by the lockout" is not cap/salary eligibility: canRestructure() still refuses a 1-year deal.
+    expect(canRestructure({ contract: { baseAnnual: 5, years: 1, yearsTotal: 3 } }, { capRoom: 50 }, { phase: 'regular' }).eligible).toBe(false);
+  });
+
+  it('legacy pre-PR4 rookies (no rookieContractType) stay unlocked; missing phase still fails closed for typed rookies', () => {
+    const legacy = { contract: { baseAnnual: 1, years: 4, yearsTotal: 4, rookieScale: true } };
+    for (const phase of LEAGUE_PHASES) expect(isRookieRenegotiationLocked(legacy, { phase })).toBe(false);
+    expect(getRookieLockoutDetail(at('drafted', 4, 3), {})).toMatchObject({ locked: true, reason: 'unknown_phase' });
+  });
+
+  it('contract-year index is stable across offseason_resign → free_agency → draft_combine → draft → preseason without an expiry; one expiry moves it once', () => {
+    const rookie = { id: 'r1', teamId: 1, status: 'active', ...at('drafted', 4, 2) };
+    const indexes = ['offseason_resign', 'free_agency', 'draft_combine', 'draft', 'preseason', 'regular']
+      .map((phase) => getRookieLockoutDetail(rookie, { phase }).index);
+    expect(new Set(indexes)).toEqual(new Set([2]));
+    expect(getContractYearIndex(rookie.contract)).toMatchObject({ valid: true, index: 2 });
+
+    const plan = planContractExpiry([rookie]);
+    expect(plan.decrements).toHaveLength(1);
+    const after = { ...rookie, contract: plan.decrements[0].contract };
+    expect(getContractYearIndex(after.contract).index).toBe(3);
+    for (const phase of ['free_agency', 'draft_combine', 'draft', 'preseason', 'regular']) {
+      expect(isRookieRenegotiationLocked(after, { phase }), phase).toBe(false);
+    }
+  });
+
+  it('a recommitted decision with no new contract would freeze the index (why the management handler rejects it)', () => {
+    const rookie = { id: 'r2', teamId: 1, status: 'active', extensionDecision: 'extended', ...at('drafted', 4, 2) };
+    const plan = planContractExpiry([rookie]);
+    expect(plan.retained).toEqual(['r2']);
+    expect(plan.decrements).toHaveLength(0);
+    // Left at index 2, the next regular season re-locks him.
+    expect(isRookieRenegotiationLocked(rookie, { phase: 'regular' })).toBe(true);
+  });
+});
+
+// buildRosterView's `roster` slice is posted inside STATE_UPDATE, whose delta
+// serializer drops unknown top-level fields, so it cannot be observed through
+// a worker reply (the teams[].roster path is covered end to end in the worker
+// test). This sentinel pins that the roster view also computes the lockout
+// from the RAW contract, not the clamped normalizeContractDetails copy.
+describe('PR D: buildRosterView computes rookieLockout from the raw contract', () => {
+  it('wraps normalizeContractDetails with withRookieLockout(…, p, meta)', async () => {
+    const { readFileSync } = await import('node:fs');
+    const src = readFileSync(new URL('../../src/worker/worker.js', import.meta.url), 'utf8');
+    const start = src.indexOf('function buildRosterView(');
+    const body = src.slice(start, src.indexOf('\nfunction ', start + 1));
+    expect(body).toContain('withRookieLockout(normalizeContractDetails(p.contract ?? {}, p), p, meta)');
+    const helper = src.slice(src.indexOf('function withRookieLockout('), src.indexOf('function buildViewState('));
+    expect(helper).toContain('getRookieLockoutDetail(rawPlayer, { phase: meta?.phase })');
   });
 });

@@ -74,7 +74,10 @@ describe.sequential('player-management and history worker identity', () => {
       [toWorker.STONEWALL_TRADE_REQUEST, 'pending'],
       [toWorker.OFFER_EXTENSION_TO_WITHDRAW, 'withdrawn'],
     ]) it(`resolves ${type} for only the selected player and persists its response`, async () => {
-      cache.updatePlayer(player.id, { contractYearsLeft: 1, tradeRequest: { status: 'pending', requestedSeason: 1, requestedWeek: 1, stonewalledWeeks: 0, reason: 'personal' } });
+      // Extension eligibility reads contract.years first (PR D), so the
+      // expiring length is set on the contract itself, not only the mirror.
+      cache.updatePlayer(player.id, { contract: { ...cache.getPlayer(player.id).contract, years: 1, yearsRemaining: 1 }, tradeRequest: { status: 'pending', requestedSeason: 1, requestedWeek: 1, stonewalledWeeks: 0, reason: 'personal' } });
+      cache.updatePlayer(player.id, { contractYearsLeft: 1 });
       const before = bytes();
       const serialize = vi.spyOn(serialization, 'serializeLeagueDelta');
       let result;

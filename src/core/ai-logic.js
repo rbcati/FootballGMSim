@@ -23,7 +23,7 @@ import { buildContractFromMarket, evaluateContractMarket } from './contractModel
 import { repairLegacyPlayerContract, splitRosterCapHits } from './contracts/realisticContracts.js';
 import { combineCapAmounts } from './contracts/capPrecision.js';
 import { projectTeamPlayerCap, projectedCapRoomNextYearOf } from './contracts/playerCapProjection.js';
-import { resolveFreeAgentSigning, getRookieLockoutDetail } from './contracts/rookieContractRules.js';
+import { resolveFreeAgentSigning } from './contracts/rookieContractRules.js';
 import { evaluatePendingOfferCapReservation } from './pendingOfferCapModel.js';
 import { evaluatePlayerMarketRealism, normalizePositionGroup } from './marketRealismModel.js';
 import { executeAIOffseasonCuts } from './roster/aiRosterCuts.js';

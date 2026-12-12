@@ -36,6 +36,7 @@ import PlayerCompareTray from "./PlayerCompareTray.jsx";
 import PlayerProfile from "./PlayerProfile.jsx";
 import PlayerProfileModalBoundary from "./PlayerProfileModalBoundary.jsx";
 import ExtensionNegotiationModal from "./ExtensionNegotiationModal.jsx";
+import { getPlayerRookieLockout } from "../utils/rookieLockoutView.js";
 import ReleasePreviewModal from "./ReleasePreviewModal.jsx";
 import BulkReleasePreviewModal from "./BulkReleasePreviewModal.jsx";
 import { teamColor } from "../../data/team-utils.js";
@@ -483,7 +484,7 @@ function OvrBadgeWithTrend({ ovr, delta = 0 }) {
   );
 }
 
-function ActionSheetDrawer({ player, onClose, setExtending, openReleasePreview, handleTradeBlockToggle, toggleCompare }) {
+function ActionSheetDrawer({ player, phase, onClose, setExtending, openReleasePreview, handleTradeBlockToggle, toggleCompare }) {
   const [visible, setVisible] = useState(false);
 
   useEffect(() => {
@@ -498,8 +499,18 @@ function ActionSheetDrawer({ player, onClose, setExtending, openReleasePreview, 
 
   if (!player) return null;
 
+  // ROOKIE_LOCKOUT: the worker refuses an extension for a locked rookie, so
+  // the action is disabled with the reason (same rule as CapManager).
+  const rookieLock = getPlayerRookieLockout(player, phase);
   const sheetActions = [
-    { label: "Extend Contract", handler: () => { setExtending(player); close(); }, color: "var(--success)" },
+    {
+      label: "Extend Contract",
+      handler: () => { if (rookieLock.locked) return; setExtending(player); close(); },
+      color: "var(--success)",
+      disabled: rookieLock.locked,
+      disabledReason: rookieLock.message,
+      testId: "action-sheet-extend",
+    },
     { label: "Release Player", handler: () => { openReleasePreview(player); close(); }, color: "var(--danger)" },
     { label: "Toggle Trade Block", handler: () => { handleTradeBlockToggle(player.id); close(); }, color: "var(--text)" },
     { label: "Compare Player", handler: () => { toggleCompare(player); close(); }, color: "var(--accent)" },
@@ -540,16 +551,25 @@ function ActionSheetDrawer({ player, onClose, setExtending, openReleasePreview, 
             {idx > 0 && <div style={{ height: 1, background: "var(--hairline)" }} />}
             <button
               onClick={action.handler}
+              disabled={!!action.disabled}
+              title={action.disabled ? action.disabledReason ?? undefined : undefined}
+              data-testid={action.testId}
               style={{
                 display: "block", width: "100%", height: 52,
                 background: "none", border: "none", color: action.color,
-                fontSize: 16, fontWeight: 600, cursor: "pointer",
+                fontSize: 16, fontWeight: 600, cursor: action.disabled ? "not-allowed" : "pointer",
+                opacity: action.disabled ? 0.5 : 1,
                 textAlign: "left", padding: "0 4px",
                 WebkitTapHighlightColor: "transparent",
               }}
             >
               {action.label}
             </button>
+            {action.disabled && action.disabledReason ? (
+              <div data-testid={action.testId ? `${action.testId}-reason` : undefined} style={{ fontSize: 12, color: "var(--text-muted)", padding: "0 4px 8px" }}>
+                {action.disabledReason}
+              </div>
+            ) : null}
           </React.Fragment>
         ))}
         <div style={{ height: 1, background: "var(--hairline)" }} />
@@ -998,6 +1018,7 @@ function RosterTable({
       {actionSheetPlayer && (
         <ActionSheetDrawer
           player={actionSheetPlayer}
+          phase={league?.phase}
           onClose={() => setActionSheetPlayer(null)}
           setExtending={setExtending}
           openReleasePreview={openReleasePreview}

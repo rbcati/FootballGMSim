@@ -83,6 +83,7 @@ export default function ContractNegotiation({
   onClose,
   userTeam,
   onNavigateToRoster,
+  league,
 }) {
   const [years, setYears] = useState(3);
   const [annual, setAnnual] = useState(Math.max(0.8, Math.round((player.baseAnnual || 4) * 10) / 10));
@@ -320,7 +321,9 @@ export default function ContractNegotiation({
           <CapImpactBar capRoom={capRoom} capHitThisYear={capHitThisYear} />
           {(() => {
             if (!userTeam || !onNavigateToRoster) return null;
-            const { eligible } = canRestructure(player, userTeam);
+            // The phase is required: without it a rookie contract fails
+            // closed under ROOKIE_LOCKOUT even after it has unlocked.
+            const { eligible } = canRestructure(player, userTeam, { phase: league?.phase });
             if (!eligible) return null;
             return (
               <div

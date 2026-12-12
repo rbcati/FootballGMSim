@@ -17,6 +17,7 @@ import { deriveExpiringContracts, teamRosterPlayers } from '../utils/contractExp
 import { evaluateResignRecommendation } from '../utils/contractInsights.js';
 import { buildContractOfferInsight, toneToContractInsightColor } from '../utils/contractOfferInsights.js';
 import { logCompletedContractAction, persistFranchiseChronicle } from '../utils/franchiseChronicle.js';
+import { getPlayerRookieLockout } from '../utils/rookieLockoutView.js';
 
 const PREMIUM_POSITIONS = new Set(['QB', 'LT', 'EDGE', 'CB']);
 const SORT_PRESETS = [
@@ -108,8 +109,11 @@ function starterHint(player) {
   return 'Depth';
 }
 
-function PlayerRow({ row, onOpenTalks, onTag }) {
+function PlayerRow({ row, onOpenTalks, onTag, phase }) {
   const { player, priority, plan, negotiation } = row;
+  // ROOKIE_LOCKOUT: the worker refuses these talks for a locked rookie, so
+  // the action is disabled with the reason (same rule as CapManager).
+  const rookieLock = getPlayerRookieLockout(player, phase);
   const contract = derivePlayerContractFinancials(player);
   const yearsLeft = Number(contract.yearsRemaining ?? 0);
   const salary = Number(contract.annualSalary ?? 0);
@@ -141,7 +145,21 @@ function PlayerRow({ row, onOpenTalks, onTag }) {
         <span>{summarizeNegotiationStance({ negotiationStance: negotiation.negotiationStance })}</span>
       </div>
       <div style={{ display: 'flex', gap: 6, marginTop: 2, flexWrap: 'wrap' }}>
-        <Button size="sm" variant="outline" onClick={() => onOpenTalks(player)}>Open extension talks</Button>
+        <Button
+          size="sm"
+          variant="outline"
+          disabled={rookieLock.locked}
+          title={rookieLock.message ?? undefined}
+          data-testid={`contract-center-open-talks-${player.id}`}
+          onClick={() => { if (!rookieLock.locked) onOpenTalks(player); }}
+        >
+          Open extension talks
+        </Button>
+        {rookieLock.locked ? (
+          <span data-testid={`contract-center-rookie-lockout-${player.id}`} style={{ fontSize: 10, color: 'var(--text-muted)', alignSelf: 'center' }}>
+            {rookieLock.message}
+          </span>
+        ) : null}
         {priority.expiring ? <Button size="sm" variant="outline" onClick={() => onTag(player)}>Use franchise tag</Button> : null}
         {plan?.risk?.summary ? <span style={{ marginLeft: 'auto', fontSize: 10, color: 'var(--text-muted)' }}>{plan.risk.summary}</span> : null}
       </div>
@@ -584,6 +602,7 @@ export default function ContractCenter({ league, actions, compact = false, onNav
                 row={row}
                 onOpenTalks={(player) => setExtensionPlayer(player)}
                 onTag={handleTag}
+                phase={league?.phase}
               />
             ))}
             {rows.length === 0 ? <div style={{ color: 'var(--text-muted)', fontSize: 12, marginTop: 6 }}>No players in this bucket.</div> : null}
