@@ -48,7 +48,7 @@ describe('playerCareerTimeline', () => {
     });
 
     expect(model.rows.map((row) => row.type)).toEqual(expect.arrayContaining(['draft', 'signing', 'trade', 'contract']));
-    expect(model.acquisition.summary).toMatch(/Drafted 2030 Round 1 Pick 7/);
+    expect(model.acquisition.summary).toMatch(/Drafted 2031 Round 1 Pick 7/);
   });
 
   it('dedupes duplicate activity and chronicle rows while preferring chronicle detail', () => {

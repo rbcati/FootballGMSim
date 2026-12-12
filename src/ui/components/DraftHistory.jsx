@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { ScreenHeader, SectionCard } from './ScreenSystem.jsx';
 import { buildShowingLabel, rowMatchesSearch, stableSortRows, uniqueFilterOptions } from '../utils/dataBrowser.js';
+import { formatDraftYear } from '../../core/contracts/leagueYear.js';
 
 const EMPTY_COPY = 'Draft history will appear after completed drafts are logged in your dynasty.';
 const DRAFT_SORT_OPTIONS = [
@@ -110,7 +111,7 @@ export default function DraftHistory({ league, actions, onPlayerSelect, onNaviga
         metadata={league?.year != null ? [{ label: 'League year', value: String(league.year) }] : []}
       />
 
-      <SectionCard title="Season / class" subtitle="Pick a draft year (by season id) with logged picks.">
+      <SectionCard title="Season / class" subtitle="Pick a draft class with logged picks.">
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
           <button type="button" className="btn btn-secondary" onClick={() => onNavigate?.('History Hub')}>
             Back to History Hub
@@ -132,7 +133,7 @@ export default function DraftHistory({ league, actions, onPlayerSelect, onNaviga
                 data-testid={`draft-history-season-${c.seasonId}`}
                 onClick={() => setSelectedId(c.seasonId)}
               >
-                {c.year ?? c.seasonId} · {c.pickCount} picks
+                {formatDraftYear(c.year) != null ? `${formatDraftYear(c.year)} Draft` : c.seasonId} · {c.pickCount} picks
               </button>
             ))}
           </div>

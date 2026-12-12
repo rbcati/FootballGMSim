@@ -1,5 +1,6 @@
 import React, { useRef, useState } from "react";
 import OwnerMessagesCard from "./OwnerMessagesCard.jsx";
+import { getPickDraftYear } from "../../core/contracts/leagueYear.js";
 import { deriveTeamCapSnapshot, formatMoneyM } from "../utils/numberFormatting.js";
 
 const ADVISOR_TOPICS = [
@@ -88,7 +89,7 @@ export default function GMAdvisor({ league, leagueState, currentSeason, currentW
     const picks = Array.isArray(leagueState?.draftPicks)
       ? leagueState.draftPicks
           .filter((p) => p?.currentOwner === selectedUserTeam?.id)
-          .map((p) => `Round ${p?.round} (${p?.season})`)
+          .map((p) => `Round ${p?.round} (${getPickDraftYear(p) ?? "Future"})`)
           .join(", ") || "None"
       : "Unknown";
 

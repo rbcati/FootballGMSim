@@ -19,6 +19,7 @@ import {
   POSITION_NEED_LEVEL,
 } from './tradePositionalNeeds.js';
 import { getActiveCapHit } from '../contracts/contractObligations.js';
+import { getPickDraftYear } from '../contracts/leagueYear.js';
 import { applyContractCapBurdenModifiers } from './tradeFinancialModifiers.js';
 
 const PICK_VALUE_SCALING = 0.184;
@@ -89,8 +90,9 @@ function classifyPickTier(valueScore = 0) {
   if (valueScore >= 70) return 'depth';
   return 'low';
 }
+/** Display string only: the year shown is the draft year (stored season + 1). */
 function formatDraftPickLabel(pick = {}) {
-  const year = pick?.year ?? pick?.season;
+  const year = getPickDraftYear(pick);
   const round = pick?.round;
   if (year != null && round != null) return `${year} Round ${round}`;
   if (round != null) return `Round ${round} pick`;

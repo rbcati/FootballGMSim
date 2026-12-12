@@ -1,8 +1,10 @@
+import { getPickDraftYear } from '../../core/contracts/leagueYear.js';
+
 export function buildTradeAssetDisplay(asset, { type = 'player' } = {}) {
   if (!asset) return { title: 'Unknown asset', subtitle: 'Missing data', type };
 
   if (type === 'pick') {
-    const season = asset?.season ?? asset?.year ?? 'Future';
+    const season = getPickDraftYear(asset) ?? 'Future';
     const round = asset?.round ?? '?';
     const origin = asset?.originalTeamAbbr ?? asset?.originalTeam ?? asset?.fromTeamAbbr;
     const comp = asset?.isCompensatory ? 'Compensatory' : null;

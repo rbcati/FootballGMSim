@@ -145,7 +145,7 @@ describe('typed chronicle events', () => {
 
     expect(entry.type).toBe('trade');
     expect(entry.meta.incomingPlayers[0]).toMatchObject({ name: 'Dev Grant', pos: 'CB', ovr: 82 });
-    expect(entry.meta.outgoingPicks[0]).toBe('2027 Round 2 Pick 52');
+    expect(entry.meta.outgoingPicks[0]).toBe('2028 Round 2 Pick 52');
     expect(entry.meta.teams).toEqual(['PIT', 'ARI']);
   });
 
@@ -175,7 +175,7 @@ describe('typed chronicle events', () => {
 
     expect(entry.type).toBe('draft');
     expect(entry.meta.player.name).toBe('Rico Vale');
-    expect(entry.meta.pickLabel).toBe('2026 Round 3 Pick 91');
+    expect(entry.meta.pickLabel).toBe('2027 Round 3 Pick 91');
   });
 
   it('logs injury events safely from sparse payloads', () => {
@@ -222,7 +222,7 @@ describe('typed chronicle events', () => {
     expect(first.type).toBe('trade');
     expect(second.id).toBe(first.id);
     expect(first.meta.incomingPlayers[0].name).toBe('Rae Bell');
-    expect(first.meta.outgoingPicks[0]).toBe('2027 Round 3 Pick 84');
+    expect(first.meta.outgoingPicks[0]).toBe('2028 Round 3 Pick 84');
     expect(league.franchiseChronicle).toHaveLength(1);
   });
 
@@ -285,7 +285,7 @@ describe('typed chronicle events', () => {
     expect(first.type).toBe('draft');
     expect(second.id).toBe(first.id);
     expect(first.meta.player.name).toBe('Rico Vale');
-    expect(first.meta.pickLabel).toBe('2026 Round 3 Pick 27');
+    expect(first.meta.pickLabel).toBe('2027 Round 3 Pick 27');
     expect(league.franchiseChronicle).toHaveLength(1);
   });
 

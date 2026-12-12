@@ -361,16 +361,16 @@ describe('validateTradePickAssets — traded pick cannot be re-traded', () => {
 
 describe('getPickLabel — basic formatting', () => {
   it('formats a round-1 pick for 2028', () => {
-    expect(getPickLabel(makePick({ season: 2028, round: 1 }))).toBe('2028 1st Round');
+    expect(getPickLabel(makePick({ season: 2028, round: 1 }))).toBe('2029 1st Round');
   });
 
   it('formats all rounds with correct ordinals', () => {
-    expect(getPickLabel(makePick({ season: 2028, round: 2 }))).toBe('2028 2nd Round');
-    expect(getPickLabel(makePick({ season: 2028, round: 3 }))).toBe('2028 3rd Round');
-    expect(getPickLabel(makePick({ season: 2028, round: 4 }))).toBe('2028 4th Round');
-    expect(getPickLabel(makePick({ season: 2028, round: 5 }))).toBe('2028 5th Round');
-    expect(getPickLabel(makePick({ season: 2028, round: 6 }))).toBe('2028 6th Round');
-    expect(getPickLabel(makePick({ season: 2028, round: 7 }))).toBe('2028 7th Round');
+    expect(getPickLabel(makePick({ season: 2028, round: 2 }))).toBe('2029 2nd Round');
+    expect(getPickLabel(makePick({ season: 2028, round: 3 }))).toBe('2029 3rd Round');
+    expect(getPickLabel(makePick({ season: 2028, round: 4 }))).toBe('2029 4th Round');
+    expect(getPickLabel(makePick({ season: 2028, round: 5 }))).toBe('2029 5th Round');
+    expect(getPickLabel(makePick({ season: 2028, round: 6 }))).toBe('2029 6th Round');
+    expect(getPickLabel(makePick({ season: 2028, round: 7 }))).toBe('2029 7th Round');
   });
 
   it('returns "Future pick" for null input', () => {
@@ -387,42 +387,42 @@ describe('getPickLabel — via suffix when ownership changed', () => {
   it('shows "via TEAM" when originalOwner differs from currentOwner', () => {
     const pick = makePick({ season: 2028, round: 1, originalOwner: 99, currentOwner: 7 });
     const teamLookup = new Map([[99, { abbr: 'PIT' }]]);
-    expect(getPickLabel(pick, teamLookup)).toBe('2028 1st Round via PIT');
+    expect(getPickLabel(pick, teamLookup)).toBe('2029 1st Round via PIT');
   });
 
   it('shows "via team:ID" when team lookup has no abbr entry', () => {
     const pick = makePick({ season: 2028, round: 2, originalOwner: 99, currentOwner: 7 });
-    expect(getPickLabel(pick, null)).toBe('2028 2nd Round via team:99');
-    expect(getPickLabel(pick, new Map())).toBe('2028 2nd Round via team:99');
+    expect(getPickLabel(pick, null)).toBe('2029 2nd Round via team:99');
+    expect(getPickLabel(pick, new Map())).toBe('2029 2nd Round via team:99');
   });
 
   it('does NOT show via suffix when ownership has not changed', () => {
     const pick = makePick({ season: 2028, round: 1, originalOwner: 10, currentOwner: 10 });
     const teamLookup = new Map([[10, { abbr: 'DAL' }]]);
-    expect(getPickLabel(pick, teamLookup)).toBe('2028 1st Round');
+    expect(getPickLabel(pick, teamLookup)).toBe('2029 1st Round');
   });
 
   it('does NOT show via suffix when originalOwner is absent', () => {
     const pick = { id: 'pk', round: 1, season: 2028, currentOwner: 5 };
-    expect(getPickLabel(pick, new Map([[10, { abbr: 'TB' }]]))).toBe('2028 1st Round');
+    expect(getPickLabel(pick, new Map([[10, { abbr: 'TB' }]]))).toBe('2029 1st Round');
   });
 
   it('works with plain-object teamLookup (not a Map)', () => {
     const pick = makePick({ season: 2029, round: 3, originalOwner: 4, currentOwner: 8 });
     const lookup = { 4: { abbr: 'GB' } };
-    expect(getPickLabel(pick, lookup)).toBe('2029 3rd Round via GB');
+    expect(getPickLabel(pick, lookup)).toBe('2030 3rd Round via GB');
   });
 });
 
 describe('getPickLabel — uses legacy year field', () => {
   it('uses year when season is absent', () => {
     const pick = { id: 'p', round: 2, year: 2027, originalOwner: 3, currentOwner: 3 };
-    expect(getPickLabel(pick)).toBe('2027 2nd Round');
+    expect(getPickLabel(pick)).toBe('2028 2nd Round');
   });
 
   it('prefers season over year', () => {
     const pick = { id: 'p', round: 1, season: 2030, year: 2027, originalOwner: 3, currentOwner: 3 };
-    expect(getPickLabel(pick)).toBe('2030 1st Round');
+    expect(getPickLabel(pick)).toBe('2031 1st Round');
   });
 });
 
@@ -501,7 +501,7 @@ describe('full-cycle: build, trade, validate, label', () => {
 
     // Label shows "via DAL" since PIT now holds the original DAL pick.
     const pick = afterTrade.teams[1].picks[0];
-    expect(getPickLabel(pick, teamLookup)).toBe('2028 1st Round via DAL');
+    expect(getPickLabel(pick, teamLookup)).toBe('2029 1st Round via DAL');
 
     // DAL can no longer offer that pick — it now belongs to PIT.
     const reTradeCheck = validateTradePickAssets(afterTrade, ['2028-r1-dal'], 1);

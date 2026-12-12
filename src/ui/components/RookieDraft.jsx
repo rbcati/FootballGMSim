@@ -9,6 +9,7 @@ import PlayerRadarChart, { getPlayerRadarAttributes } from "./PlayerRadarChart.j
 import { OvrPill } from "./LeagueDashboard.jsx";
 import { launchConfetti } from "../../confetti.js";
 import { buildTeamIntelligence, classifyNeedFitForProspect, describeRookieOnboarding, scoreProspectForTeam } from "../utils/teamIntelligence.js";
+import { getDraftLeagueYear } from "../../core/contracts/leagueYear.js";
 import {
   classifyPickValue,
   estimateProspectPickWindow,
@@ -220,7 +221,7 @@ export default function RookieDraft({ league, actions, onPlayerSelect, onNavigat
       <div style={{ background: "var(--gradient-draft)", borderRadius: "var(--radius-xl)", padding: "var(--space-5)", marginBottom: "var(--space-5)", position: "relative", overflow: "hidden" }}>
         <div style={{ position: "absolute", inset: 0, background: "var(--stadium-glow)", pointerEvents: "none" }} />
         <div style={{ position: "relative", zIndex: 1 }}>
-          <div style={{ fontSize: "clamp(1.2rem, 4vw, 2rem)", fontWeight: 900, color: "#fff", letterSpacing: "-1px", marginBottom: "var(--space-2)" }}>{isDraftComplete ? "Draft Complete" : `${league?.year || 2025} NFL Draft`}</div>
+          <div style={{ fontSize: "clamp(1.2rem, 4vw, 2rem)", fontWeight: 900, color: "#fff", letterSpacing: "-1px", marginBottom: "var(--space-2)" }}>{isDraftComplete ? "Draft Complete" : `${getDraftLeagueYear(league) ?? 2026} NFL Draft`}</div>
           <div style={{ fontSize: "var(--text-xs)", color: "rgba(255,255,255,0.72)", marginBottom: "var(--space-2)" }}>{classIdentity.headline}</div>
           <div style={{ fontSize: "var(--text-xs)", color: "rgba(255,255,255,0.72)", marginBottom: "var(--space-2)" }}>Needs now: {teamIntel.needsNow.map((n) => n.pos).join(", ") || "None"} · Later: {teamIntel.needsLater.map((n) => n.pos).join(", ") || "None"}</div>
 

@@ -144,7 +144,7 @@ import {
   projectTeamFinancials,
 } from '../core/contracts/realisticContracts.js';
 import { generateSlottedRookieContract } from '../core/contracts/rookieWageScale.js';
-import { getDraftLeagueYear, getContractStartLeagueYear } from '../core/contracts/leagueYear.js';
+import { getDraftLeagueYear, getContractStartLeagueYear, formatDraftYear, getPickDraftYear } from '../core/contracts/leagueYear.js';
 import { computeRookieCapReserve, getRookieScaleConfig } from '../core/contracts/rookieScaleConfig.js';
 import { resolveFreeAgentSigning, getRookieLockoutDetail, describeRookieLockout, ROOKIE_LOCKOUT_CODE } from '../core/contracts/rookieContractRules.js';
 import { summarizePlayerMood } from '../core/mood/playerMood.js';
@@ -340,13 +340,13 @@ import {
   DraftPickInventoryError,
   applyPickOwnershipRepairs,
   buildUngeneratedRegularPicks,
+  planRollingPickHorizon,
   resolveDraftSlotsFromInventory,
 } from '../core/draft/draftPickInventory.js';
 import {
   buildPickTradabilityContext,
   getPickTradability,
   filterTradablePicks,
-  resolvePickSeason,
   selectTradeUpFuturePicks,
   validateTradePickSides,
 } from '../core/draft/pickTradability.js';
@@ -1888,9 +1888,9 @@ function resolveTeamPick(teamId, pickId) {
   return picks.find((pk) => String(pk?.id) === String(pickId)) ?? null;
 }
 
-/** Short label for trade rejection copy, e.g. "2027 1st-round pick". */
+/** Short label for trade rejection copy, e.g. "the 2027 1st-round pick" (draft year = stored season + 1). */
 function describeTradePick(pick) {
-  const season = resolvePickSeason(pick);
+  const season = getPickDraftYear(pick);
   const round = Number(pick?.round);
   const ord = round === 1 ? '1st' : round === 2 ? '2nd' : round === 3 ? '3rd' : Number.isFinite(round) ? `${round}th` : '?';
   return `the ${season ?? ''}${season != null ? ' ' : ''}${ord}-round pick`.trim();
@@ -2505,6 +2505,14 @@ async function loadSave() {
   if (meta?.currentSeasonId != null) {
     const seasonStatRows = await PlayerStats.bySeason(meta.currentSeasonId).catch(() => []);
     cache.hydrateSeasonStats(seasonStatRows);
+  }
+  // Legacy dynasties only ever held the three seasons of picks generated at
+  // league creation: backfill wholly missing seasons of the rolling horizon
+  // (never a running draft's own season). Existing traded, spent and
+  // compensatory records are untouched; teams that gain picks are marked
+  // dirty and persist on the next save.
+  if (Number.isFinite(Number(meta?.year))) {
+    applyRollingPickHorizon({ year: Number(meta.year), draftActive: Boolean(meta?.draftState), source: 'load_save' });
   }
   hydrateAllPlayersForDevelopment();
   return true;
@@ -11767,6 +11775,48 @@ function prepareDraftPickInventory(season, rounds, { compStage = null, championT
   };
 }
 
+/** Draft pick seasons every team holds a full set of regular picks for (league year + next two). */
+const ROLLING_PICK_HORIZON_SEASONS = 3;
+
+/**
+ * Keep the rolling draft-pick horizon (planRollingPickHorizon): every team
+ * holds one regular pick per round for seasons year .. year + 2, so future
+ * picks stay tradable in every league year, not only the first three.
+ *
+ * Only (season, round) groups with NO regular record are created, each new
+ * record appended to its original team. Traded, spent and compensatory
+ * records are never touched. Ambiguous groups (partial rounds, records
+ * without an original team) are reported and left for explicit handling.
+ * Writes through cache.updateTeam, so a caller holding a lifecycle snapshot
+ * (the season rollover) can still roll it back. Idempotent.
+ *
+ * @param {{ year: number, draftActive?: boolean, source: string }} input
+ * @returns {{ createdCount: number, ambiguities: object[], seasons: number[] }}
+ */
+function applyRollingPickHorizon({ year, draftActive = false, source } = {}) {
+  const meta = cache.getMeta();
+  const rounds = Math.max(1, Math.min(12, Number(normalizeLeagueSettings(meta?.settings ?? {})?.draftRounds ?? 7)));
+  const teams = cache.getAllTeams();
+  const plan = planRollingPickHorizon({ teams, year, rounds, horizon: ROLLING_PICK_HORIZON_SEASONS, draftActive });
+  if (plan.created.length) {
+    const byTeam = new Map();
+    for (const pick of plan.created) {
+      const key = String(pick.originalOwner);
+      if (!byTeam.has(key)) byTeam.set(key, []);
+      byTeam.get(key).push(pick);
+    }
+    for (const team of teams) {
+      const add = byTeam.get(String(team.id));
+      if (!add?.length) continue;
+      cache.updateTeam(team.id, { picks: [...(Array.isArray(team.picks) ? team.picks : []), ...add] });
+    }
+  }
+  if (plan.ambiguities.length) {
+    console.warn(`[Worker] Draft pick horizon (${source}): ${plan.ambiguities.length} season/round group(s) are ambiguous and were left unchanged.`, plan.ambiguities.slice(0, 10));
+  }
+  return { createdCount: plan.created.length, ambiguities: plan.ambiguities, seasons: plan.seasons };
+}
+
 /** Commit a validated prepareDraftPickInventory result: team inventories, then comp-award meta. */
 function commitDraftPickInventory(prep) {
   for (const team of prep.working) {
@@ -14159,7 +14209,7 @@ async function handleAdvanceFreeAgencyDay(payload, id) {
             const preview = compAwards.slice(0, 4)
               .map((row) => `${cache.getTeam(row.teamId)?.abbr ?? row.teamId} R${row.round}`)
               .join(', ');
-            post(toUI.NOTIFICATION, { level: 'info', message: `Comp picks awarded for ${meta.year} draft: ${preview}${compAwards.length > 4 ? '…' : ''}.` });
+            post(toUI.NOTIFICATION, { level: 'info', message: `Comp picks awarded for ${formatDraftYear(meta.year) ?? meta.year} draft: ${preview}${compAwards.length > 4 ? '…' : ''}.` });
         }
         // AI teams leave free agency with a legal 53-man floor. Expiring
         // contracts now really empty rosters, and the season rollover's
@@ -15454,6 +15504,12 @@ async function handleStartNewSeason(payload, id) {
   // season's chart. Repair through the canonical authority while rollback is
   // still available, so the repaired chart joins the rollover commit.
   validateAndRepairAllTeamDepthCharts('post-rollover-roster-reconciliation');
+
+  // ── Rolling draft-pick horizon: the new league year needs picks for
+  // seasons newYear .. newYear + 2. Staged inside the rollover snapshot (it
+  // restores team.picks), so a cancelled or failed rollover leaves every pick
+  // id and owner exactly as before.
+  applyRollingPickHorizon({ year: newYear, draftActive: false, source: 'season_rollover' });
 
   // ── Update franchise all-time leaders once per season rollover ──────────
   try {

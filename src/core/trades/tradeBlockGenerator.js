@@ -1,5 +1,6 @@
 import { getTradeWindowSnapshot } from '../tradeWindow.js';
 import { getActiveCapHit } from '../contracts/contractObligations.js';
+import { getPickDraftYear } from '../contracts/leagueYear.js';
 import {
   TEAM_STRATEGIC_POSTURE,
   classifyTeamStrategicPosture,
@@ -206,9 +207,10 @@ function summarizePlayer(player) {
   };
 }
 
+/** Display label; the year is the draft year (stored season + 1). */
 function pickLabel(pick) {
-  const season = pick?.season ?? pick?.year;
-  return `${season ? `${season} ` : ''}R${pick?.round ?? '?'}`;
+  const draftYear = getPickDraftYear(pick);
+  return `${draftYear != null ? `${draftYear} ` : ''}R${pick?.round ?? '?'}`;
 }
 
 function summarizePick(pick, teamsById = new Map()) {
