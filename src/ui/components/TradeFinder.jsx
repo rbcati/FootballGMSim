@@ -96,7 +96,10 @@ export default function TradeFinder({ league, actions, onPlayerSelect, onOpenTra
   }, [selectedPartnerId, outgoingPlayers, outgoingPicks, incomingPlayers, helperReason, helperContext, onWorkspaceChange]);
 
   const userRoster = useMemo(() => [...(userTeam?.roster ?? [])].sort((a, b) => (b.ovr ?? 0) - (a.ovr ?? 0),), [userTeam]);
-  const userPicks = useMemo(() => [...(userTeam?.picks ?? [])].sort((a, b) => Number(a.round ?? 7) - Number(b.round ?? 7)).slice(0, 8), [userTeam]);
+  // Only picks a trade can still use (the worker flags spent / past-season picks).
+  const userPicks = useMemo(() => [...(userTeam?.picks ?? [])]
+    .filter((pk) => pk != null && pk.tradable !== false)
+    .sort((a, b) => Number(a.round ?? 7) - Number(b.round ?? 7)).slice(0, 8), [userTeam]);
 
   const teamsWithIntel = useMemo(() => teams.map((t) => ({
     ...t,
@@ -327,6 +330,11 @@ export default function TradeFinder({ league, actions, onPlayerSelect, onOpenTra
             <div>
               <div style={{ fontSize: 12, fontWeight: 700, marginBottom: 6 }}>Outgoing Picks</div>
               <div style={{ maxHeight: 250, overflow: 'auto', display: 'grid', gap: 4 }}>
+                {userPicks.length === 0 && (
+                  <div data-testid="trade-finder-no-tradable-picks" style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                    No tradable picks — used and past-season picks can't be traded.
+                  </div>
+                )}
                 {userPicks.map((pk) => (
                   <button key={pk.id} onClick={() => setOutgoingPicks((prev) => prev.includes(pk.id) ? prev.filter((id) => id !== pk.id) : [...prev, pk.id])} style={{ textAlign: 'left', border: '1px solid var(--hairline)', background: outgoingPicks.includes(pk.id) ? 'var(--accent-muted)' : 'var(--surface)', borderRadius: 8, padding: '8px 10px' }}>
                     {pk.season} R{pk.round} pick

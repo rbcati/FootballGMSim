@@ -142,6 +142,28 @@ function findLeaguePlayer(league, playerId) {
   return null;
 }
 
+/**
+ * Picks a trade can use: the worker stamps `tradable` on every view-state pick
+ * (spent, past-season and off-board picks are false). Records without the
+ * flag (older view states) are left to the worker's own validation.
+ */
+export function selectTradablePicks(picks) {
+  return (Array.isArray(picks) ? picks : []).filter((pk) => pk != null && pk.tradable !== false);
+}
+
+/**
+ * Rebuild a pick list from ids (counter offers, saved trade context): keep only
+ * picks still tradable for that team. While the team's inventory is not loaded
+ * yet the ids pass through as stubs; the worker validates them on submit.
+ */
+export function pickStubsFromIds(ids, tradableMap, inventoryKnown) {
+  return (Array.isArray(ids) ? ids : [])
+    .map((id) => tradableMap.get(String(id)) ?? (inventoryKnown ? null : { id }))
+    .filter(Boolean);
+}
+
+export const NO_TRADABLE_PICKS_COPY = "No tradable picks — used and past-season picks can't be traded.";
+
 function PickSelector({ side, picks, onChange, availablePicks = [] }) {
   const [selectedPickId, setSelectedPickId] = useState("");
   const selectedIds = useMemo(() => new Set(picks.map(p => String(p.id))), [picks]);
@@ -161,11 +183,16 @@ function PickSelector({ side, picks, onChange, availablePicks = [] }) {
       <div className="trade-pick-controls__inputs">
         <span style={{ fontSize: "var(--text-xs)", color: "var(--text-muted)" }}>Add owned pick:</span>
         <select value={selectedPickId} onChange={(e) => setSelectedPickId(e.target.value)} style={{ background: "var(--surface)", border: "1px solid var(--hairline)", color: "var(--text)", borderRadius: "var(--radius-sm)", padding: "4px 6px", fontSize: "var(--text-xs)", minWidth: 148 }}>
-          <option value="">{available.length > 0 ? "Select pick…" : "No picks available"}</option>
+          <option value="">{available.length > 0 ? "Select pick…" : "No tradable picks"}</option>
           {available.map((pk) => <option key={pk.id} value={pk.id}>{pickLabel(pk)}</option>)}
         </select>
         <Button className="btn" style={{ fontSize: "var(--text-xs)", padding: "4px 10px" }} onClick={addPick} disabled={!selectedPickId}>+ Add</Button>
       </div>
+      {availablePicks.length === 0 && (
+        <div data-testid={`trade-pick-empty-${side}`} style={{ fontSize: "var(--text-xs)", color: "var(--text-muted)", marginTop: 4 }}>
+          {NO_TRADABLE_PICKS_COPY}
+        </div>
+      )}
       {picks.length > 0 && (
         <div className="trade-pick-controls__chips">
           {picks.map(pk => (
@@ -456,22 +483,26 @@ export default function TradeCenter({ league, actions, initialTradeContext = nul
   const liveTheirTeam = useMemo(() => targetId != null ? (league?.teams?.find(t => t.id === targetId) ?? theirTeam) : theirTeam, [league?.teams, targetId, theirTeam]);
   const myNeedsSummary = useMemo(() => computeTeamNeedsSummary({ ...liveMyTeam, roster: myRoster }), [liveMyTeam, myRoster]);
   const theirNeedsSummary = useMemo(() => computeTeamNeedsSummary({ ...liveTheirTeam, roster: theirRoster }), [liveTheirTeam, theirRoster]);
-  const myAvailablePicks = useMemo(() => Array.isArray(liveMyTeam?.picks) ? liveMyTeam.picks : [], [liveMyTeam?.picks]);
-  const theirAvailablePicks = useMemo(() => Array.isArray(liveTheirTeam?.picks) ? liveTheirTeam.picks : [], [liveTheirTeam?.picks]);
+  const myPickInventoryKnown = Array.isArray(liveMyTeam?.picks);
+  const theirPickInventoryKnown = Array.isArray(liveTheirTeam?.picks);
+  const myAvailablePicks = useMemo(() => selectTradablePicks(liveMyTeam?.picks), [liveMyTeam?.picks]);
+  const theirAvailablePicks = useMemo(() => selectTradablePicks(liveTheirTeam?.picks), [liveTheirTeam?.picks]);
   const myAvailablePicksMap = useMemo(() => new Map(myAvailablePicks.map(pk => [String(pk.id), pk])), [myAvailablePicks]);
   const theirAvailablePicksMap = useMemo(() => new Map(theirAvailablePicks.map(pk => [String(pk.id), pk])), [theirAvailablePicks]);
+  // Every pick record (tradable or not), for labelling a trade that already happened.
+  const allLeaguePicksMap = useMemo(() => new Map((league?.teams ?? []).flatMap((t) => (t?.picks ?? []).map((pk) => [String(pk.id), pk]))), [league?.teams]);
   const myIntel = useMemo(() => buildTeamIntelligence({ ...liveMyTeam, roster: myRoster }, { week: league?.week ?? 1 }), [liveMyTeam, myRoster, league?.week]);
 
   useEffect(() => {
     if (!counterOfferId) return;
     const source = incomingOffers.find((offer) => offer.id === counterOfferId);
     if (!source) return;
-    setMyPicks((source?.receiving?.pickIds ?? []).map((id) => myAvailablePicksMap.get(String(id)) ?? { id }));
-    setTheirPicks((source?.offering?.pickIds ?? []).map((id) => theirAvailablePicksMap.get(String(id)) ?? { id }));
-  }, [counterOfferId, incomingOffers, myAvailablePicksMap, theirAvailablePicksMap]);
+    setMyPicks(pickStubsFromIds(source?.receiving?.pickIds, myAvailablePicksMap, myPickInventoryKnown));
+    setTheirPicks(pickStubsFromIds(source?.offering?.pickIds, theirAvailablePicksMap, theirPickInventoryKnown));
+  }, [counterOfferId, incomingOffers, myAvailablePicksMap, theirAvailablePicksMap, myPickInventoryKnown, theirPickInventoryKnown]);
 
-  const myOfferValue = useMemo(() => [...offering].reduce((s, id) => s + playerTradeValue(myRosterMap.get(toAssetId(id))), 0) + myPicks.reduce((s, pk) => s + getPickBaseValueFromMatrix(pk.round), 0), [offering, myRosterMap, myPicks]);
-  const theirOfferValue = useMemo(() => [...receiving].reduce((s, id) => s + playerTradeValue(theirRosterMap.get(toAssetId(id))), 0) + theirPicks.reduce((s, pk) => s + getPickBaseValueFromMatrix(pk.round), 0), [receiving, theirRosterMap, theirPicks]);
+  const myOfferValue = useMemo(() => [...offering].reduce((s, id) => s + playerTradeValue(myRosterMap.get(toAssetId(id))), 0) + selectTradablePicks(myPicks).reduce((s, pk) => s + getPickBaseValueFromMatrix(pk.round), 0), [offering, myRosterMap, myPicks]);
+  const theirOfferValue = useMemo(() => [...receiving].reduce((s, id) => s + playerTradeValue(theirRosterMap.get(toAssetId(id))), 0) + selectTradablePicks(theirPicks).reduce((s, pk) => s + getPickBaseValueFromMatrix(pk.round), 0), [receiving, theirRosterMap, theirPicks]);
 
   const myCapAfter = useMemo(() => {
     const base = liveMyTeam?.capRoom ?? 0;
@@ -543,8 +574,8 @@ export default function TradeCenter({ league, actions, initialTradeContext = nul
     setTargetId(aiTeamId);
     setOffering(new Set((offer?.receiving?.playerIds ?? []).map(toAssetId)));
     setReceiving(new Set((offer?.offering?.playerIds ?? []).map(toAssetId)));
-    setMyPicks((offer?.receiving?.pickIds ?? []).map((id) => myAvailablePicksMap.get(String(id)) ?? { id }));
-    setTheirPicks((offer?.offering?.pickIds ?? []).map((id) => theirAvailablePicksMap.get(String(id)) ?? { id }));
+    setMyPicks(pickStubsFromIds(offer?.receiving?.pickIds, myAvailablePicksMap, myPickInventoryKnown));
+    setTheirPicks(pickStubsFromIds(offer?.offering?.pickIds, theirAvailablePicksMap, theirPickInventoryKnown));
     setTradeResult(null);
   };
 
@@ -630,9 +661,9 @@ export default function TradeCenter({ league, actions, initialTradeContext = nul
     if (Array.isArray(initialTradeContext.outgoingPlayerIds)) setOffering(new Set(initialTradeContext.outgoingPlayerIds.map(toAssetId)));
     if (Array.isArray(initialTradeContext.incomingPlayerIds)) setReceiving(new Set(initialTradeContext.incomingPlayerIds.map(toAssetId)));
     if (Array.isArray(initialTradeContext.outgoingPickIds)) {
-      setMyPicks(initialTradeContext.outgoingPickIds.map((id) => myAvailablePicksMap.get(String(id)) ?? { id }));
+      setMyPicks(pickStubsFromIds(initialTradeContext.outgoingPickIds, myAvailablePicksMap, myPickInventoryKnown));
     }
-  }, [initialTradeContext, myAvailablePicksMap]);
+  }, [initialTradeContext, myAvailablePicksMap, myPickInventoryKnown]);
 
   useEffect(() => {
     onTradeContextChange?.({
@@ -729,8 +760,8 @@ export default function TradeCenter({ league, actions, initialTradeContext = nul
           partnerTeam,
           incomingPlayers: incomingPlayerIds.map((playerId) => findLeaguePlayer(league, playerId)).filter(Boolean),
           outgoingPlayers: outgoingPlayerIds.map((playerId) => findLeaguePlayer(league, playerId)).filter(Boolean),
-          incomingPicks: (offer?.offering?.pickIds ?? []).map((id) => theirAvailablePicksMap.get(String(id)) ?? { id }),
-          outgoingPicks: (offer?.receiving?.pickIds ?? []).map((id) => myAvailablePicksMap.get(String(id)) ?? { id }),
+          incomingPicks: (offer?.offering?.pickIds ?? []).map((id) => allLeaguePicksMap.get(String(id)) ?? { id }),
+          outgoingPicks: (offer?.receiving?.pickIds ?? []).map((id) => allLeaguePicksMap.get(String(id)) ?? { id }),
           source: 'incoming_trade',
         });
         await persistFranchiseChronicle(actions, league);

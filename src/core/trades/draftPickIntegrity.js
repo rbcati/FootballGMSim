@@ -6,6 +6,17 @@
  *   { id, round, season (or year), originalOwner, currentOwner, isCompensatory?, projectedRange? }
  */
 
+export {
+  PICK_UNTRADABLE_REASONS,
+  buildPickTradabilityContext,
+  getPickTradability,
+  isPickTradable,
+  filterTradablePicks,
+  validateTradePickSides,
+  describeUntradablePickReason,
+  selectTradeUpFuturePicks,
+} from '../draft/pickTradability.js';
+
 // ── Accessor helpers ──────────────────────────────────────────────────────────
 
 /** Canonical identity fields from any pick object. */

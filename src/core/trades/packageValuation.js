@@ -3,6 +3,7 @@ import { evaluateMultiAssetPackageValue } from './tradeValuationModifiers.js';
 import { TEAM_STRATEGIC_POSTURE, applyStrategicValuationModifiers } from './teamStrategicDirection.js';
 import { applyPositionalNeedModifiers } from './tradePositionalNeeds.js';
 import { applyContractCapBurdenModifiers } from './tradeFinancialModifiers.js';
+import { getPickTradability, resolvePickSeason } from '../draft/pickTradability.js';
 
 /**
  * RawAssetValue: Canonical context-light player or pick value returned by getAssetValue.
@@ -57,7 +58,14 @@ export function calculatePackageAdjustedValue({ players = [], picks = [] } = {},
     adjustedAssetValues.push(adjusted);
   }
 
+  const pickTradability = context?.pickTradability ?? null;
   for (const pick of picks) {
+    // A pick that can no longer become a selection carries no value at all:
+    // a past season (when the current season is known), or one the
+    // tradability context rejects (used in the active draft, …).
+    if (pickTradability && !getPickTradability(pick, pickTradability).tradable) continue;
+    const pickSeason = resolvePickSeason(pick);
+    if (currentSeason != null && pickSeason != null && pickSeason < currentSeason) continue;
     const rawPickValue = getRawAssetValue({ assetType: 'pick', ...pick }, null, { ...context, currentSeason: rawPickCurrentSeason });
     const value = applyPackagePickContext(rawPickValue, pick, context);
     const adjusted = applyStrategicValuationModifiers({ assetType: 'pick', ...pick }, value, teamPosture, { currentSeason });

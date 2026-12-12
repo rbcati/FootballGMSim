@@ -191,6 +191,9 @@ function pickInventorySignature(picks) {
   return picks.map((pk) => [
     pk?.id, pk?.season, pk?.round, pk?.originalOwner, pk?.currentOwner,
     pk?.isCompensatory ? 1 : 0, pk?.compensatoryForName ?? '',
+    // Using a board slot mid-draft flips a pick's tradability without touching
+    // team.picks, so the flag is part of the signature.
+    pk?.tradable === false ? 0 : 1, pk?.untradableReason ?? '',
   ].join('|')).join(',');
 }
 

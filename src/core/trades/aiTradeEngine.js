@@ -14,6 +14,7 @@
  */
 
 import { getAssetValue } from './assetValuation.js';
+import { filterTradablePicks } from '../draft/pickTradability.js';
 import { computeTradeValueModifier } from './tradeRequestEngine.js';
 
 // ── Constants ─────────────────────────────────────────────────────────────────
@@ -137,6 +138,22 @@ export function computeAIOfferValue(targetPlayer, _aiTeam, context = {}, seed = 
   return discounted * needFactor * aggressionFactor * variance;
 }
 
+// ── Pick candidates ──────────────────────────────────────────────────────────
+
+/**
+ * The AI's offerable picks with their value: untradable picks (spent, past
+ * season, not on the active draft board) are dropped before any package is
+ * assembled, and anything valued at 0 is never offered.
+ */
+function offerablePicks(picks, season, options = {}) {
+  const ctx = options?.pickTradability ?? null;
+  const candidates = ctx ? filterTradablePicks(picks, ctx) : (Array.isArray(picks) ? picks : []);
+  const currentSeason = ctx?.currentYear ?? season;
+  return candidates
+    .map(pk => ({ ...pk, _value: getAssetValue(pk, null, { currentSeason, pickTradability: ctx }) }))
+    .filter(pk => pk._value > 0);
+}
+
 // ── Core: buildAITradeOffer ───────────────────────────────────────────────────
 
 /**
@@ -153,9 +170,12 @@ export function computeAIOfferValue(targetPlayer, _aiTeam, context = {}, seed = 
  * @param {number}   season       – current season
  * @param {number}   week         – current week
  * @param {number}   seed         – deterministic LCG seed
+ * @param {{ pickTradability?: object }} [options] – buildPickTradabilityContext
+ *        result; when given, untradable (spent / past-season) picks are never
+ *        offered and the remaining picks are valued against its league year
  * @returns {object|null}         – offer object or null
  */
-export function buildAITradeOffer(targetPlayer, aiTeam, aiPlayers, aiPicks, season, week, seed) {
+export function buildAITradeOffer(targetPlayer, aiTeam, aiPlayers, aiPicks, season, week, seed, options = {}) {
   if (!targetPlayer || !aiTeam) return null;
 
   const aiTeamId      = Number(aiTeam.id);
@@ -191,9 +211,9 @@ export function buildAITradeOffer(targetPlayer, aiTeam, aiPlayers, aiPicks, seas
     .map(p => ({ ...p, _value: getAssetValue(p, null, {}) }));
 
   const allPicks     = Array.isArray(aiPicks) ? aiPicks : [];
-  const aiTeamPicks  = allPicks
-    .filter(pk => Number(pk?.currentTeamId ?? pk?.teamId ?? -1) === aiTeamId)
-    .map(pk => ({ ...pk, _value: getAssetValue(pk, null, { currentSeason: season }) }));
+  const aiTeamPickRecords = allPicks
+    .filter(pk => Number(pk?.currentTeamId ?? pk?.teamId ?? -1) === aiTeamId);
+  const aiTeamPicks  = offerablePicks(aiTeamPickRecords, season, options);
 
   // Build bundle: picks first (best picks), then players (lowest-value first)
   const sortedPicks   = [...aiTeamPicks].sort((a, b) => b._value - a._value);
@@ -286,9 +306,10 @@ export function shouldAIUpdateOffer(existingOffer, _targetPlayer, season, week) 
  * @param {number}   season
  * @param {number}   week
  * @param {number}   seed
+ * @param {{ pickTradability?: object }} [options]
  * @returns {object|null}
  */
-export function improveAIOffer(existingOffer, targetPlayer, aiTeam, aiPlayers, aiPicks, season, week, seed) {
+export function improveAIOffer(existingOffer, targetPlayer, aiTeam, aiPlayers, aiPicks, season, week, seed, options = {}) {
   if (!existingOffer || !targetPlayer || !aiTeam) return null;
   if (existingOffer.status !== 'pending') return null;
 
@@ -326,9 +347,9 @@ export function improveAIOffer(existingOffer, targetPlayer, aiTeam, aiPlayers, a
     .map(p => ({ ...p, _value: getAssetValue(p, null, {}) }));
 
   const allPicks    = Array.isArray(aiPicks) ? aiPicks : [];
-  const aiTeamPicks = allPicks
-    .filter(pk => Number(pk?.currentTeamId ?? pk?.teamId ?? -1) === aiTeamId)
-    .map(pk => ({ ...pk, _value: getAssetValue(pk, null, { currentSeason: season }) }));
+  const aiTeamPickRecords = allPicks
+    .filter(pk => Number(pk?.currentTeamId ?? pk?.teamId ?? -1) === aiTeamId);
+  const aiTeamPicks  = offerablePicks(aiTeamPickRecords, season, options);
 
   const sortedPicks   = [...aiTeamPicks].sort((a, b) => b._value - a._value);
   const sortedPlayers = [...offerablePlayers].sort((a, b) => a._value - b._value);

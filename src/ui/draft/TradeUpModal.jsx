@@ -1,8 +1,25 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useMemo } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { ovrColor } from "./draftShared.js";
+
+export const NO_TRADABLE_PICKS_MESSAGE = "You have no tradable picks — used and past-season picks can't be traded.";
+
+/** The user's picks a trade can use (the worker flags spent / past-season picks). */
+export function selectUserTradablePicks(league) {
+  const userTeam = (league?.teams ?? []).find((t) => String(t?.id) === String(league?.userTeamId));
+  return (Array.isArray(userTeam?.picks) ? userTeam.picks : [])
+    .filter((pk) => pk != null && pk.id != null && pk.tradable !== false)
+    .slice()
+    .sort((a, b) => Number(a.season ?? a.year ?? 0) - Number(b.season ?? b.year ?? 0)
+      || Number(a.round ?? 9) - Number(b.round ?? 9)
+      || String(a.id).localeCompare(String(b.id)));
+}
+
+function tradeUpPickLabel(pk) {
+  return `${pk.season ?? pk.year ?? ""} R${pk.round ?? "?"}${pk.isCompensatory ? " COMP" : ""}`.trim();
+}
 
 export function TradeUpModal({ currentPick, league, actions, onClose, onTradeComplete }) {
   const [loading, setLoading] = useState(false);
@@ -13,6 +30,9 @@ export function TradeUpModal({ currentPick, league, actions, onClose, onTradeCom
 
   const targetTeamId = currentPick?.teamId;
   const userTeamId = league?.userTeamId;
+  // The board slot's league inventory record — the pick this trade asks for.
+  const targetPickId = currentPick?.inventoryPickId ?? null;
+  const tradablePicks = useMemo(() => selectUserTradablePicks(league), [league]);
 
   useEffect(() => {
     if (!actions?.getRoster || userTeamId == null) return;
@@ -37,14 +57,16 @@ export function TradeUpModal({ currentPick, league, actions, onClose, onTradeCom
     });
   };
 
-  const addPick = (round) => {
-    setMyPicks((prev) => [...prev, { id: `up_${round}_${Date.now()}`, round, year: (league?.year ?? 2025) + 1 }]);
-  };
+  const togglePick = (pick) => setMyPicks((prev) => (
+    prev.some((p) => String(p.id) === String(pick.id))
+      ? prev.filter((p) => String(p.id) !== String(pick.id))
+      : [...prev, pick]
+  ));
 
-  const removePick = (id) => setMyPicks((prev) => prev.filter((p) => p.id !== id));
+  const removePick = (id) => setMyPicks((prev) => prev.filter((p) => String(p.id) !== String(id)));
 
   const handlePropose = async () => {
-    if (targetTeamId == null || (offering.size === 0 && myPicks.length === 0)) return;
+    if (targetTeamId == null || targetPickId == null || (offering.size === 0 && myPicks.length === 0)) return;
     setLoading(true);
     setResult(null);
     try {
@@ -52,7 +74,7 @@ export function TradeUpModal({ currentPick, league, actions, onClose, onTradeCom
         userTeamId,
         targetTeamId,
         { playerIds: [...offering], pickIds: myPicks.map((p) => p.id) },
-        { playerIds: [], pickIds: [] },
+        { playerIds: [], pickIds: [targetPickId] },
       );
       if (resp?.payload) {
         setResult(resp.payload);
@@ -68,6 +90,7 @@ export function TradeUpModal({ currentPick, league, actions, onClose, onTradeCom
   };
 
   const hasSelection = offering.size > 0 || myPicks.length > 0;
+  const selectedIds = new Set(myPicks.map((p) => String(p.id)));
 
   return (
     <div onClick={onClose} style={{ position: "fixed", top: 0, left: 0, right: 0, bottom: 0, background: "rgba(0,0,0,0.75)", zIndex: 10000, display: "flex", alignItems: "center", justifyContent: "center", padding: "var(--space-4)" }}>
@@ -88,16 +111,22 @@ export function TradeUpModal({ currentPick, league, actions, onClose, onTradeCom
 
         <div style={{ marginBottom: "var(--space-3)" }}>
           <div style={{ fontSize: "var(--text-xs)", fontWeight: 700, color: "var(--text-muted)", marginBottom: "var(--space-2)", textTransform: "uppercase" }}>Offer Draft Picks</div>
-          <div style={{ display: "flex", gap: "var(--space-2)", flexWrap: "wrap" }}>
-            {[1, 2, 3, 4, 5].map((r) => (
-              <Button key={r} className="btn" style={{ fontSize: "var(--text-xs)", padding: "2px 8px" }} onClick={() => addPick(r)}>+ R{r}</Button>
-            ))}
-          </div>
+          {tradablePicks.length === 0 ? (
+            <div data-testid="trade-up-no-tradable-picks" style={{ fontSize: "var(--text-xs)", color: "var(--text-muted)" }}>
+              {NO_TRADABLE_PICKS_MESSAGE}
+            </div>
+          ) : (
+            <div style={{ display: "flex", gap: "var(--space-2)", flexWrap: "wrap" }}>
+              {tradablePicks.filter((pk) => !selectedIds.has(String(pk.id))).map((pk) => (
+                <Button key={pk.id} data-testid={`trade-up-pick-${pk.id}`} className="btn" style={{ fontSize: "var(--text-xs)", padding: "2px 8px" }} onClick={() => togglePick(pk)}>+ {tradeUpPickLabel(pk)}</Button>
+              ))}
+            </div>
+          )}
           {myPicks.length > 0 && (
             <div style={{ display: "flex", gap: "var(--space-1)", flexWrap: "wrap", marginTop: "var(--space-2)" }}>
               {myPicks.map((pk) => (
                 <span key={pk.id} style={{ fontSize: "var(--text-xs)", padding: "1px 6px", borderRadius: "var(--radius-pill)", background: "var(--accent)22", color: "var(--accent)", display: "inline-flex", alignItems: "center", gap: 4 }}>
-                  {pk.year} R{pk.round}{pk.isCompensatory ? " COMP" : ""}
+                  {tradeUpPickLabel(pk)}
                   <Button className="btn" onClick={() => removePick(pk.id)} style={{ background: "none", border: "none", color: "inherit", cursor: "pointer", padding: 0, fontSize: 11 }}>x</Button>
                 </span>
               ))}
@@ -122,7 +151,12 @@ export function TradeUpModal({ currentPick, league, actions, onClose, onTradeCom
           </div>
         </div>
 
-        <Button className="btn btn-primary" onClick={handlePropose} disabled={!hasSelection || loading} style={{ width: "100%", fontWeight: 700 }}>
+        {targetPickId == null && (
+          <div data-testid="trade-up-target-unavailable" style={{ fontSize: "var(--text-xs)", color: "var(--text-muted)", marginBottom: "var(--space-2)" }}>
+            This pick can't be traded from the draft room.
+          </div>
+        )}
+        <Button className="btn btn-primary" onClick={handlePropose} disabled={!hasSelection || loading || targetPickId == null} style={{ width: "100%", fontWeight: 700 }}>
           {loading ? "Evaluating..." : "Propose Trade"}
         </Button>
       </div>
