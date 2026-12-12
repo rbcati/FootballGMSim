@@ -3,6 +3,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { ovrColor } from "./draftShared.js";
+import { getPickDraftYear } from "../../core/contracts/leagueYear.js";
 
 export const NO_TRADABLE_PICKS_MESSAGE = "You have no tradable picks — used and past-season picks can't be traded.";
 
@@ -18,7 +19,7 @@ export function selectUserTradablePicks(league) {
 }
 
 function tradeUpPickLabel(pk) {
-  return `${pk.season ?? pk.year ?? ""} R${pk.round ?? "?"}${pk.isCompensatory ? " COMP" : ""}`.trim();
+  return `${getPickDraftYear(pk) ?? ""} R${pk.round ?? "?"}${pk.isCompensatory ? " COMP" : ""}`.trim();
 }
 
 export function TradeUpModal({ currentPick, league, actions, onClose, onTradeComplete }) {

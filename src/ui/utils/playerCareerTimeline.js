@@ -1,4 +1,5 @@
 import { buildActivityLogRows } from './activityLogViewModel.js';
+import { formatDraftYear } from '../../core/contracts/leagueYear.js';
 
 const TYPE_LABELS = {
   draft: 'Draft',
@@ -122,7 +123,12 @@ function formatDraftSummary(player, team) {
   const draft = player?.draft && typeof player.draft === 'object' ? player.draft : {};
   const round = player?.draftRound ?? draft.round ?? null;
   const pick = player?.draftPick ?? draft.pick ?? draft.overall ?? null;
-  const year = player?.draftYear ?? draft.year ?? draft.season ?? player?.year ?? null;
+  // player.draftYear is stored on the meta.year clock (the league year the
+  // draft was held in); the label shows the draft year (stored + 1). Legacy
+  // `draft.*` / `year` fields have no known producer and are shown as stored.
+  const year = player?.draftYear != null
+    ? formatDraftYear(player.draftYear)
+    : (draft.year ?? draft.season ?? player?.year ?? null);
   if (round == null && pick == null && year == null) return null;
   const parts = [
     year ? `${year}` : null,

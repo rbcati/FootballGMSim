@@ -2,6 +2,7 @@ import React, { useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { normalizeManagement } from "../utils/playerManagement.js";
 import { generateAITradeBlock } from "../../core/trades/tradeBlockGenerator.js";
+import { getPickDraftYear } from "../../core/contracts/leagueYear.js";
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -123,7 +124,7 @@ function LeagueBlockTeamGroup({ team, assets }) {
         >
           <span style={{ color: "var(--text-muted)", fontWeight: 600 }}>PICK</span>
           <span style={{ fontWeight: 600 }}>
-            {asset.pick?.season ? `${asset.pick.season} ` : ""}Round {asset.pick?.round ?? "?"}
+            {getPickDraftYear(asset.pick) != null ? `${getPickDraftYear(asset.pick)} ` : ""}Round {asset.pick?.round ?? "?"}
           </span>
           <span style={{ color: "var(--text-subtle)" }}>{asset.reason}</span>
         </div>

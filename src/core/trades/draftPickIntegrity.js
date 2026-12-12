@@ -16,6 +16,7 @@ export {
   describeUntradablePickReason,
   selectTradeUpFuturePicks,
 } from '../draft/pickTradability.js';
+import { getPickDraftYear } from '../contracts/leagueYear.js';
 
 // ── Accessor helpers ──────────────────────────────────────────────────────────
 
@@ -65,6 +66,25 @@ export function getPickValueKey(pick) {
   return `${season}-${round}-${orig}`;
 }
 
+function canonicalTeamKey(v) {
+  if (v == null || v === '') return null;
+  const n = Number(v);
+  return Number.isFinite(n) && String(n) === String(v).trim() ? String(n) : String(v);
+}
+
+function isCompensatoryRecord(pick) {
+  return Boolean(pick?.isCompensatory || pick?.compensatory);
+}
+
+/** Regular-slot key "season-round-originalOwner" (canonical team key), or null when all three are unknown. */
+function regularSlotKey(pick) {
+  const season = getPickSeason(pick);
+  const round = getPickRound(pick);
+  const orig = canonicalTeamKey(pick?.originalOwner);
+  if (season == null && round == null && orig == null) return null;
+  return `${season ?? 'x'}-${round ?? 'x'}-${orig ?? 'x'}`;
+}
+
 // ── Ownership index ───────────────────────────────────────────────────────────
 
 /**
@@ -97,7 +117,8 @@ export function buildPickOwnershipIndex(leagueState) {
  *  - No pick ID appears in more than one team's inventory.
  *  - pick.currentOwner matches the team whose inventory contains it.
  *  - Each pick has a round, season, and originalOwner field.
- *  - No two picks share the same semantic slot (season+round+originalOwner).
+ *  - No two REGULAR picks share the same semantic slot (season+round+originalOwner);
+ *    compensatory awards are excluded from that slot check only.
  *
  * @param {{ teams?: Array<{ id: number, picks?: object[] }> }} leagueState
  * @returns {{ valid: boolean, errors: Array<{ code: string, message: string, context: object }> }}
@@ -165,9 +186,13 @@ export function validatePickOwnership(leagueState) {
         });
       }
 
-      // --- Semantic duplicate: same slot appears twice ---
-      const vk = getPickValueKey(pick);
-      if (vk !== 'x-x-x') {
+      // --- Semantic duplicate: same regular slot appears twice ---
+      // Compensatory awards share (season, round, originalOwner) with the
+      // team's own regular pick by design, so only regular picks are keyed
+      // here (they are still checked for duplicate ids and owner mismatches
+      // above). Team ids compare by canonical key (3 and "3" are one team).
+      const vk = isCompensatoryRecord(pick) ? null : regularSlotKey(pick);
+      if (vk != null) {
         if (seenValueKeys.has(vk)) {
           errors.push({
             code: 'duplicate_pick_identity',
@@ -259,19 +284,21 @@ function lookupAbbr(teamId, teamLookup) {
  * @param {Map | object | null} teamLookup  Map<id, { abbr }> or plain object. Optional.
  * @returns {string}
  *
- * Examples:
+ * The year shown is the draft year (stored season + 1, see getPickDraftYear).
+ *
+ * Examples (stored season 2027):
  *   "2028 1st Round"          — still with original owner
  *   "2028 1st Round via PIT"  — traded; original owner is PIT
  */
 export function getPickLabel(pick, teamLookup = null) {
   if (!pick) return 'Future pick';
 
-  const season = pick?.season ?? pick?.year;
+  const draftYear = getPickDraftYear(pick);
   const round = pick?.round;
   const currentOwner = pick?.currentOwner != null ? Number(pick.currentOwner) : null;
   const originalOwner = pick?.originalOwner != null ? Number(pick.originalOwner) : null;
 
-  const seasonPart = season != null ? `${season} ` : '';
+  const seasonPart = draftYear != null ? `${draftYear} ` : '';
   const roundPart = formatRound(round);
   const base = `${seasonPart}${roundPart}`;
 

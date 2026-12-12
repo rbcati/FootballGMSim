@@ -49,6 +49,7 @@ import { getPlayerAwardSummary, AWARD_LABELS, AWARD_TYPES } from "../../core/awa
 import { getNegotiationContext } from "../../core/contracts/negotiationModifiers.js";
 import { TRACKED_STATS } from "../../core/awards/statLeaderboard.js";
 import { getHiddenDevTraitLabel } from "../../core/draft/draftVariance.js";
+import { formatDraftYear } from "../../core/contracts/leagueYear.js";
 
 ChartJS.register(CategoryScale, LinearScale, PointElement, LineElement, Tooltip, Legend);
 
@@ -1291,7 +1292,7 @@ export default function PlayerProfile({
                 <div style={{ marginTop: "var(--space-2)", display: "flex", gap: 6, flexWrap: "wrap", fontSize: "var(--text-xs)" }}>
                   <span className="status-chip info">Contract: {summaryChips.find((chip) => chip.label === "Contract")?.value ?? "Not available"}</span>
                   <span className="status-chip muted">Status: {getPlayerAvailabilityLabel(playerView)}</span>
-                  {activeProfileTab === "Career" && (playerView.draftYear || playerView.draftRound || playerView.draftPick) ? <span className="status-chip muted">Draft: {playerView.draftYear ?? "—"} R{playerView.draftRound ?? "—"} P{playerView.draftPick ?? "—"}</span> : null}
+                  {activeProfileTab === "Career" && (playerView.draftYear || playerView.draftRound || playerView.draftPick) ? <span className="status-chip muted">Draft: {formatDraftYear(playerView.draftYear) ?? "—"} R{playerView.draftRound ?? "—"} P{playerView.draftPick ?? "—"}</span> : null}
                   {activeProfileTab === "Ratings" && quickTags.map((tag) => <span key={tag} className="status-chip success">{tag}</span>)}
                   {(player?.contract?.tag === 'franchise' || player?.isTagged) && (
                     <span className="status-chip warning" title="Franchise Tagged — player is locked to this team for the season.">Franchise Tagged</span>
@@ -1528,7 +1529,7 @@ export default function PlayerProfile({
                       {draftContext.draftedByAbbr ? (
                         <span>
                           Drafted by <strong style={{ color: "var(--text)" }}>{draftContext.draftedByAbbr}</strong>
-                          {draftContext.draftYear != null ? ` · ${draftContext.draftYear}` : ""}
+                          {formatDraftYear(draftContext.draftYear) != null ? ` · ${formatDraftYear(draftContext.draftYear)}` : ""}
                           {draftContext.round != null ? ` · R${draftContext.round}` : ""}
                           {draftContext.pickInRound != null ? ` pick ${draftContext.pickInRound}` : ""}
                           {draftContext.overall != null ? ` (#${draftContext.overall})` : ""}

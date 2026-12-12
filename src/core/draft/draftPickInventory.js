@@ -222,6 +222,133 @@ export function buildUngeneratedRegularPicks({ teams = [], season, rounds, draft
   return created;
 }
 
+/** A compensatory award (canonical `isCompensatory`, legacy `compensatory`). */
+export function isCompensatoryPick(pick) {
+  return Boolean(pick?.isCompensatory || pick?.compensatory);
+}
+
+/**
+ * Explicit original-team provenance of a pick record: `originalOwner`, else
+ * the legacy `originalTeamId` alias. Never falls back to the holder or the
+ * current owner — a record without provenance is ambiguous, not guessed.
+ */
+function explicitOriginalTeam(pick) {
+  return teamKey(pick?.originalOwner ?? pick?.originalTeamId);
+}
+
+/**
+ * Plan the rolling draft-pick horizon: every team holds one regular pick per
+ * round for the draft seasons `year .. year + horizon - 1` (when a draft is
+ * running, `year` is skipped so its board is never altered).
+ *
+ * Pure: inputs are not mutated and nothing is written. The caller attaches
+ * `created` to each record's `originalOwner` team.
+ *
+ * Pick `id` is the authoritative identity. `(season, round, originalOwner)`
+ * over REGULAR records only (compensatory awards excluded) is the secondary
+ * existence key. Per (season, round):
+ *   - no regular record at all      → one new record per team
+ *   - exactly one per league team   → nothing (traded and spent records kept)
+ *   - anything else                 → fail closed: an ambiguity is reported
+ *     and NO record is created for that (season, round):
+ *       `missing_original_owner`  a regular record with no original team
+ *       `unknown_original_owner`  original team not in the league
+ *       `duplicate_regular_pick`  two regular records for one original team
+ *       `partial_round`           some teams have no record
+ *
+ * New ids are `pick-${season}-r${round}-t${teamId}`, suffixed `-n` when any
+ * existing record (spent ones included) or earlier new record holds the id.
+ *
+ * @param {{ teams: object[], year: number, rounds: number, horizon?: number, draftActive?: boolean }} input
+ * @returns {{ created: object[], ambiguities: object[], seasons: number[] }}
+ */
+export function planRollingPickHorizon({ teams = [], year, rounds, horizon = 3, draftActive = false } = {}) {
+  const baseYear = toNum(year);
+  const roundCount = toNum(rounds);
+  const span = toNum(horizon);
+  if (baseYear == null || roundCount == null || roundCount < 1 || span == null || span < 1) {
+    return { created: [], ambiguities: [], seasons: [] };
+  }
+  // Normalize legacy ownership fields first (on copies), exactly as the draft
+  // start does; existence below reads only explicit original-team provenance.
+  const { teams: repaired } = applyPickOwnershipRepairs(teams);
+  const leagueTeams = repaired.filter((t) => teamKey(t?.id) != null);
+  const leagueKeys = new Set(leagueTeams.map((t) => teamKey(t.id)));
+
+  const existingIds = new Set();
+  for (const team of repaired) {
+    for (const pick of Array.isArray(team?.picks) ? team.picks : []) {
+      if (pick?.id != null && pick.id !== '') existingIds.add(String(pick.id));
+    }
+  }
+
+  const seasons = [];
+  for (let offset = draftActive ? 1 : 0; offset < span; offset++) seasons.push(baseYear + offset);
+
+  const created = [];
+  const ambiguities = [];
+  for (const season of seasons) {
+    const byRound = new Map(); // round → regular rows
+    for (const row of collectSeasonInventory(repaired, season)) {
+      if (isCompensatoryPick(row.pick)) continue;
+      const round = toNum(row.pick?.round);
+      if (round == null || round < 1 || round > roundCount) continue;
+      if (!byRound.has(round)) byRound.set(round, []);
+      byRound.get(round).push(row);
+    }
+    for (let round = 1; round <= roundCount; round++) {
+      const rows = byRound.get(round) ?? [];
+      if (rows.length === 0) {
+        for (const team of leagueTeams) {
+          let id = `pick-${season}-r${round}-t${team.id}`;
+          for (let n = 2; existingIds.has(id); n++) id = `pick-${season}-r${round}-t${team.id}-${n}`;
+          existingIds.add(id);
+          created.push({
+            id,
+            season,
+            round,
+            originalOwner: team.id,
+            currentOwner: team.id,
+            isCompensatory: false,
+          });
+        }
+        continue;
+      }
+      const pickIds = rows.map((r) => r.pickId);
+      const missingProvenance = rows.filter((r) => explicitOriginalTeam(r.pick) == null);
+      if (missingProvenance.length) {
+        ambiguities.push({ season, round, reason: 'missing_original_owner', pickIds: missingProvenance.map((r) => r.pickId) });
+        continue;
+      }
+      const unknown = rows.filter((r) => !leagueKeys.has(explicitOriginalTeam(r.pick)));
+      if (unknown.length) {
+        ambiguities.push({ season, round, reason: 'unknown_original_owner', pickIds: unknown.map((r) => r.pickId) });
+        continue;
+      }
+      const byOriginal = new Map();
+      for (const r of rows) {
+        const key = explicitOriginalTeam(r.pick);
+        if (!byOriginal.has(key)) byOriginal.set(key, []);
+        byOriginal.get(key).push(r.pickId);
+      }
+      const duplicated = [...byOriginal.entries()].filter(([, ids]) => ids.length > 1);
+      if (duplicated.length) {
+        ambiguities.push({
+          season, round, reason: 'duplicate_regular_pick',
+          pickIds: duplicated.flatMap(([, ids]) => ids),
+          originalTeamIds: duplicated.map(([key]) => key),
+        });
+        continue;
+      }
+      const missingTeams = leagueTeams.filter((t) => !byOriginal.has(teamKey(t.id))).map((t) => t.id);
+      if (missingTeams.length) {
+        ambiguities.push({ season, round, reason: 'partial_round', pickIds, missingOriginalTeamIds: missingTeams });
+      }
+    }
+  }
+  return { created, ambiguities, seasons };
+}
+
 /**
  * Map the authoritative pick inventory for `season` onto draft board slots.
  *

@@ -88,7 +88,8 @@ describe.sequential('spent and past-season picks in worker trades', () => {
     const userFutureR1 = pickOf(USER, YEAR + 1, 1);
     const sent = await offer(['hist-2025-r1-u', userFutureR1.id], []);
     expect(sent).toMatchObject({ accepted: false, rejectionType: 'invalid_pick', pickId: 'hist-2025-r1-u' });
-    expect(sent.reason).toMatch(/2025.*already happened/);
+    // Rejection copy names the draft year: stored season 2025 is the 2026 draft.
+    expect(sent.reason).toMatch(/2026.*already happened/);
 
     const asked = await offer([userFutureR1.id], ['hist-2025-r1-ai']);
     expect(asked).toMatchObject({ accepted: false, rejectionType: 'invalid_pick', pickId: 'hist-2025-r1-ai' });

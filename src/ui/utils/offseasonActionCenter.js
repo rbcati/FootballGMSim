@@ -119,9 +119,16 @@ function deriveExpiringPriority(expiring = []) {
   };
 }
 
+/**
+ * Draft capital = picks the team can still use or trade. Spent and
+ * past-season records stay in the inventory flagged `tradable: false` (view
+ * state, see buildViewState), so they are not counted.
+ */
 function deriveDraftPickCount(userTeam) {
   const picks = userTeam?.picksOwned ?? userTeam?.draftPicks ?? userTeam?.picks ?? [];
-  return Array.isArray(picks) ? picks.length : toNumber(userTeam?.numDraftPicks, 0);
+  return Array.isArray(picks)
+    ? picks.filter((pk) => pk != null && pk?.tradable !== false).length
+    : toNumber(userTeam?.numDraftPicks, 0);
 }
 
 export function buildOffseasonActionCenter(league) {

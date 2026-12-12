@@ -65,8 +65,9 @@ describe('TradeFinder outgoing picks', () => {
 
   it('offers only tradable picks', () => {
     render(<TradeFinder league={finderLeague([pick('f', 2027, 1, true), pick('p', 2025, 1, false, 'past_season')])} workspace={{ partnerTeamId: 1 }} />);
-    expect(screen.getByRole('button', { name: '2027 R1 pick' })).toBeTruthy();
-    expect(screen.queryByRole('button', { name: '2025 R1 pick' })).toBeNull();
+    // Labels show the draft year (stored season + 1).
+    expect(screen.getByRole('button', { name: '2028 R1 pick' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '2026 R1 pick' })).toBeNull();
     expect(screen.queryByTestId('trade-finder-no-tradable-picks')).toBeNull();
   });
 

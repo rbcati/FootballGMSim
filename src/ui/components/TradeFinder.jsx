@@ -9,6 +9,7 @@ import { rankTradePartners, playerAssetValue, pickAssetValue, buildCounterAdjust
 import { normalizeManagement, CONTRACT_PLAN_LABELS, TRADE_STATUS_LABELS } from '../utils/playerManagement.js';
 import { buildAskOfferOutcome } from '../utils/tradeFinderOffers.js';
 import { buildTradeFinderAnalysis } from '../../core/trades/tradeFinderAnalysis.js';
+import { getPickDraftYear } from '../../core/contracts/leagueYear.js';
 import { buildTradeFinderProfileContext } from '../utils/playerProfileContext.js';
 import TradeExplanationPanel from './TradeExplanationPanel.jsx';
 
@@ -337,7 +338,7 @@ export default function TradeFinder({ league, actions, onPlayerSelect, onOpenTra
                 )}
                 {userPicks.map((pk) => (
                   <button key={pk.id} onClick={() => setOutgoingPicks((prev) => prev.includes(pk.id) ? prev.filter((id) => id !== pk.id) : [...prev, pk.id])} style={{ textAlign: 'left', border: '1px solid var(--hairline)', background: outgoingPicks.includes(pk.id) ? 'var(--accent-muted)' : 'var(--surface)', borderRadius: 8, padding: '8px 10px' }}>
-                    {pk.season} R{pk.round} pick
+                    {getPickDraftYear(pk) ?? "Future"} R{pk.round} pick
                   </button>
                 ))}
               </div>

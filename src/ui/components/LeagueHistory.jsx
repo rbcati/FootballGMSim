@@ -8,6 +8,7 @@ import { buildCompletedGamePresentation, openResolvedBoxScore } from "../utils/b
 import { AWARD_DISPLAY_NAMES } from '../../core/footballMeta';
 import { buildLeagueHistoryTopPerformers, getArchivedPlayerSeasonRows } from '../../core/playerSeasonStatsArchive.js';
 import { normalizeArchivedMajorTransactions } from '../../core/transactionTimeline.js';
+import { formatDraftYear } from '../../core/contracts/leagueYear.js';
 import { buildShowingLabel, rowMatchesSearch, stableSortRows, uniqueFilterOptions } from "../utils/dataBrowser.js";
 import { buildLeagueRecordsRows, filterRecordRows, SCOPE_OPTIONS, CATEGORY_OPTIONS } from '../utils/leagueRecordsViewModel.js';
 import { normalizeAwardsRows, normalizeHofRows } from '../utils/awardsHallOfFameViewModel.js';
@@ -701,7 +702,7 @@ function SeasonDraftClassSnippet({ seasonId, year, actions, onPlayerSelect }) {
       <div className="text-xs font-black uppercase tracking-wide text-[color:var(--text-subtle)]">Draft class memory</div>
       <div className="text-sm text-[color:var(--text-muted)]">
         Class status: <span className="font-semibold text-[color:var(--text)]">{status}</span>
-        {year != null ? <span> · {year} class</span> : null}
+        {formatDraftYear(year) != null ? <span> · {formatDraftYear(year)} Draft class</span> : null}
       </div>
       {topPick ? (
         <div className="text-sm">

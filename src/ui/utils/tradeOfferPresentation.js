@@ -1,4 +1,5 @@
 import { buildTeamIntelligence } from "./teamIntelligence.js";
+import { getPickDraftYear } from "../../core/contracts/leagueYear.js";
 
 const POSITION_ALIASES = {
   HB: "RB", FB: "RB", FL: "WR", SE: "WR",
@@ -65,7 +66,7 @@ function roundSuffix(roundRaw) {
 
 export function formatPickLabel(pick, teamsById = new Map()) {
   if (!pick) return "Future pick";
-  const year = pick?.season ?? pick?.year ?? "Future";
+  const year = getPickDraftYear(pick) ?? "Future";
   const round = roundSuffix(pick?.round ?? "?");
   const sourceAbbr =
     pick?.originalOwnerAbbr

@@ -1,5 +1,6 @@
 import React, { useState, useMemo, useCallback } from "react";
 import { buildTeamIntelligence, classifyNeedFitForProspect } from "../utils/teamIntelligence.js";
+import { getDraftLeagueYear } from "../../core/contracts/leagueYear.js";
 
 function seededRng(seed) {
   let s = seed | 0;
@@ -142,7 +143,7 @@ export default function MockDraft({ league, onPlayerSelect }) {
   return (
     <div style={{ maxWidth: 860, margin: "0 auto" }}>
       <h2 style={{ fontSize: "var(--text-lg, 18px)", fontWeight: 800, color: "var(--text)", marginBottom: 4 }}>Mock Draft Planner</h2>
-      <p style={{ fontSize: "var(--text-xs, 12px)", color: "var(--text-muted)", marginBottom: 12 }}>{league?.year} Draft · Uses live class + team intelligence · estimate-based</p>
+      <p style={{ fontSize: "var(--text-xs, 12px)", color: "var(--text-muted)", marginBottom: 12 }}>{getDraftLeagueYear(league) ?? ""} Draft · Uses live class + team intelligence · estimate-based</p>
 
       <div className="stat-box" style={{ marginBottom: 12, padding: 12 }}>
         <div style={{ fontSize: 12, color: "var(--text-muted)" }}>

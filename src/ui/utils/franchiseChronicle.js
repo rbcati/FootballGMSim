@@ -1,3 +1,5 @@
+import { formatDraftYear } from '../../core/contracts/leagueYear.js';
+
 function safeNum(value, fallback = 0) {
   const n = Number(value);
   return Number.isFinite(n) ? n : fallback;
@@ -157,7 +159,9 @@ function normalizePickLabel(pick) {
   if (!pick) return null;
   if (typeof pick === 'string') return trimText(pick);
   if (pick?.label) return trimText(pick.label);
-  const year = pick?.year ?? pick?.season;
+  // Stored year/season is the league year the draft is held in; the label
+  // shows the draft year (stored + 1). Event ids keep the stored season.
+  const year = formatDraftYear(pick?.year ?? pick?.season);
   const round = pick?.round ?? pick?.rd;
   const number = pick?.pick ?? pick?.overall ?? pick?.selection;
   const parts = [
