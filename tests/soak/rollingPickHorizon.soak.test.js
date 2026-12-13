@@ -21,7 +21,10 @@
  *   - a pick's originalOwner never changes and its currentOwner is always
  *     its holder (traded picks keep both across rollovers);
  *   - across the 10 seasons at least one real AI move of a future pick
- *     (season > league year at the time) executes;
+ *     (season > league year at the time) executes; a scripted future-pick
+ *     swap with an AI team through the real TRADE_OFFER path guarantees one
+ *     (organic draft-day trade-ups previously fired only on punters — see
+ *     swapFuturePicks — and are tracked in the Trade AI follow-up);
  *   - legacy records (traded / compensatory / `year`-only) survive untouched.
  *
  * Run with `npm run test:soak` (vitest.soak.config.ts).
@@ -42,6 +45,7 @@ const TEAMS = 32;
 const ROUNDS = 7;
 const SEASONS = 10;
 const ROSTER_FLOOR = 53;
+const SWAP_AI_TEAM = 12;
 const POS_MIN = { QB: 2, OL: 5, DL: 4, K: 1, P: 1, WR: 3, RB: 2, TE: 2, LB: 3, CB: 3, S: 2 };
 const payloadOf = (msg) => (msg?.payload?._jsonPayload ? JSON.parse(msg.payload._jsonPayload) : msg?.payload);
 const send = (type, payload = {}) => globalThis.self.onmessage({ data: { type, payload } });
@@ -93,6 +97,56 @@ function seedCompMovements(year) {
 function integrityErrors() {
   return validatePickOwnership({ teams: cache.getAllTeams() }).errors
     .filter((e) => ['duplicate_pick_id', 'duplicate_pick_identity', 'pick_owner_mismatch'].includes(e.code));
+}
+
+/**
+ * Scripted future-pick-for-future-pick swap through the real worker trade path
+ * (TRADE_OFFER → handleTradeOffer → executeAcceptedTrade). The user's round-1
+ * pick of `season` goes to `aiTeamId` for that team's round-2 pick of the same
+ * season. Organic AI draft-day trade-ups previously fired only on punters (the
+ * `< 75 OVR` severe-need check in the trade-up engine treats nearly every K/P
+ * room as a severe need); that is tracked in the Trade AI follow-up, so this
+ * swap makes sure a transferred future pick always rides the rolling horizon.
+ */
+async function swapFuturePicks(label, aiTeamId, season) {
+  const before = inventory();
+  const beforeIds = before.map(({ pick }) => String(pick.id)).sort();
+  const give = cache.getTeam(USER).picks.find((p) => seasonOf(p) === season && p.round === 1 && Number(p.originalOwner) === USER);
+  const get = cache.getTeam(aiTeamId).picks.find((p) => seasonOf(p) === season && p.round === 2 && Number(p.originalOwner) === aiTeamId);
+  expect(give, `${label}: user ${season} R1 exists`).toBeTruthy();
+  expect(get, `${label}: team ${aiTeamId} ${season} R2 exists`).toBeTruthy();
+
+  const res = await dispatchWorker(toWorker.TRADE_OFFER, {
+    fromTeamId: USER,
+    toTeamId: aiTeamId,
+    offering: { playerIds: [], pickIds: [give.id] },
+    receiving: { playerIds: [], pickIds: [get.id] },
+  });
+  const response = payloadOf(res) ?? {};
+  expect(res.type, `${label}: trade response`).toBe(toUI.TRADE_RESPONSE);
+  expect(response, `${label}: worker accepts the future-pick swap`).toMatchObject({ accepted: true });
+
+  const after = inventory();
+  const holderOf = (id) => after.find(({ pick }) => String(pick.id) === String(id));
+  const gave = holderOf(give.id);
+  const got = holderOf(get.id);
+  expect({ holder: gave.holder, currentOwner: Number(gave.pick.currentOwner), originalOwner: Number(gave.pick.originalOwner) })
+    .toEqual({ holder: aiTeamId, currentOwner: aiTeamId, originalOwner: USER });
+  expect({ holder: got.holder, currentOwner: Number(got.pick.currentOwner), originalOwner: Number(got.pick.originalOwner) })
+    .toEqual({ holder: USER, currentOwner: USER, originalOwner: aiTeamId });
+  expect(after.map(({ pick }) => String(pick.id)).sort(), `${label}: no pick created or lost`).toEqual(beforeIds);
+  expect(integrityErrors(), `${label}: integrity after swap`).toEqual([]);
+  return { gaveId: String(give.id), gotId: String(get.id) };
+}
+
+/** Holder/currentOwner/originalOwner of a swapped pick still match after rollovers (until it is used). */
+function assertSwapHeld(label, swap, aiTeamId) {
+  for (const [id, holder, original] of [[swap.gaveId, aiTeamId, USER], [swap.gotId, USER, aiTeamId]]) {
+    const rec = inventory().find(({ pick }) => String(pick.id) === id);
+    expect(rec, `${label}: swapped pick ${id} still in the inventory`).toBeTruthy();
+    expect({ holder: rec.holder, currentOwner: Number(rec.pick.currentOwner ?? rec.holder), originalOwner: Number(rec.pick.originalOwner) }, `${label}: ${id}`)
+      .toEqual({ holder, currentOwner: holder, originalOwner: original });
+  }
 }
 
 /** Tracks per-pick provenance and future-pick moves across checkpoints. */
@@ -245,11 +299,14 @@ describe.sequential('10-season draft-pick economy soak', () => {
     const tracker = makeTracker(new Set([String(tradedPick.id)]));
     tracker.checkpoint('start');
     assertPostRolloverWindow('start');
+    // Scripted future-pick swap (see swapFuturePicks): 2028 is the far end of the window.
+    const swap = await swapFuturePicks('fresh swap', SWAP_AI_TEAM, 2028);
     for (let s = 1; s <= SEASONS; s++) {
       await runLeagueYear(tracker, `fresh season ${s}`);
       const rec = inventory().find(({ pick }) => String(pick.id) === String(tradedPick.id));
       expect(rec, 'traded pick still in the inventory').toBeTruthy();
       expect({ holder: rec.holder, originalOwner: rec.pick.originalOwner }).toEqual({ holder: 9, originalOwner: 5 });
+      if (Number(cache.getMeta().year) <= 2028) assertSwapHeld(`fresh season ${s}`, swap, SWAP_AI_TEAM);
     }
     expect(cache.getMeta().year).toBe(2026 + SEASONS);
     const ids = inventory().map(({ pick }) => String(pick.id));
@@ -284,10 +341,13 @@ describe.sequential('10-season draft-pick economy soak', () => {
     assertPostRolloverWindow('legacy load');
     const preserved = () => JSON.stringify(inventory().filter(({ pick }) => seasonOf(pick) <= 2028 || pick.id === 'legacy-comp-2027-r3').map(({ pick, holder }) => ({ ...pick, holder })).sort((a, b) => String(a.id).localeCompare(String(b.id))));
     expect(preserved()).toBe(legacySnapshot);
+    // Scripted future-pick swap (see swapFuturePicks) on a backfilled season at the far end of the window.
+    const swap = await swapFuturePicks('legacy swap', SWAP_AI_TEAM, 2032);
 
     for (let s = 1; s <= SEASONS; s++) {
       await runLeagueYear(tracker, `legacy season ${s}`);
       expect(preserved(), `legacy season ${s}: pre-existing records untouched`).toBe(legacySnapshot);
+      if (Number(cache.getMeta().year) <= 2032) assertSwapHeld(`legacy season ${s}`, swap, SWAP_AI_TEAM);
     }
     expect(cache.getMeta().year).toBe(2030 + SEASONS);
     const ids = inventory().map(({ pick }) => String(pick.id));
