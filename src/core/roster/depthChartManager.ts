@@ -665,3 +665,77 @@ export function optimizeDepthChartForPlan(team: Team, context: ValidationContext
   result.changes.push(mode === 'best_available' ? 'Auto-set best available depth chart.' : `Optimized lineup for ${team.weeklyGamePlan?.offPlanId ?? 'balanced'} / ${team.weeklyGamePlan?.defPlanId ?? 'balanced'} plan.`);
   return result;
 }
+
+
+/** Minimum OVR edge a challenger needs to unseat a healthy incumbent. */
+export const AI_DEPTH_PROMOTION_MARGIN = 3;
+
+export interface AiOptimizeResult {
+  modified: boolean;
+  assignments: Record<string, (number | string)[]>;
+  promotions: { rowKey: string; playerId: number | string; displacedId: number | string | null }[];
+}
+
+/**
+ * AI-only quality pass over an existing depth chart. Repair never re-ranks, so
+ * a better player signed or acquired after the chart was built sat behind the
+ * incumbent. For every position row, slot by slot, a healthy challenger takes
+ * the slot when his OVR is at least `margin` above the incumbent (or at once
+ * when the incumbent is hurt or absent). Challengers are players of that natural
+ * position already in the row or on no row at all, so other rows are never
+ * raided. Never call this for a human-managed team.
+ */
+export function optimizeAiDepthChart(
+  team: Team,
+  { margin = AI_DEPTH_PROMOTION_MARGIN }: { margin?: number } = {},
+): AiOptimizeResult {
+  const rosterMap = new Map(team.roster.map((p) => [String(p.id), p]));
+  const assignments: Record<string, (number | string)[]> = {};
+  for (const [key, ids] of Object.entries(team.depthChart ?? {})) {
+    assignments[key] = (ids ?? []).filter((id) => rosterMap.has(String(id)));
+  }
+  const assigned = new Set<string>();
+  for (const ids of Object.values(assignments)) for (const id of ids) assigned.add(String(id));
+
+  const result: AiOptimizeResult = { modified: false, assignments, promotions: [] };
+  for (const row of DEPTH_CHART_ROWS as DepthChartRow[]) {
+    if (row.key === 'RS') continue;
+    const current = [...(assignments[row.key] ?? [])];
+    const inRow = new Set(current.map(String));
+    const spare = team.roster.filter((p) => !assigned.has(String(p.id)) && !inRow.has(String(p.id)) && isNaturalFit(p, row));
+    // Healthy incumbents keep their order; unavailable ones sink behind them.
+    const incumbents = current.map((id) => rosterMap.get(String(id)) as Player);
+    const order: Player[] = [
+      ...incumbents.filter((p) => !isUnavailable(p)),
+      ...spare.filter((p) => !isUnavailable(p)).sort((a, b) => (b.ovr ?? 0) - (a.ovr ?? 0) || String(a.id).localeCompare(String(b.id))),
+      ...incumbents.filter((p) => isUnavailable(p)),
+    ];
+    const slots = Math.min(row.slots, order.length);
+    for (let i = 0; i < slots; i += 1) {
+      const incumbent = order[i];
+      const incumbentOut = isUnavailable(incumbent) || !isNaturalFit(incumbent, row);
+      let bestIdx = -1;
+      for (let j = i + 1; j < order.length; j += 1) {
+        const challenger = order[j];
+        if (isUnavailable(challenger)) continue;
+        const edge = (challenger.ovr ?? 0) - (incumbent.ovr ?? 0);
+        const qualifies = incumbentOut || edge >= margin;
+        if (!qualifies) continue;
+        if (bestIdx < 0 || (challenger.ovr ?? 0) > (order[bestIdx].ovr ?? 0)) bestIdx = j;
+      }
+      if (bestIdx > i) {
+        const [promoted] = order.splice(bestIdx, 1);
+        order.splice(i, 0, promoted);
+        result.promotions.push({ rowKey: row.key, playerId: promoted.id, displacedId: incumbent?.id ?? null });
+      }
+    }
+    const next = order.slice(0, row.slots).map((p) => p.id);
+    const changed = next.length !== current.length || next.some((id, idx) => String(id) !== String(current[idx]));
+    if (changed) {
+      assignments[row.key] = next;
+      result.modified = true;
+      next.forEach((id) => assigned.add(String(id)));
+    }
+  }
+  return result;
+}

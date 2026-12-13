@@ -12,7 +12,8 @@ const POSITION_GROUPS = Object.freeze([
   'LB',
   'CB',
   'S',
-  'KP',
+  'K',
+  'P',
 ]);
 
 const GROUP_TO_POS = Object.freeze({
@@ -25,7 +26,8 @@ const GROUP_TO_POS = Object.freeze({
   LB: ['LB', 'MLB', 'OLB'],
   CB: ['CB'],
   S: ['S', 'SS', 'FS'],
-  KP: ['K', 'P'],
+  K: ['K'],
+  P: ['P'],
 });
 
 const STARTER_TARGET = Object.freeze({
@@ -38,7 +40,8 @@ const STARTER_TARGET = Object.freeze({
   LB: 3,
   CB: 3,
   S: 2,
-  KP: 2,
+  K: 1,
+  P: 1,
 });
 
 const DEPTH_TARGET = Object.freeze({
@@ -51,7 +54,8 @@ const DEPTH_TARGET = Object.freeze({
   LB: 5,
   CB: 5,
   S: 4,
-  KP: 2,
+  K: 1,
+  P: 1,
 });
 
 function calculateWinPct(team = {}) {
@@ -113,7 +117,7 @@ function buildPositionalNeed(group, roster, archetype = 'middle') {
   );
 
   if (group === 'QB') priority = Math.round(priority * 1.35);
-  if (group === 'KP') priority = Math.round(priority * 0.7);
+  if (group === 'K' || group === 'P') priority = Math.round(priority * 0.7);
   if (archetype === 'contender' && ['OL', 'DL_EDGE', 'CB', 'S', 'QB'].includes(group)) priority += 8;
   if (['rebuild', 'development'].includes(archetype) && ['QB', 'WR', 'CB', 'DL_EDGE', 'OL'].includes(group)) priority += 10;
 

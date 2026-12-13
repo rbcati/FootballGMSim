@@ -299,7 +299,19 @@ export const cache = {
   updatePlayer: (id, patch) => {
     const p = (id != null) ? (_players.get(String(id)) ?? null) : null;
     if (!p) return;
+    // A player changing teams (FA signing, trade, draft, waiver/cut) must not
+    // carry his old team's depth slot: a stale depthOrder of 1 would outrank
+    // the new team's real starter in the sim's depthOrder-first sort.
+    const changesTeam = !!patch
+      && Object.prototype.hasOwnProperty.call(patch, 'teamId')
+      && String(patch.teamId ?? '') !== String(p.teamId ?? '');
     Object.assign(p, patch);
+    if (changesTeam
+      && !Object.prototype.hasOwnProperty.call(patch, 'depthOrder')
+      && !Object.prototype.hasOwnProperty.call(patch, 'depthChart')) {
+      p.depthOrder = 0;
+      p.depthChart = null;
+    }
     if (patch && Object.prototype.hasOwnProperty.call(patch, 'contract')) syncPlayerContractYears(p);
     _dirty.players.add(p.id);
   },

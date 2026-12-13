@@ -55,14 +55,15 @@ describe('buildAiTeamStrategy', () => {
       makePlayer({ pos: 'P', ovr: 60, potential: 66 }),
     ];
     const qbNeed = __internal.buildPositionalNeed('QB', roster, 'middle');
-    const kpNeed = __internal.buildPositionalNeed('KP', roster, 'middle');
+    const kpNeed = __internal.buildPositionalNeed('K', roster, 'middle');
     expect(qbNeed.priority).toBeGreaterThan(kpNeed.priority);
   });
 
   it('maps granular positions to strategy need groups for draft/FA scoring', () => {
     expect(mapPlayerPosToNeedGroup('DE')).toBe('DL_EDGE');
     expect(mapPlayerPosToNeedGroup('OT')).toBe('OL');
-    expect(mapPlayerPosToNeedGroup('K')).toBe('KP');
+    expect(mapPlayerPosToNeedGroup('K')).toBe('K');
+    expect(mapPlayerPosToNeedGroup('P')).toBe('P');
     expect(mapPlayerPosToNeedGroup('QB')).toBe('QB');
   });
 

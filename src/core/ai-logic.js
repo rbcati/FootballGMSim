@@ -28,6 +28,12 @@ import { resolveFreeAgentSigning } from './contracts/rookieContractRules.js';
 import { evaluatePendingOfferCapReservation } from './pendingOfferCapModel.js';
 import { evaluatePlayerMarketRealism, normalizePositionGroup } from './marketRealismModel.js';
 import { executeAIOffseasonCuts } from './roster/aiRosterCuts.js';
+import {
+    normalizePositionGroup as normalizeRosterGroup,
+    POSITION_FLOOR as ROSTER_POSITION_FLOOR,
+    getPositionCaps,
+    countByPositionGroup,
+} from './roster/positionCaps.js';
 import { buildTeamCapSnapshot, getActiveCapHit } from './contracts/contractObligations.js';
 import { canRestructure, computeRestructure, applyRestructure } from './contracts/restructureEngine.js';
 import { executeAIOffseasonExtensions } from './retention/aiRetentionLogic.js';
@@ -52,6 +58,64 @@ export function buildSortedFreeAgentsMapForOffers(allPlayers = []) {
 function positionRank(pos, order) {
     const idx = order.indexOf(pos);
     return idx >= 0 ? idx : order.length;
+}
+
+/** A need multiplier below this is noise (K/P sit at ~1.01 on a full roster), not a real need. */
+const FILL_NEED_THRESHOLD = 1.15;
+/** Cut-down value shift by group: premium spots are kept, specialists go first. */
+const CUTDOWN_POSITION_VALUE = Object.freeze({ QB: 12, OL: 6, DL: 6, CB: 4, WR: 3, K: -40, P: -40 });
+const SPECIALIST_GROUPS = new Set(['K', 'P']);
+
+/**
+ * Roster target a fill is working toward. Before the cut to 53 (offseason,
+ * draft, preseason) the 90-man row applies; once the regular season has begun
+ * (or the caller says the cut already happened) the 53-man row applies.
+ */
+function resolveFillRosterTarget(meta, requested = null) {
+    if (requested === 'offseason' || requested === 'regular') return requested;
+    const phase = String(meta?.phase ?? '');
+    return phase === 'regular' || phase === 'playoffs' ? 'regular' : 'offseason';
+}
+
+/**
+ * Positions in the order a fill should shop them. A group is "needy" when its
+ * need multiplier is >= FILL_NEED_THRESHOLD, or when the roster is under that
+ * group's POSITION_FLOOR (a missing kicker reads as only ~1.08 on the strategy
+ * scale, but it is a real hole). Needy groups come first, strongest need first;
+ * a floor hole ranks just above the threshold, so a stronger real need still wins.
+ */
+function buildFillPositionOrder(needs, roster = []) {
+    const counts = countByPositionGroup(roster);
+    const effective = {};
+    for (const pos of Object.keys(needs)) effective[pos] = Number(needs[pos] ?? 0);
+    for (const [group, floor] of Object.entries(ROSTER_POSITION_FLOOR)) {
+        const deficit = floor - (counts[group] ?? 0);
+        if (deficit > 0) effective[group] = Math.max(effective[group] ?? 0, FILL_NEED_THRESHOLD + 0.01 * deficit);
+    }
+    const needy = Object.keys(effective)
+        .filter((pos) => effective[pos] >= FILL_NEED_THRESHOLD)
+        .sort((a, b) => (effective[b] - effective[a]) || a.localeCompare(b));
+    return [...needy, ...Constants.POSITIONS.filter((pos) => !needy.includes(pos))];
+}
+
+/**
+ * Cap handling for a fill. A spare kicker/punter beyond the roster-target cap is
+ * never signed (hard). Any other group already at its cap is shopped last: a
+ * legal roster beats a soft cap, so such a player is still available when
+ * nothing else can complete the roster.
+ */
+function makePositionCapGate(roster, rosterTarget) {
+    const caps = getPositionCaps(rosterTarget);
+    const counts = countByPositionGroup(roster);
+    const capped = (player) => {
+        const group = normalizeRosterGroup(player?.pos);
+        const cap = caps[group];
+        return cap != null && (counts[group] ?? 0) >= cap;
+    };
+    return {
+        capped,
+        allowed: (player) => !(SPECIALIST_GROUPS.has(normalizeRosterGroup(player?.pos)) && capped(player)),
+    };
 }
 
 export function buildMinimumRosterContract(player = {}, team = {}, context = {}) {
@@ -318,7 +382,8 @@ class AiLogic {
         LB: ['LB', 'MLB', 'OLB'],
         CB: ['CB'],
         S: ['S', 'SS', 'FS'],
-        KP: ['K', 'P'],
+        K: ['K'],
+        P: ['P'],
     });
 
     static _teamNeedsFromStrategy(strategy = null) {
@@ -411,19 +476,17 @@ class AiLogic {
      * Minimum players to keep at each position during AI cutdowns so a team can
      * never cut its only kicker/punter (or its QB/OL depth) purely on score.
      */
-    static POSITION_FLOOR = Object.freeze({
-        QB: 2, RB: 2, WR: 3, TE: 1, OL: 5, DL: 4, LB: 3, CB: 2, S: 2, K: 1, P: 1,
-    });
+    static POSITION_FLOOR = ROSTER_POSITION_FLOOR;
 
     /**
      * True if cutting `player` would drop the team to (or below) the minimum
      * number of players at his position, given the current roster.
      */
     static isLastAtPosition(roster, player) {
-        const pos = player?.pos;
+        const pos = normalizeRosterGroup(player?.pos);
         if (!pos) return false;
         const floor = AiLogic.POSITION_FLOOR[pos] ?? 1;
-        const count = (roster ?? []).filter((p) => p?.pos === pos).length;
+        const count = (roster ?? []).filter((p) => normalizeRosterGroup(p?.pos) === pos).length;
         return count <= floor;
     }
 
@@ -440,6 +503,7 @@ class AiLogic {
         const userTeamId = meta.userTeamId;
         const allTeams = cache.getAllTeams().slice().sort((a, b) => stableIdCompare(a?.id, b?.id));
         const limit = Constants.ROSTER_LIMITS.REGULAR_SEASON;
+        const conflicts = [];
 
         for (const team of allTeams) {
             // Skip user team (they normally cut manually). In headless/batch
@@ -448,49 +512,76 @@ class AiLogic {
             if (!includeUserTeam && team.id === userTeamId) continue;
 
             const roster = cache.getPlayersByTeam(team.id).slice().sort((a, b) => stableIdCompare(a?.id, b?.id));
-            if (roster.length <= limit) continue;
 
-            // Score = OVR * 2 + Potential + (Age < 25 ? 10 : 0)
-            const scoredPlayers = roster.map(p => {
+            // Value = OVR * 2 + Potential + youth, shifted by positional value so a
+            // spare specialist never outranks real depth. Positions are grouped
+            // (OT/OG/C -> OL ...) before any floor or cap is counted.
+            const scoredPlayers = roster.map((p) => {
+                const group = normalizeRosterGroup(p.pos);
                 let score = (p.ovr ?? 0) * 2 + (p.potential ?? p.ovr ?? 0);
                 if ((p.age ?? 30) < 25) score += 10;
-                return { ...p, _cutScore: score };
+                score += CUTDOWN_POSITION_VALUE[group] ?? 0;
+                return { ...p, _group: group, _cutScore: score };
             });
+            scoredPlayers.sort((a, b) => (a._cutScore - b._cutScore) || stableIdCompare(a?.id, b?.id));
 
-            // Sort ascending by score (lowest score = first to cut)
-            scoredPlayers.sort((a, b) => a._cutScore - b._cutScore);
-
-            const cutCount = roster.length - limit;
-
-            // Track live per-position counts so cutting never drops a position
-            // below its floor. First pass respects floors; a last-resort pass
-            // only triggers if floors alone can't reach the hard roster limit
-            // (and even then never leaves a position empty).
-            const posCounts = {};
-            for (const p of roster) posCounts[p.pos] = (posCounts[p.pos] ?? 0) + 1;
-
+            const caps = getPositionCaps('regular');
+            const posCounts = countByPositionGroup(roster);
             const toCut = [];
             const cutIds = new Set();
+            const cutPlayer = (p) => {
+                toCut.push(p);
+                cutIds.add(p.id);
+                posCounts[p._group] -= 1;
+            };
+
+            // A cap only binds when a legal roster can still be reached under it: if
+            // the per-group caps leave fewer than `limit` players (e.g. a roster of
+            // one position), only the specialist cap (1 K / 1 P) is enforced outright
+            // and over-cap groups are merely cut first.
+            const capacity = Object.entries(posCounts)
+                .reduce((sum, [group, count]) => sum + Math.min(count, caps[group] ?? count), 0);
+            const enforceAllCaps = capacity >= limit;
+
+            // Pass 1 — 53-man caps: shed surplus beyond each group's regular-season
+            // cap, lowest value first, never below the floor. Runs even when the
+            // roster is already <= 53, so a 2 K / 2 P roster carried over from the
+            // 90-man offseason row is trimmed here (the fill that follows refills).
             for (const p of scoredPlayers) {
-                if (toCut.length >= cutCount) break;
-                if ((posCounts[p.pos] ?? 0) > (AiLogic.POSITION_FLOOR[p.pos] ?? 1)) {
-                    toCut.push(p);
-                    cutIds.add(p.id);
-                    posCounts[p.pos] -= 1;
+                const cap = caps[p._group];
+                if (cap == null) continue;
+                if (!enforceAllCaps && p._group !== 'K' && p._group !== 'P') continue;
+                if ((posCounts[p._group] ?? 0) > cap
+                    && (posCounts[p._group] ?? 0) > (AiLogic.POSITION_FLOOR[p._group] ?? 1)) {
+                    cutPlayer(p);
                 }
             }
-            // Last resort: roster still over the hard limit — allow protected
-            // cuts (lowest score first) but never leave 0 players at a position.
-            if (toCut.length < cutCount) {
+
+            // Pass 2 — roster limit: over-cap groups first, then lowest value, never
+            // below a floor. If floors alone cannot reach the limit the conflict is
+            // reported, not forced.
+            while (roster.length - toCut.length > limit) {
+                let pick = null;
                 for (const p of scoredPlayers) {
-                    if (toCut.length >= cutCount) break;
                     if (cutIds.has(p.id)) continue;
-                    if ((posCounts[p.pos] ?? 0) > 1) {
-                        toCut.push(p);
-                        cutIds.add(p.id);
-                        posCounts[p.pos] -= 1;
-                    }
+                    if ((posCounts[p._group] ?? 0) <= (AiLogic.POSITION_FLOOR[p._group] ?? 1)) continue;
+                    const over = (posCounts[p._group] ?? 0) > (caps[p._group] ?? Infinity);
+                    const rank = [over ? 0 : 1, p._cutScore];
+                    if (!pick || rank[0] < pick.rank[0] || (rank[0] === pick.rank[0] && rank[1] < pick.rank[1])) pick = { p, rank };
                 }
+                if (!pick) break;
+                cutPlayer(pick.p);
+            }
+            if (roster.length - toCut.length > limit) {
+                const conflict = {
+                    teamId: team.id,
+                    abbr: team.abbr ?? null,
+                    rosterCount: roster.length - toCut.length,
+                    limit,
+                    reason: 'positional_floors_prevent_cut_to_limit',
+                };
+                conflicts.push(conflict);
+                console.warn(`[AiLogic] ${team.abbr ?? team.id} cannot reach ${limit} without cutting below a positional floor (${conflict.rosterCount} left).`);
             }
 
             for (const p of toCut) {
@@ -536,6 +627,7 @@ class AiLogic {
             // Re-calc active cap (roster changed)
             this.updateTeamCap(team.id);
         }
+        return { conflicts };
     }
 
     /**
@@ -551,8 +643,10 @@ class AiLogic {
         searchMaxStates = null,
         releasedPlayerIdsByTeam = null,
         teamIds = null,
+        rosterTarget = null,
     } = {}) {
         const meta = cache.getMeta();
+        const fillTarget = resolveFillRosterTarget(meta, rosterTarget);
         const userTeamId = meta?.userTeamId;
         // Optional scope: reconcile only these teams (one-team searches stay
         // linear in the deficit; the shared multi-team search does not).
@@ -596,10 +690,9 @@ class AiLogic {
             const needs = sameAsLiveRoster
                 ? AiLogic.calculateTeamNeeds(team.id)
                 : AiLogic.calculateTeamNeedsFromRoster(freshTeam, roster, meta);
-            const neededPositions = Object.keys(needs)
-                .filter((pos) => Number(needs[pos] ?? 0) > 1)
-                .sort((a, b) => (Number(needs[b] ?? 0) - Number(needs[a] ?? 0)) || a.localeCompare(b));
-            const positionOrder = [...neededPositions, ...Constants.POSITIONS.filter((pos) => !neededPositions.includes(pos))];
+            const positionOrder = buildFillPositionOrder(needs, roster);
+            const capGate = makePositionCapGate(roster, fillTarget);
+            const cappedAvailable = available.filter((player) => capGate.allowed(player));
             const strategy = buildAiTeamStrategy({
                 team: freshTeam,
                 roster,
@@ -610,7 +703,7 @@ class AiLogic {
             const excludedIds = releasedPlayerIdsByTeam instanceof Map
                 ? releasedPlayerIdsByTeam.get(team.id)
                 : null;
-            const rows = available.filter((player) => !(excludedIds instanceof Set
+            const rows = cappedAvailable.filter((player) => !(excludedIds instanceof Set
                 && [...excludedIds].some((id) => stableIdCompare(id, player.id) === 0))).map((player) => {
                 const contract = buildMinimumRosterContract(player, freshTeam, {
                     year: meta?.year,
@@ -629,7 +722,9 @@ class AiLogic {
                 || (Number(getActiveCapHit(row.projectedPlayer) ?? 0) <= Number(cap.capRoom ?? 0) + 0.01
                     && row.projectedCap?.isLegallyCompliant !== false)))
               .sort((a, b) => {
-                  const posDelta = positionRank(a.player?.pos, positionOrder) - positionRank(b.player?.pos, positionOrder);
+                  const capDelta = (capGate.capped(a.player) ? 1 : 0) - (capGate.capped(b.player) ? 1 : 0);
+                  if (capDelta !== 0) return capDelta;
+                  const posDelta = positionRank(normalizeRosterGroup(a.player?.pos), positionOrder) - positionRank(normalizeRosterGroup(b.player?.pos), positionOrder);
                   if (posDelta !== 0) return posDelta;
                   return (Number(b.player?.ovr ?? 0) - Number(a.player?.ovr ?? 0))
                       || stableIdCompare(a.player?.id, b.player?.id);
@@ -1023,8 +1118,10 @@ class AiLogic {
         transactionSink = null,
         source = 'ai_roster_floor',
         veteranMinimumFallback = false,
+        rosterTarget = null,
     } = {}) {
         const meta = cache.getMeta();
+        const fillTarget = resolveFillRosterTarget(meta, rosterTarget);
         const minHit = minimumRosterCapHit();
         let signed = 0;
         const tried = new Set();
@@ -1039,14 +1136,13 @@ class AiLogic {
             const capRoom = Math.min(Number(cap.capRoom ?? 0), AiLogic.authoritativeCapRoom(teamId));
             if (capRoom + 0.01 < minHit) break;
             const needs = AiLogic.calculateTeamNeedsFromRoster(team, roster, meta);
-            const neededPositions = Object.keys(needs)
-                .filter((pos) => Number(needs[pos] ?? 0) > 1)
-                .sort((a, b) => (Number(needs[b] ?? 0) - Number(needs[a] ?? 0)) || a.localeCompare(b));
-            const positionOrder = [...neededPositions, ...Constants.POSITIONS.filter((pos) => !neededPositions.includes(pos))];
+            const positionOrder = buildFillPositionOrder(needs, roster);
             const strategy = buildAiTeamStrategy({ team, roster, league: { year: meta?.year, phase: meta?.phase }, phase: meta?.phase, year: meta?.year });
+            const capGate = makePositionCapGate(roster, fillTarget);
             const pool = cache.getAllPlayers()
-                .filter((player) => isSignableFreeAgent(player) && !tried.has(String(player.id)))
-                .sort((a, b) => (positionRank(a?.pos, positionOrder) - positionRank(b?.pos, positionOrder))
+                .filter((player) => isSignableFreeAgent(player) && !tried.has(String(player.id)) && capGate.allowed(player))
+                .sort((a, b) => ((capGate.capped(a) ? 1 : 0) - (capGate.capped(b) ? 1 : 0))
+                    || (positionRank(normalizeRosterGroup(a?.pos), positionOrder) - positionRank(normalizeRosterGroup(b?.pos), positionOrder))
                     || (Number(b?.ovr ?? 0) - Number(a?.ovr ?? 0))
                     || stableIdCompare(a?.id, b?.id));
             const offers = [];
