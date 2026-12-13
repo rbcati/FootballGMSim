@@ -19,7 +19,9 @@ export function useDraftBoard({ draftState, onDraftPlayer, onSimToMyPick, league
   const [tradeDownProcessing, setTradeDownProcessing] = useState(false);
   const [manualBoard, setManualBoard] = useState([]);
   const [pickClock, setPickClock] = useState(90);
-  const [userAutoPick, setUserAutoPick] = useState(false);
+  const [userAutoPick, setUserAutoPickState] = useState(false);
+  // Why Auto-Pick turned itself off (a rejected pick), shown in the left panel.
+  const [autoPickStatusMessage, setAutoPickStatusMessage] = useState(null);
   const [draftPhase, setDraftPhase] = useState(DRAFT_ROOM_PHASES.PRE_DRAFT);
   const [pickFlash, setPickFlash] = useState(null);
   const [cpuPending, setCpuPending] = useState(false);
@@ -48,8 +50,12 @@ export function useDraftBoard({ draftState, onDraftPlayer, onSimToMyPick, league
     setManualBoard((userBigBoard ?? []).map((entry) => String(entry.playerId)));
   }, [userBigBoard]);
 
+  // The pick the clock value belongs to: a 0 left over from the previous slot
+  // must never count as "expired" for the next one.
+  const [pickClockOverall, setPickClockOverall] = useState(null);
   useEffect(() => {
     setPickClock(90);
+    setPickClockOverall(currentPick?.overall ?? null);
   }, [currentPick?.overall]);
 
   useEffect(() => {
@@ -96,28 +102,99 @@ export function useDraftBoard({ draftState, onDraftPlayer, onSimToMyPick, league
     [prospects],
   );
 
+  // Automatic picks (Auto-Pick and the expired pick clock) always choose from
+  // the FULL draft pool (sortedByOvr), never the search/position-filtered table.
+  //
+  // One automatic request per pick slot: the effect re-runs whenever
+  // onDraftPlayer's identity changes (every league update), which used to send
+  // a second request for the same pick ("Not your pick" / "Player not
+  // available"). The in-flight ref and the last attempted overall stop that.
+  const autoPickInFlightRef = useRef(false);
+  const autoPickAttemptedOverallRef = useRef(null);
+  const clockPickAttemptedOverallRef = useRef(null);
+  const currentOverall = currentPick?.overall ?? null;
+  // Bumped when an automatic request settles, so a consecutive user pick that
+  // rendered while the previous request was still in flight is re-evaluated.
+  const [autoPickSettleTick, setAutoPickSettleTick] = useState(0);
+  // A pause (cancelled Sim to Season, or a running batch) makes the worker
+  // ignore automatic picks; once it lifts, the current slot may be tried again.
+  useEffect(() => {
+    autoPickAttemptedOverallRef.current = null;
+    clockPickAttemptedOverallRef.current = null;
+  }, [autoPaused]);
+
+  const setUserAutoPick = useCallback((next) => {
+    setUserAutoPickState((prev) => (typeof next === "function" ? Boolean(next(prev)) : Boolean(next)));
+    if (typeof next !== "function" && next) {
+      // Re-enabling clears the paused reason and allows a fresh attempt.
+      autoPickAttemptedOverallRef.current = null;
+      setAutoPickStatusMessage(null);
+    }
+  }, []);
+
+  const pickFailureReason = (result, err) => {
+    const text = String(err?.message ?? result?.error ?? result?.message ?? "").trim();
+    return text || "the pick was not accepted";
+  };
+
+  const runAutomaticPick = useCallback((source, overall) => {
+    const bestProspect = sortedByOvr[0];
+    if (!bestProspect || autoPickInFlightRef.current) return;
+    autoPickInFlightRef.current = true;
+    const onFailure = (result, err) => {
+      if (source !== "auto") return;
+      // Never stall: turn Auto-Pick off, say why, and hand the pick back to
+      // the user with the pick clock running again.
+      setUserAutoPickState(false);
+      setAutoPickStatusMessage(`Auto-Pick paused at pick #${overall ?? "?"}: ${pickFailureReason(result, err)}. The pick clock is running — make this pick yourself or re-enable Auto-Pick.`);
+      setPickClock(90);
+      clockPickAttemptedOverallRef.current = null;
+    };
+    let pending;
+    try {
+      pending = Promise.resolve(onDraftPlayer(bestProspect.id, { auto: true }));
+    } catch (err) {
+      pending = Promise.reject(err);
+    }
+    pending
+      .then((result) => {
+        if (result && typeof result === "object" && result.ok === false) onFailure(result, null);
+      })
+      .catch((err) => onFailure(null, err))
+      .finally(() => {
+        autoPickInFlightRef.current = false;
+        setAutoPickSettleTick((tick) => tick + 1);
+      });
+  }, [sortedByOvr, onDraftPlayer]);
+
   useEffect(() => {
     if (autoPaused || draftPhase !== DRAFT_ROOM_PHASES.ON_THE_CLOCK || !isUserPick || isDraftComplete) return undefined;
     if (!userAutoPick) return undefined;
-    const bestProspect = sortedByOvr[0];
-    if (bestProspect) onDraftPlayer(bestProspect.id, { auto: true });
+    if (autoPickInFlightRef.current) return undefined;
+    if (currentOverall != null && autoPickAttemptedOverallRef.current === currentOverall) return undefined;
+    if (!sortedByOvr[0]) return undefined;
+    autoPickAttemptedOverallRef.current = currentOverall;
+    runAutomaticPick("auto", currentOverall);
     return undefined;
-  }, [autoPaused, draftPhase, isUserPick, isDraftComplete, userAutoPick, sortedByOvr, onDraftPlayer]);
+  }, [autoPaused, draftPhase, isUserPick, isDraftComplete, userAutoPick, sortedByOvr, currentOverall, runAutomaticPick, autoPickSettleTick]);
 
   useEffect(() => {
     if (autoPaused || draftPhase !== DRAFT_ROOM_PHASES.ON_THE_CLOCK || !isUserPick || userAutoPick || isDraftComplete) return undefined;
     const timer = setInterval(() => {
-      setPickClock((prev) => {
-        if (prev <= 1) {
-          const bestProspect = sortedByOvr[0];
-          if (bestProspect) onDraftPlayer(bestProspect.id, { auto: true });
-          return 0;
-        }
-        return prev - 1;
-      });
+      setPickClock((prev) => (prev <= 1 ? 0 : prev - 1));
     }, 1000);
     return () => clearInterval(timer);
-  }, [autoPaused, draftPhase, isUserPick, isDraftComplete, userAutoPick, sortedByOvr, onDraftPlayer]);
+  }, [autoPaused, draftPhase, isUserPick, isDraftComplete, userAutoPick]);
+
+  // The clock ran out: make one BPA pick for this slot (not one per second).
+  useEffect(() => {
+    if (pickClock > 0 || pickClockOverall !== currentOverall) return;
+    if (autoPaused || draftPhase !== DRAFT_ROOM_PHASES.ON_THE_CLOCK || !isUserPick || userAutoPick || isDraftComplete) return;
+    if (currentOverall != null && clockPickAttemptedOverallRef.current === currentOverall) return;
+    if (!sortedByOvr[0] || autoPickInFlightRef.current) return;
+    clockPickAttemptedOverallRef.current = currentOverall;
+    runAutomaticPick("clock", currentOverall);
+  }, [pickClock, pickClockOverall, autoPaused, draftPhase, isUserPick, isDraftComplete, userAutoPick, sortedByOvr, currentOverall, runAutomaticPick, autoPickSettleTick]);
 
   // CPU picks on the clock. Same stale-effect trap as the pick flash: with
   // `cpuPending` in the deps, setting it re-ran the effect and the cleanup
@@ -176,6 +253,10 @@ export function useDraftBoard({ draftState, onDraftPlayer, onSimToMyPick, league
     return list;
   }, [prospects, filterPos, nameFilter, sortKey, sortDir, advancedFilters, manualBoard]);
 
+  // Filters hide every prospect while prospects remain: the table is empty,
+  // but Auto-Pick and the pick clock still pick from the full board.
+  const filtersHideAllProspects = prospects.length > 0 && sortedProspects.length === 0;
+
   const { compareIds, setCompareIds, showComparison, setShowComparison, toggleCompare, comparePlayerA, comparePlayerB } = usePlayerCompare(sortedProspects, 2);
 
   const posOptions = useMemo(() => [...new Set(prospects.map((p) => p.pos))].sort(), [prospects]);
@@ -214,6 +295,8 @@ export function useDraftBoard({ draftState, onDraftPlayer, onSimToMyPick, league
     manualBoard, setManualBoard,
     pickClock,
     userAutoPick, setUserAutoPick,
+    autoPickStatusMessage,
+    filtersHideAllProspects,
     draftPhase,
     pickFlash,
     activeRound, setActiveRound,

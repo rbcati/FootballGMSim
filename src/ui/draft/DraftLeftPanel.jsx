@@ -14,6 +14,8 @@ export function DraftLeftPanel({
   pickClock,
   userAutoPick,
   onAutoPickChange,
+  autoPickStatusMessage = null,
+  filtersHideAllProspects = false,
   simming,
   disabled,
   onSimToMyPick,
@@ -73,6 +75,16 @@ export function DraftLeftPanel({
                 <input type="checkbox" checked={userAutoPick} onChange={(e) => onAutoPickChange(e.target.checked)} />
                 Enable Auto-Pick (BPA)
               </label>
+              {autoPickStatusMessage && (
+                <div role="status" data-testid="auto-pick-status" style={{ marginTop: 6, fontSize: "var(--text-xs)", color: "var(--warning, #FF9F0A)", fontWeight: 600 }}>
+                  {autoPickStatusMessage}
+                </div>
+              )}
+              {isUserPick && filtersHideAllProspects && (
+                <div role="note" data-testid="auto-pick-filter-notice" style={{ marginTop: 6, fontSize: "var(--text-xs)", color: "var(--text-muted)" }}>
+                  Your filters hide every prospect. Auto-Pick and the pick clock still pick the best available player from the full, unfiltered draft board.
+                </div>
+              )}
             </>
           )}
         </CardContent>

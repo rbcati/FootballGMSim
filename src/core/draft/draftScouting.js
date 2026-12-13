@@ -14,6 +14,36 @@ function clamp(value, min, max) {
   return Math.max(min, Math.min(max, value));
 }
 
+// Typical 40-yard dash (seconds) for an average (70 speed / 70 acceleration)
+// prospect at each position. The old formula had no positional baseline, so
+// every position landed at ~4.8–4.9s.
+const FORTY_BASELINE_BY_POS = {
+  CB: 4.48, WR: 4.48, DB: 4.48,
+  RB: 4.52, HB: 4.52,
+  S: 4.55, FS: 4.55, SS: 4.55,
+  LB: 4.68, OLB: 4.68, MLB: 4.68, ILB: 4.68, EDGE: 4.72,
+  TE: 4.72, FB: 4.80,
+  QB: 4.80,
+  DL: 4.90, DE: 4.82, DT: 5.02, NT: 5.15,
+  OL: 5.20, T: 5.20, G: 5.22, C: 5.22, OT: 5.20, OG: 5.22,
+  K: 4.95, P: 4.95,
+};
+const FORTY_DEFAULT_BASELINE = 4.75;
+const FORTY_MIN = 4.22;
+const FORTY_MAX = 5.6;
+
+/**
+ * Positional 40-yard dash: baseline for the position, faster for above-average
+ * speed/acceleration (0.012s per combined-average rating point), small noise.
+ */
+export function simulateFortyTime(pos, speed = 70, accel = 70, noise = 0) {
+  const base = FORTY_BASELINE_BY_POS[String(pos ?? '').toUpperCase()] ?? FORTY_DEFAULT_BASELINE;
+  const s = Number.isFinite(Number(speed)) ? Number(speed) : 70;
+  const a = Number.isFinite(Number(accel)) ? Number(accel) : 70;
+  const athleticism = ((s + a) / 2) - 70;
+  return Number(clamp(base - athleticism * 0.012 + noise, FORTY_MIN, FORTY_MAX).toFixed(2));
+}
+
 export function simulateCombineResults(pos, ratings = {}) {
   const speed = Number(ratings?.speed ?? 70);
   const accel = Number(ratings?.acceleration ?? 70);
@@ -21,7 +51,7 @@ export function simulateCombineResults(pos, ratings = {}) {
   const explosion = Number((ratings?.jumping ?? ratings?.agility ?? accel ?? 70));
   const agilityRating = Number(ratings?.agility ?? 70);
 
-  const fortyTime = Number(clamp((5.45 - ((speed + accel) / 220)) + U.rand(-6, 6) / 100, 4.2, 5.4).toFixed(2));
+  const fortyTime = simulateFortyTime(pos, speed, accel, U.rand(-6, 6) / 100);
   const benchPress = clamp(Math.round((strength - 40) * 0.45 + U.rand(8, 26)), 6, 45);
   const verticalLeap = clamp(Math.round((explosion - 45) * 0.35 + U.rand(24, 40)), 20, 46);
   const agility = Number(clamp((7.95 - (agilityRating / 130)) + U.rand(-7, 7) / 100, 6.5, 8.3).toFixed(2));

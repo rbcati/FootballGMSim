@@ -37,10 +37,18 @@ export function ProspectScoutingChips({ prospect, team }) {
 export function ScoutBadge({ player, team }) {
   const profile = getScoutingConfidenceProfile(team, player);
   const accuracy = profile.accuracy;
-  const { grade, gradeColor, range } = getScoutReport(player?.ovr, player?.id, accuracy);
+  const report = getScoutReport(player?.ovr, player?.id, accuracy);
+  const { grade, gradeColor } = report;
+  // The worker already sends the user's fogged scouting range: show it as-is.
+  const workerLow = Number(player?.scoutingReport?.low);
+  const workerHigh = Number(player?.scoutingReport?.high);
+  const hasWorkerRange = player?.scoutingReport?.low != null && player?.scoutingReport?.high != null
+    && Number.isFinite(workerLow) && Number.isFinite(workerHigh);
+  const range = hasWorkerRange ? `${workerLow}–${workerHigh}` : report.range;
   const region = profile.regionTag ?? getProspectRegionTag(player);
   return (
     <span
+      data-testid="scout-badge"
       title={`Scout range: ${range} OVR · ${profile.confidence} (${Math.round(accuracy * 100)}%) · ${profile.fogBand} · Region ${region} · ${profile.reasons.join(' · ')}`}
       style={{
         display: "inline-flex",
