@@ -87,7 +87,11 @@ export function determineInitialPersona(team, context = {}) {
   const capTotal = Number(team?.capTotal ?? 255_000_000);
   const capPct   = capTotal > 0 ? capUsed / capTotal : 0;
 
-  const roster = Array.isArray(team?.roster) ? team.roster : [];
+  // A stored roster may predate the null-team repair: an entry explicitly on
+  // no team (teamId null) or in a no-team status is not part of this roster.
+  const roster = (Array.isArray(team?.roster) ? team.roster : []).filter((p) => p
+    && p.teamId !== null
+    && !['free_agent', 'retired', 'draft_eligible', 'draft_prospect'].includes(String(p.status ?? '')));
   const avgAge  = roster.length > 0
     ? roster.reduce((s, p) => s + Number(p?.age ?? 25), 0) / roster.length
     : 25;

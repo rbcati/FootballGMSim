@@ -181,7 +181,8 @@ describe('handleGetFreeAgents', () => {
     expect(payload.faMaxDays).toBe(5);
     expect(payload.phase).toBe('free_agency');
     expect(payload.pendingOffers).toEqual([]);
-    expect(payload.capSummary).toEqual({ capRoom: 60, reservedPendingCap: 0, effectiveCapRoom: 60 });
+    // userRookieCapReserve is display-only (PR E); effectiveCapRoom still subtracts pending offers only.
+    expect(payload.capSummary).toEqual({ capRoom: 60, reservedPendingCap: 0, effectiveCapRoom: 60, userRookieCapReserve: 0 });
 
     expect(payload.freeAgents).toHaveLength(1);
     const fa = payload.freeAgents[0];

@@ -50,6 +50,7 @@ import { getNegotiationContext } from "../../core/contracts/negotiationModifiers
 import { TRACKED_STATS } from "../../core/awards/statLeaderboard.js";
 import { getHiddenDevTraitLabel } from "../../core/draft/draftVariance.js";
 import { formatDraftYear } from "../../core/contracts/leagueYear.js";
+import { sameEntityId } from "../../core/referenceIntegrity.js";
 
 ChartJS.register(CategoryScale, LinearScale, PointElement, LineElement, Tooltip, Legend);
 
@@ -2240,7 +2241,8 @@ export default function PlayerProfile({
             <section className="card-enter">
               <h3 style={sectionLabelStyle}>Keep or replace?</h3>
               {(() => {
-                const userTeam = teams.find((t) => Number(t.id) === Number(player?.teamId)) || {};
+                // A free agent (teamId null) has no team: Number(null) would be team 0.
+                const userTeam = teams.find((t) => sameEntityId(t.id, player?.teamId)) || {};
                 const leagueCtx = { players: [], week: 1, phase: '' };
                 const priority = evaluateReSigningPriority(player, userTeam, leagueCtx);
                 const plan = summarizeRetentionPlan(player, { team: userTeam, league: leagueCtx, priority });

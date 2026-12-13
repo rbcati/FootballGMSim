@@ -2,6 +2,7 @@ import { buildContractProfile, buildDemandFromProfile, computeMarketHeat, inferT
 import { evaluateContractOffer } from '../contracts/negotiation.js';
 import { getTeamContextForNegotiation } from '../teamContext/negotiationContext.js';
 import { isSignableFreeAgent } from '../freeAgency/membership.js';
+import { sameEntityId } from '../referenceIntegrity.js';
 
 function safeNum(v, d = 0) {
   const n = Number(v);
@@ -49,7 +50,7 @@ export function getExtensionReadiness(player = {}, context = {}) {
 }
 
 export function evaluateReSigningPriority(player = {}, team = {}, league = {}) {
-  const roster = (league?.players ?? []).filter((p) => Number(p?.teamId) === Number(team?.id));
+  const roster = (league?.players ?? []).filter((p) => sameEntityId(p?.teamId, team?.id));
   const freeAgents = (league?.players ?? []).filter((p) => isSignableFreeAgent(p));
   const teamDirection = inferTeamDirection(team, Number(league?.week ?? 1));
   const profile = buildContractProfile(player, { tenureYears: safeNum(player?.tenureYears, 0) });
@@ -192,7 +193,7 @@ export function getCapOutlookForRetention(team = {}, board = []) {
 }
 
 export function buildRetentionBoard(team = {}, league = {}) {
-  const roster = (league?.players ?? []).filter((p) => Number(p?.teamId) === Number(team?.id) && (p?.status ?? 'active') === 'active');
+  const roster = (league?.players ?? []).filter((p) => sameEntityId(p?.teamId, team?.id) && (p?.status ?? 'active') === 'active');
   const board = roster.map((player) => {
     const priority = evaluateReSigningPriority(player, team, league);
     const teamContext = getTeamContextForNegotiation(player, team, null, {

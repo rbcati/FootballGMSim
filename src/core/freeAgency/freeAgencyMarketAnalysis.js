@@ -22,13 +22,36 @@ const getCostInfo = (player) => {
   return { value: null, source: 'unknown' };
 };
 
-export function buildFreeAgencyMarketAnalysis({ team = {}, roster = [], freeAgents = [], cap = {}, teamBuilder = null } = {}) {
+/**
+ * Display-only annual cost for the "$X after signing" copy. `costOverride` is
+ * either a resolver `(player) => number | null` (e.g. the player's current
+ * ask) or one finite number for every row. Non-positive / non-finite values
+ * fall back to the analysis cost.
+ */
+const resolveCostOverride = (costOverride, player) => {
+  const raw = typeof costOverride === 'function' ? costOverride(player) : costOverride;
+  const value = num(raw, null);
+  return value != null && value > 0 ? value : null;
+};
+
+/**
+ * Free-agent market analysis shared by the Free Agency screen and AI free
+ * agency (ai-logic.js reads capFit / costSource / recommendation).
+ *
+ * `cap.reservedCap` (default 0: cap already held by pending offers and the
+ * projected rookie reserve) and `costOverride` are DISPLAY-ONLY: they feed
+ * `projectedCapRoomAfterSigning` and `capImpactLabel` and nothing else, so
+ * capFit, costSource, fitScore and every ranking are identical with or without
+ * them. AI callers never pass them.
+ */
+export function buildFreeAgencyMarketAnalysis({ team = {}, roster = [], freeAgents = [], cap = {}, teamBuilder = null, costOverride = null } = {}) {
   const fallbackAnalysis = buildRosterBuildingAnalysis({ team, roster, freeAgents, cap });
   const base = teamBuilder ?? fallbackAnalysis;
   const positionGroups = base?.positionGroups ?? [];
   const urgentNeeds = positionGroups.filter((g) => g.needLevel === 'urgent' || g.needLevel === 'thin').sort((a, b) => (b.needScore ?? 0) - (a.needScore ?? 0));
   const biggestNeed = urgentNeeds[0] ?? positionGroups.sort((a, b) => (b.needScore ?? 0) - (a.needScore ?? 0))[0] ?? null;
   const capRoom = num(cap?.capRoom ?? team?.capRoom, null);
+  const reservedCap = Math.max(0, num(cap?.reservedCap, 0));
   const capPressure = base?.capSummary?.payrollPressure ?? (capRoom == null ? 'unknown' : capRoom < 0 ? 'critical' : capRoom < 8 ? 'high' : capRoom < 20 ? 'medium' : 'low');
   const starterByPos = Object.fromEntries((Object.entries(roster.reduce((acc, p) => {
     const pos = p?.pos;
@@ -53,11 +76,19 @@ export function buildFreeAgencyMarketAnalysis({ team = {}, roster = [], freeAgen
     const { value: cost, source: costSource } = getCostInfo(p);
     const starter = starterByPos[p?.pos];
     const replacementDelta = starter ? ovr - num(starter?.ovr, 0) : null;
-    const projectedCapRoomAfterSigning = cost != null && capRoom != null ? Number((capRoom - cost).toFixed(1)) : null;
+    // Display-only figures (see reservedCap / costOverride above).
+    const overrideCost = resolveCostOverride(costOverride, p);
+    const displayCost = overrideCost ?? cost;
+    const displayCostSource = overrideCost != null ? 'ask' : costSource;
+    const projectedCapRoomAfterSigning = displayCost != null && capRoom != null
+      ? Number((capRoom - reservedCap - displayCost).toFixed(1))
+      : null;
     const replacementDeltaLabel = starter
       ? `${replacementDelta >= 0 ? "+" : ""}${replacementDelta} vs starter`
       : "No current starter";
-    const capImpactLabel = projectedCapRoomAfterSigning == null ? "cost unknown" : `$${projectedCapRoomAfterSigning.toFixed(1)}M after signing`;
+    const capImpactLabel = projectedCapRoomAfterSigning == null
+      ? "cost unknown"
+      : `$${projectedCapRoomAfterSigning.toFixed(1)}M after signing${displayCostSource === 'ask' ? ' at ask' : ''}`;
 
     const isUrgentNeed = needLevel === 'urgent' || needLevel === 'thin';
     const needBoost = isUrgentNeed ? 18 : needScore >= 35 ? 8 : 0;
@@ -142,6 +173,9 @@ export function buildFreeAgencyMarketAnalysis({ team = {}, roster = [], freeAgen
       capFit,
       projectedCapRoomAfterSigning,
       capImpactLabel,
+      displayCost,
+      displayCostSource,
+      reservedCap,
       roleFit,
       marketTier,
       valueTag,

@@ -56,6 +56,12 @@ import { buildContractOfferInsight, toneToContractInsightColor } from "../utils/
 import { evaluatePendingOfferCapReservation } from "../../core/pendingOfferCapModel.js";
 import { buildShowingLabel, stableSortRows } from "../utils/dataBrowser.js";
 import { resolveFreeAgencyLoadStatus } from "../utils/freeAgencyLoadStatus.js";
+import { resolveFreeAgencyDayView } from "../utils/freeAgencyDayView.js";
+import {
+  buildFreeAgencyPendingCapContext,
+  resolveFreeAgencyReservedCap,
+  resolveFreeAgentAskCost,
+} from "../utils/freeAgencyCapContext.js";
 import StatusEmptyState from "./common/StatusEmptyState.jsx";
 import CapImpactSummary from "./common/CapImpactSummary.jsx";
 import { deriveTeamCapSnapshot, formatMoneyM } from "../utils/numberFormatting.js";
@@ -967,6 +973,9 @@ export default function FreeAgency({
       active = false;
     };
   }, [actions, league?.week, league?.phase, activeTeamId,
+    // A free-agency day changes neither week nor phase: the authoritative day
+    // counter (delivered by STATE_UPDATE) is what tells this screen to reload.
+    league?.freeAgencyState?.day, league?.freeAgencyState?.complete,
     userTeam?.strategies?.offSchemeId, userTeam?.strategies?.defSchemeId,
     userTeam?.staff?.headCoach?.offScheme, userTeam?.staff?.headCoach?.defScheme]);
 
@@ -983,6 +992,10 @@ export default function FreeAgency({
   const rosterLimit = 53;
   const needsSummary = useMemo(() => computeTeamNeedsSummary(userTeam), [userTeam]);
   const teamIntel = useMemo(() => buildTeamIntelligence(userTeam, { week: league?.week ?? 1 }), [userTeam, league?.week]);
+  const faDayView = useMemo(
+    () => resolveFreeAgencyDayView({ leagueFaState: league?.freeAgencyState, faState }),
+    [league?.freeAgencyState, faState],
+  );
 
   const faPool = useMemo(() => {
     if (!faState?.freeAgents) return [];
@@ -1001,20 +1014,29 @@ export default function FreeAgency({
     }),
   })), [faPool, teamIntel, userTeam, needsSummary?.needs]);
   const topNeeds = useMemo(() => (needsSummary?.needs ?? []).slice(0, 4), [needsSummary?.needs]);
+  // Display-only: pending-offer holds + projected rookie reserve, and each
+  // player's current ask, feed the "$X after signing" copy. They never change
+  // capFit / fitScore / rankings (AI free agency reads those without them).
+  const reservedCap = useMemo(() => resolveFreeAgencyReservedCap(faState), [faState]);
   const marketAnalysis = useMemo(() => buildFreeAgencyMarketAnalysis({
     team: userTeam,
     roster: userTeam?.roster ?? [],
     freeAgents: evaluatedFaPool,
-    cap: { capRoom, capUsed, deadCap },
-  }), [userTeam, evaluatedFaPool, capRoom, capUsed, deadCap]);
+    cap: { capRoom, capUsed, deadCap, reservedCap },
+    costOverride: resolveFreeAgentAskCost,
+  }), [userTeam, evaluatedFaPool, capRoom, capUsed, deadCap, reservedCap]);
 
   const marketRowsById = useMemo(() => new Map((marketAnalysis?.marketRows ?? []).map((r) => [r.playerId, r])), [marketAnalysis]);
-  const pendingCapContext = useMemo(() => ({
+  // The worker's offer ledger is the authoritative source of pending holds,
+  // so "Cap after all pending" matches the reservation the worker enforces.
+  const pendingCapContext = useMemo(() => buildFreeAgencyPendingCapContext({
     team: userTeam,
     freeAgents: evaluatedFaPool,
     teamId: activeTeamId,
     currentCapRoom: capRoom,
-  }), [userTeam, evaluatedFaPool, activeTeamId, capRoom]);
+    ledger: faState?.pendingOffers ?? null,
+    capSummary: faState?.capSummary ?? null,
+  }), [userTeam, evaluatedFaPool, activeTeamId, capRoom, faState?.pendingOffers, faState?.capSummary]);
   const pendingCapReservation = useMemo(
     () => evaluatePendingOfferCapReservation(pendingCapContext),
     [pendingCapContext],
@@ -1313,7 +1335,7 @@ export default function FreeAgency({
                 }}
               >
                 {faState.phase === "free_agency"
-                  ? `Free Agency: Day ${faState.faDay ?? 1} of ${faState.faMaxDays ?? 5}`
+                  ? `Free Agency: Day ${faDayView.day} of ${faDayView.maxDays}`
                   : faState.phase === "offseason_resign"
                     ? "Offseason Re-Signing"
                     : "In-Season Free Agency"}
@@ -1334,15 +1356,15 @@ export default function FreeAgency({
               <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 4 }}>
                 {/* Day progress pips */}
                 <div style={{ display: "flex", gap: 4, marginBottom: 4 }}>
-                  {Array.from({ length: faState.faMaxDays ?? 5 }, (_, i) => (
+                  {Array.from({ length: faDayView.maxDays }, (_, i) => (
                     <span
                       key={i}
                       style={{
                         width: 10,
                         height: 10,
                         borderRadius: "50%",
-                        background: i < (faState.faDay ?? 1) ? "var(--accent)" : "var(--hairline)",
-                        border: i === (faState.faDay ?? 1) - 1 ? "2px solid var(--accent)" : "none",
+                        background: i < faDayView.day ? "var(--accent)" : "var(--hairline)",
+                        border: i === faDayView.day - 1 ? "2px solid var(--accent)" : "none",
                       }}
                     />
                   ))}
@@ -1351,7 +1373,7 @@ export default function FreeAgency({
                   className="btn btn-primary"
                   onClick={() => actions.advanceFreeAgencyDay()}
                 >
-                  Advance Day {faState.faDay ?? 1} →
+                  Advance Day {faDayView.day} →
                 </Button>
               </div>
             )}

@@ -1,6 +1,7 @@
 import { deriveWeeklyPrepState } from './weeklyPrep.js';
 import { buildTeamIntelligence } from './teamIntelligence.js';
 import { classifyDevelopmentTrend, getSchemeFitSignal } from './playerDevelopmentSignals.js';
+import { sameEntityId } from '../../core/referenceIntegrity.js';
 
 const POSITION_GROUPS = [
   { id: 'qb', label: 'QB Room', positions: ['QB'] },
@@ -42,7 +43,7 @@ function getUserTeam(league) {
 
 function deriveRoster(league, userTeam) {
   const leagueRoster = Array.isArray(league?.roster)
-    ? league.roster.filter((player) => Number(player?.teamId) === Number(league?.userTeamId))
+    ? league.roster.filter((player) => sameEntityId(player?.teamId, league?.userTeamId))
     : [];
   if (leagueRoster.length > 0) return leagueRoster;
   return Array.isArray(userTeam?.roster) ? userTeam.roster : [];

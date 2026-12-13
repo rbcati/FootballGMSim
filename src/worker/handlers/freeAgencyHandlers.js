@@ -38,6 +38,14 @@ import {
 import { getCoachingInstabilityPenalty } from '../../core/coaching/coachingEngine.js';
 import { getFreeAgencyDecisionState } from '../../core/freeAgency/decisionState.js';
 import {
+  computeRookieCapReserve,
+  computeProjectedRookieCapReserve,
+  buildPreDraftSlotOrder,
+  getRookieScaleConfig,
+} from '../../core/contracts/rookieScaleConfig.js';
+import { getDraftLeagueYear } from '../../core/contracts/leagueYear.js';
+import { sameEntityId, canonicalIdKey } from '../../core/referenceIntegrity.js';
+import {
   PENDING_OFFER_STATUS,
   ensurePendingOffersList,
   computeReservedPendingCap,
@@ -49,6 +57,48 @@ import {
 } from '../../core/freeAgency/pendingOffers.js';
 import { buildScoutingSnapshot } from '../../core/staff-system.js';
 import AiLogic from '../../core/ai-logic.js';
+
+/** Offseason phases whose new contracts start in the draft league year. */
+const PRE_DRAFT_RESERVE_PHASES = new Set(['offseason_resign', 'free_agency', 'draft_combine', 'draft']);
+
+/**
+ * The user team's projected Year-1 rookie cap reserve ($M) for the Free
+ * Agency cap copy. DISPLAY-ONLY: offer legality (validateOfferAgainstReservedCap)
+ * never reads it.
+ *
+ *  - Draft generated (meta.draftState): the in-draft reserve over its slots,
+ *    exactly as the draft view computes it.
+ *  - Before the draft, in an offseason phase: the team's unused picks for the
+ *    upcoming draft (season === meta.year) with a fixed, lottery-free slot
+ *    order from the completed season's standings.
+ *  - Otherwise (in-season): 0. The upcoming draft class signs into next
+ *    league year's cap, not the current one.
+ *
+ * Returns 0 when the projection is unavailable (malformed picks or year).
+ */
+export function computeUserRookieCapReserveForFreeAgency({ meta, team, teams = [] } = {}) {
+  if (!team || meta?.userTeamId == null) return 0;
+  const draftLeagueYear = getDraftLeagueYear(meta);
+  if (draftLeagueYear == null) return 0;
+  try {
+    const config = getRookieScaleConfig({ draftLeagueYear, economy: meta?.economy ?? null });
+    const draftPicks = meta?.draftState?.picks;
+    if (Array.isArray(draftPicks)) {
+      return computeRookieCapReserve({ teamId: team.id, picks: draftPicks, draftSeason: meta?.year ?? null, config }).reserveCurrentYear;
+    }
+    if (!PRE_DRAFT_RESERVE_PHASES.has(String(meta?.phase ?? ''))) return 0;
+    return computeProjectedRookieCapReserve({
+      teamId: team.id,
+      picks: Array.isArray(team?.picks) ? team.picks : [],
+      draftSeason: meta?.year,
+      slotOrderTeamIds: buildPreDraftSlotOrder(teams),
+      config,
+    }).reserveCurrentYear;
+  } catch (err) {
+    console.warn('[Worker] Projected rookie cap reserve unavailable (display only):', err?.message ?? err);
+    return 0;
+  }
+}
 
 // ── Handler: GET_FREE_AGENTS ──────────────────────────────────────────────────
 
@@ -305,14 +355,22 @@ export async function handleGetFreeAgents(payload, id, ctx) {
   // Market V2: the user team's pending offer ledger + cap reservation summary.
   const offerLedger = ensurePendingOffersList(meta.pendingOffers);
   const pendingOffers = offerLedger
-    .filter((row) => Number(row.teamId) === Number(userTeamId))
+    .filter((row) => sameEntityId(row.teamId, userTeamId))
     .sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0));
   const reservedPendingCap = computeReservedPendingCap(offerLedger, userTeamId);
   const userCapRoom = Math.round(Number(userTeam?.capRoom ?? 0) * 10) / 10;
+  // Display-only: shown in the "$X after signing" copy, never in offer legality.
+  const userRookieCapReserve = computeUserRookieCapReserveForFreeAgency({
+    meta,
+    team: userTeam,
+    teams: cache.getAllTeams(),
+  });
   const capSummary = {
     capRoom: userCapRoom,
     reservedPendingCap,
+    // effectiveCapRoom mirrors validateOfferAgainstReservedCap (pending offers only).
     effectiveCapRoom: Math.round((userCapRoom - reservedPendingCap) * 10) / 10,
+    userRookieCapReserve,
   };
 
   // aiFaEngine V1: count of non-user pending AI offers per player (badge data for UI).
@@ -321,11 +379,11 @@ export async function handleGetFreeAgents(payload, id, ctx) {
   const aiOfferCountByPlayerId = {};
   for (const p of allFreeAgents) {
     if (!Array.isArray(p.offers) || p.offers.length === 0) continue;
-    const aiCount = p.offers.filter((o) => Number(o?.teamId) !== Number(userTeamId)).length;
+    const aiCount = p.offers.filter((o) => !sameEntityId(o?.teamId, userTeamId)).length;
     if (aiCount > 0) aiOfferCountByPlayerId[String(p.id)] = aiCount;
   }
 
-  post(toUI.FREE_AGENT_DATA, { freeAgents, faDay, faMaxDays, phase: meta.phase, pendingOffers, capSummary, aiOfferCountByPlayerId }, id);
+  post(toUI.FREE_AGENT_DATA, { freeAgents, faDay, faMaxDays, phase: meta.phase, pendingOffers, capSummary, userRookieCapReserve, aiOfferCountByPlayerId }, id);
 }
 
 // ── Handler: SUBMIT_OFFER ─────────────────────────────────────────────────────
@@ -383,9 +441,11 @@ export async function handleSubmitOffer({ playerId, teamId, contract: rawContrac
   // previous pending offer from this team on this player).
   const faDay = Number(liveMeta?.freeAgencyState?.day ?? 1);
   const demandSnapshot = ctx.buildDemandSnapshotForOffer(player, team);
+  // An offer with no team is not a competitor (Number(null) would be team 0).
   const competingTeamIds = player.offers
-    .map((o) => Number(o?.teamId))
-    .filter((tid) => Number.isFinite(tid) && tid !== Number(resolvedTeamId));
+    .filter((o) => canonicalIdKey(o?.teamId) != null && !sameEntityId(o?.teamId, resolvedTeamId))
+    .map((o) => Number(o.teamId))
+    .filter((tid) => Number.isFinite(tid));
   const quality = buildOfferFeedback({
     contract,
     demand: demandSnapshot,
@@ -461,7 +521,7 @@ export async function handleWithdrawOffer({ playerId, teamId }, id, ctx) {
 
   const player = cache.getPlayer(playerId);
   if (player && Array.isArray(player.offers)) {
-    const nextOffers = player.offers.filter((o) => Number(o?.teamId) !== Number(resolvedTeamId));
+    const nextOffers = player.offers.filter((o) => !sameEntityId(o?.teamId, resolvedTeamId));
     if (nextOffers.length !== player.offers.length) {
       cache.updatePlayer(player.id, { offers: nextOffers });
     }

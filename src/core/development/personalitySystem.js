@@ -1,4 +1,5 @@
 import { Utils as U } from '../utils.js';
+import { sameEntityId } from '../referenceIntegrity.js';
 
 const clamp = (v, min = 0, max = 100) => Math.max(min, Math.min(max, Number(v) || 0));
 
@@ -67,7 +68,7 @@ export function ensurePersonalityProfile(player = {}) {
 }
 
 export function buildMentorshipMap(players = [], teamId) {
-  const teamPlayers = players.filter((p) => Number(p?.teamId) === Number(teamId));
+  const teamPlayers = players.filter((p) => sameEntityId(p?.teamId, teamId));
   const byMentor = new Map();
   for (const p of teamPlayers) {
     const mentorId = p?.mentorship?.mentorId;

@@ -1,5 +1,5 @@
 import { estimateHoldoutRisk } from '../contracts/realisticContracts.js';
-import { stableIdCompare } from '../referenceIntegrity.js';
+import { stableIdCompare, canonicalIdKey } from '../referenceIntegrity.js';
 
 const EVENT_TYPES = Object.freeze({
   HOLDOUT: 'holdout',
@@ -79,8 +79,10 @@ export function createEventEntry(type, payload, context = {}) {
 export function generateDynamicEvents({ players = [], teams = [], userTeamId = null, week = 1, year = null, phase = 'regular', suspensionFrequency = 50, rng = Math.random } = {}) {
   const teamById = Object.fromEntries((teams || []).map((t) => [Number(t.id), t]));
   const candidates = players
-    .filter((p) => Number(p?.teamId) >= 0 && p?.status !== 'retired' && p?.status !== 'draft_eligible')
-    .map((p) => scorePlayer(p, teamById[Number(p.teamId)], { week, phase }))
+    // Rostered players only: teamId null (free agents) is no team, and
+    // Number(null) would read as team 0.
+    .filter((p) => canonicalIdKey(p?.teamId) != null && p?.status !== 'retired' && p?.status !== 'draft_eligible' && p?.status !== 'free_agent')
+    .map((p) => scorePlayer(p, teamById[Number(canonicalIdKey(p.teamId))], { week, phase }))
     .sort((a, b) => (b.volatility - a.volatility) || stableIdCompare(a?.player?.id, b?.player?.id))
     .slice(0, 80);
 
@@ -173,7 +175,10 @@ function sum(totals = {}, keys = []) {
 export function calculateSeasonAwards({ stats = [], teams = [], year = null, coaches = [] } = {}) {
   const teamById = Object.fromEntries(teams.map((t) => [Number(t.id), t]));
   const score = (s) => {
-    const wins = Number(teamById[Number(s.teamId)]?.wins ?? 0);
+    // A stat line with no team (teamId null) earns no team-wins credit;
+    // Number(null) would read Buffalo's (team 0) record.
+    const teamKey = canonicalIdKey(s.teamId);
+    const wins = teamKey == null ? 0 : Number(teamById[Number(teamKey)]?.wins ?? 0);
     return sum(s.totals, ['passYd', 'rushYd', 'recYd']) / 45
       + sum(s.totals, ['passTD', 'rushTD', 'recTD']) * 7
       + Number(s.totals?.sacks ?? 0) * 5

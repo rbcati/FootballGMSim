@@ -233,7 +233,7 @@ import {
   evaluateCounterOffer as evaluateAIBlockCounterOffer,
 } from '../core/trades/aiTradeEngine.js';
 import { processSeasonRecords, createEmptyRecords, getMostPlayedTeam } from '../core/records.js';
-import { ensureLeagueMemoryMeta, buildSeasonArchiveSummary, updateFranchiseHistory, updateRecordBook, evaluateHallOfFameCandidate, addHallOfFameClass, buildSeasonStorylineSnapshot, buildHallOfFameInducteeRow, syncHallOfFameAfterRecordBook } from '../core/league-memory.js';
+import { ensureLeagueMemoryMeta, buildSeasonArchiveSummary, updateFranchiseHistory, updateRecordBook, evaluateHallOfFameCandidate, addHallOfFameClass, buildSeasonStorylineSnapshot, buildHallOfFameInducteeRow, syncHallOfFameAfterRecordBook, buildPlayerStatLeaders } from '../core/league-memory.js';
 import { buildPlayerSeasonStatsArchiveRows } from '../core/playerSeasonStatsArchive.js';
 import { attachSeasonStatsToRoster, sanitizeRosterForClient } from './viewStateStats.js';
 import {
@@ -881,11 +881,41 @@ function getTeamRosterDepth(teamId) {
   return depth;
 }
 
+/**
+ * A player's team id, or null when the player is on no team. `teamId: null`
+ * (free agents, draft prospects, retirees) must stay null: Number(null) is 0,
+ * which is a real team (Buffalo), so it is never coerced.
+ */
 function resolvePlayerTeamId(player) {
-  const num = Number(player?.teamId);
-  if (Number.isFinite(num)) return num;
-  if (typeof player?.teamId === 'string' && player.teamId.trim()) return player.teamId.trim();
-  return null;
+  const key = canonicalIdKey(player?.teamId);
+  if (key == null) return null;
+  const num = Number(key);
+  return Number.isFinite(num) ? num : key;
+}
+
+/**
+ * Stored statuses of players who are on no team. A record with one of these
+ * statuses and a non-null teamId is a stale link (e.g. a free agent moved by
+ * the pre-fix AI-to-AI trade path). `draft_eligible` is the stored status of a
+ * draft prospect; `draft_prospect` is accepted for older records.
+ */
+const NO_TEAM_PLAYER_STATUSES = new Set(['free_agent', 'retired', 'draft_eligible', 'draft_prospect']);
+
+/**
+ * Clear teamId on players whose status says they are on no team. Status is
+ * the only signal used: contracts are not inspected, and active players are
+ * never touched (including free agents an older import marked active).
+ * @returns {{ playerId: any, status: string, previousTeamId: any }[]}
+ */
+function healNoTeamPlayerLinks() {
+  const healed = [];
+  for (const player of cache.getAllPlayers()) {
+    if (player?.teamId == null) continue;
+    if (!NO_TEAM_PLAYER_STATUSES.has(String(player?.status ?? ''))) continue;
+    healed.push({ playerId: player.id, status: player.status, previousTeamId: player.teamId });
+    cache.updatePlayer(player.id, { teamId: null });
+  }
+  return healed;
 }
 
 function averageOvr(players = []) {
@@ -939,8 +969,19 @@ function deriveTeamUnitRatings(teamId, optionalRoster = null) {
   };
 }
 
+/** True when the player is on `teamId`'s roster and not in a no-team status. */
+function isActivelyOnTeam(player, teamId) {
+  if (!player) return false;
+  if (NO_TEAM_PLAYER_STATUSES.has(String(player.status ?? ''))) return false;
+  return sameEntityId(player.teamId, teamId);
+}
+
 function repairRosterAndTeamLinks({ reason = 'load' } = {}) {
   let repairedTeams = 0;
+  const healedPlayers = healNoTeamPlayerLinks();
+  if (healedPlayers.length > 0) {
+    console.info(`[Worker] Cleared stale team links on ${healedPlayers.length} no-team player(s) (${reason}):`, healedPlayers);
+  }
   const teams = cache.getAllTeams();
   const allPlayers = cache.getAllPlayers();
 
@@ -992,6 +1033,13 @@ function repairRosterAndTeamLinks({ reason = 'load' } = {}) {
       message: `Repaired roster links for ${repairedTeams} team${repairedTeams === 1 ? '' : 's'} (${reason}).`,
     });
   }
+  if (healedPlayers.length > 0) {
+    post(toUI.NOTIFICATION, {
+      level: 'info',
+      message: `Returned ${healedPlayers.length} unsigned player${healedPlayers.length === 1 ? '' : 's'} to the free-agent pool (${reason}).`,
+    });
+  }
+  return { repairedTeams, healedPlayers };
 }
 
 function repairLegacyPlayerContractsOnLoad({ userTeamId = null } = {}) {
@@ -1022,7 +1070,7 @@ function repairLegacyPlayerContractsOnLoad({ userTeamId = null } = {}) {
       cache.updatePlayer(player.id, repaired);
     }
 
-    if (Number(player?.teamId) === userTeamNum && !userTeamExampleBefore) {
+    if (sameEntityId(player?.teamId, userTeamNum) && !userTeamExampleBefore) {
       userTeamExampleBefore = before;
       userTeamExampleAfter = after;
     }
@@ -1100,7 +1148,7 @@ function buildTeamContractSnapshot(teamId) {
   const capRisk = expiring.filter((p) => Number(p?.age ?? 26) >= 30 && Number(p?.contract?.baseAnnual ?? 0) >= 10).length;
   const memory = cache.getMeta()?.contractMarketMemory ?? {};
   const userOfferRows = allFreeAgents
-    .filter((p) => Array.isArray(p?.offers) && p.offers.some((o) => Number(o?.teamId) === Number(teamId)))
+    .filter((p) => Array.isArray(p?.offers) && p.offers.some((o) => sameEntityId(o?.teamId, teamId)))
     .map((p) => {
       const row = memory[String(p.id)] ?? {};
       const snapshot = row?.snapshot ?? {};
@@ -1332,7 +1380,7 @@ function buildViewState() {
     offseasonProgressionDone: meta?.offseasonProgressionDone ?? false,
     freeAgencyState: meta?.freeAgencyState ?? null,
     pendingOffers: ensurePendingOffersList(meta?.pendingOffers)
-      .filter((row) => Number(row.teamId) === Number(meta?.userTeamId)),
+      .filter((row) => sameEntityId(row.teamId, meta?.userTeamId)),
     draftStarted: !!(meta?.draftState),
     draftLifecycleStatus: resolveDraftLifecycleStatus(meta),
     nextGameStakes,
@@ -3502,11 +3550,17 @@ async function completePlayoffWeek({ meta, week, id }) {
         }
       }
       cache.setMeta(addNewsItem(cache.getMeta(), titleNews));
+      // ── Provisional Record Book (season complete, not yet archived) ─────────
+      // Built from the live season stats and committed in the SAME meta write
+      // as the phase change below, so a week that fails before this point
+      // never leaves a record book behind for an unfinished season.
+      const provisionalRecordBook = tryRebuildProvisionalRecordBook(meta.currentSeasonId);
       // ── Phase transition: playoffs → offseason_resign ─────────────────────────
       // offseason_resign is the contract-extension window (User + AI renew
       // expiring deals before the FA bidding phase begins).
       // Reset currentWeek so the UI no longer shows "Week 22".
       cache.setMeta({
+        ...provisionalRecordBook,
         phase: 'offseason_resign',
         currentWeek: 0,
         championTeamId: wId,
@@ -4280,7 +4334,7 @@ async function handleAdvanceWeek(payload, id, operationScope = null) {
           }
 
           // League pulse: buzz when 2+ teams are pursuing the same player
-          const blockPlayers = allPlayers.filter(p => Number(p?.teamId) === userTeamId && p?.onTradeBlock);
+          const blockPlayers = allPlayers.filter(p => sameEntityId(p?.teamId, userTeamId) && p?.onTradeBlock);
           for (const bp of blockPlayers) {
             const pursuersCount = capped.filter(o => o.status === 'pending' && sameEntityId(o.targetPlayerId, bp.id)).length;
             if (pursuersCount >= 2) {
@@ -4326,6 +4380,12 @@ async function handleAdvanceWeek(payload, id, operationScope = null) {
           // "paid" but never moved: skip the whole trade instead.
           const ai2aiPickIds = (trade.offeredPicks ?? []).map((pk) => pk?.id).filter((pid) => pid != null);
           if (!allPicksOnTeam(trade.teamAId, ai2aiPickIds, ai2aiPickCtx)) continue;
+          // Every moved player must be actively rostered on the team sending
+          // him. A free agent, prospect or retiree (teamId null) is on no
+          // team; moving one would put an unsigned player on a roster.
+          // Skip the whole trade rather than execute an unbalanced part of it.
+          if (!isActivelyOnTeam(cache.getPlayer(trade.playerId), trade.teamBId)) continue;
+          if ((trade.offeredPlayers ?? []).some((op) => op?.id != null && !isActivelyOnTeam(cache.getPlayer(op.id), trade.teamAId))) continue;
           // Move player from B to A
           const player = cache.getPlayer(trade.playerId);
           if (player) {
@@ -4718,7 +4778,7 @@ async function handleAdvanceWeek(payload, id, operationScope = null) {
       // Build per-team position depth maps (position → sorted player ids)
       const teamDepthMaps = {};
       for (const team of trAllTeams) {
-        const teamPlayers = trAllPlayers.filter((p) => Number(p?.teamId) === Number(team.id));
+        const teamPlayers = trAllPlayers.filter((p) => sameEntityId(p?.teamId, team.id));
         const byPos = {};
         for (const p of teamPlayers) {
           if (!byPos[p.pos]) byPos[p.pos] = [];
@@ -6344,6 +6404,96 @@ async function handleGetAllSeasons(payload, id) {
   post(toUI.ALL_SEASONS, { seasons: merged }, id);
 }
 
+// ── Provisional season-end Record Book ────────────────────────────────────────
+
+/** Phases between the Super Bowl and the post-draft rollover (archiveSeason). */
+const POST_SEASON_PRE_ROLLOVER_PHASES = new Set(['offseason_resign', 'offseason', 'free_agency', 'draft_combine', 'draft']);
+
+function leagueHistoryHasSeason(history, seasonId) {
+  return (Array.isArray(history) ? history : [])
+    .some((row) => row != null && (String(row.id) === String(seasonId) || String(row.seasonId) === String(seasonId)));
+}
+
+/**
+ * Record Book for a season that has finished (Super Bowl played) but is not
+ * yet archived: archiveSeason only runs at the post-draft rollover, which left
+ * career and single-season records empty for the whole offseason.
+ *
+ * Builds a TEMPORARY season entry from the live season stats in the same shape
+ * archiveSeason writes (same seasonId, buildPlayerSeasonStatsArchiveRows,
+ * standings, stat leaders) and rebuilds the record book over
+ * [...leagueHistory, provisional]. Read-only on everything else: the entry is
+ * never written to leagueHistory, live season stats are not cleared, and no
+ * careerStats, accolades or news are touched.
+ *
+ * Returns the meta patch ({ recordBook, recordBookSeasonEndRebuiltFor }) for
+ * the caller to commit, or null when there is nothing to build. The post-draft
+ * rollover's updateRecordBook recomputes from the archived history and
+ * replaces this book (career leaders are recomputed from scratch; single-season
+ * and team records are max-merged with identical values), so no season is
+ * ever counted twice.
+ *
+ * @param {string|number} seasonId  meta.currentSeasonId (archiveSeason's id)
+ */
+function rebuildProvisionalRecordBook(seasonId) {
+  if (seasonId == null) return null;
+  const meta = ensureLeagueMemoryMeta(ensureDynastyMeta(cache.getMeta()));
+  const history = Array.isArray(meta.leagueHistory) ? meta.leagueHistory : [];
+  // Already archived: the finalized record book is authoritative.
+  if (leagueHistoryHasSeason(history, seasonId)) return null;
+  const year = meta.year;
+  const teams = cache.getAllTeams();
+  const retiredById = new Map((Array.isArray(meta.retiredPlayers) ? meta.retiredPlayers : [])
+    .map((p) => [canonicalIdKey(p?.id), p]));
+  const populatedStats = [];
+  for (const s of cache.getAllSeasonStats()) {
+    if (s?.seasonId != null && String(s.seasonId) !== String(seasonId)) continue;
+    const p = cache.getPlayer(s.playerId) ?? retiredById.get(canonicalIdKey(s.playerId));
+    if (!p || p.status === 'draft_eligible') continue;
+    populatedStats.push({ ...s, name: p.name, pos: p.pos, teamId: p.teamId, age: p.age });
+  }
+  const standingsRows = buildStandings().map((row) => ({
+    id: row.id, name: row.name, abbr: row.abbr, wins: row.wins, losses: row.losses, ties: row.ties, pct: row.pct, pf: row.pf, pa: row.pa,
+  }));
+  const archiveRows = buildPlayerSeasonStatsArchiveRows(populatedStats, { teams, year, seasonId });
+  const provisionalSeason = {
+    id: seasonId,
+    seasonId,
+    year,
+    provisional: true,
+    standings: standingsRows,
+    playerStatLeaders: buildPlayerStatLeaders(populatedStats),
+    playerSeasonStatsV1: archiveRows.rows.length ? archiveRows : null,
+  };
+  const previousRecordBook = meta.recordBook ?? {};
+  const v1 = rebuildRecordBookV1({
+    leagueHistory: [...history, provisionalSeason],
+    players: cache.getAllPlayers(),
+    previousRecordBook,
+  });
+  return {
+    recordBook: { ...previousRecordBook, ...v1, ...mirrorRecordBookForLegacyUi(v1), provisionalSeasonId: seasonId },
+    recordBookSeasonEndRebuiltFor: seasonId,
+  };
+}
+
+/** Same patch, never throwing: a failed preview must not block the season. */
+function tryRebuildProvisionalRecordBook(seasonId) {
+  try {
+    return rebuildProvisionalRecordBook(seasonId) ?? {};
+  } catch (err) {
+    console.warn('[Worker] Provisional season-end record book failed (non-fatal; GET_RECORDS retries):', err?.message ?? err);
+    return {};
+  }
+}
+
+/** Drop the provisional marker once the season is archived. */
+function finalizedRecordBook(recordBook) {
+  if (!recordBook || typeof recordBook !== 'object' || !('provisionalSeasonId' in recordBook)) return recordBook;
+  const { provisionalSeasonId: _provisional, ...rest } = recordBook;
+  return rest;
+}
+
 // ── Handler: GET_RECORDS ──────────────────────────────────────────────────────
 
 async function handleGetRecords(payload, id) {
@@ -6359,6 +6509,22 @@ async function handleGetRecords(payload, id) {
     cache.setMeta({ recordBook });
     meta = ensureLeagueMemoryMeta(ensureDynastyMeta(cache.getMeta()));
     await flushDirty();
+  }
+  // Saves already in the offseason before the season-end rebuild existed (or
+  // whose rebuild failed): build the provisional book once, on demand.
+  const currentSeasonId = meta.currentSeasonId;
+  if (
+    currentSeasonId != null
+    && POST_SEASON_PRE_ROLLOVER_PHASES.has(String(meta.phase ?? ''))
+    && meta.recordBookSeasonEndRebuiltFor !== currentSeasonId
+    && !leagueHistoryHasSeason(meta.leagueHistory, currentSeasonId)
+  ) {
+    const patch = tryRebuildProvisionalRecordBook(currentSeasonId);
+    if (patch.recordBook) {
+      cache.setMeta(patch);
+      meta = ensureLeagueMemoryMeta(ensureDynastyMeta(cache.getMeta()));
+      await flushDirty();
+    }
   }
   const records = meta?.records ?? createEmptyRecords();
   post(toUI.RECORDS, { records, recordBook: meta?.recordBook ?? null }, id);
@@ -7421,15 +7587,20 @@ async function handleExportLeagueFile(payload, id) {
       snapshot: await snapshotActiveLeagueDB(),
       modData: {
         roster: {
-          players: cache.getAllPlayers().filter((p) => Number(p?.teamId) >= 0).map((p) => ({
-            id: p.id,
-            name: p.name,
-            age: p.age,
-            pos: p.pos,
-            ovr: p.ovr,
-            potential: p.potential ?? p.pot,
-            teamId: p.teamId,
-          })),
+          // Rostered players and free agents. A free agent is exported with
+          // teamId null and its status, so an import never reads it as team 0.
+          players: cache.getAllPlayers()
+            .filter((p) => resolvePlayerTeamId(p) != null || p?.status === 'free_agent')
+            .map((p) => ({
+              id: p.id,
+              name: p.name,
+              age: p.age,
+              pos: p.pos,
+              ovr: p.ovr,
+              potential: p.potential ?? p.pot,
+              teamId: resolvePlayerTeamId(p),
+              status: p.status ?? null,
+            })),
         },
       },
     };
@@ -7448,14 +7619,17 @@ function applyImportedRoster(roster = {}) {
     const key = canonicalIdKey(player.id);
     const next = key === null ? null : byId.get(key);
     if (!next) continue;
+    // teamId null is "no team", never team 0 (Number(null) === 0 is Buffalo).
+    const nextTeamId = resolvePlayerTeamId(next);
+    const importedFreeAgent = next.teamId === null && next.status === 'free_agent';
     cache.updatePlayer(player.id, {
       name: typeof next.name === 'string' ? next.name.slice(0, 48) : player.name,
       age: Number.isFinite(Number(next.age)) ? Number(next.age) : player.age,
       pos: typeof next.pos === 'string' ? next.pos : player.pos,
       ovr: Number.isFinite(Number(next.ovr)) ? Number(next.ovr) : player.ovr,
       potential: Number.isFinite(Number(next.potential ?? next.pot)) ? Number(next.potential ?? next.pot) : player.potential,
-      teamId: Number.isFinite(Number(next.teamId)) ? Number(next.teamId) : player.teamId,
-      status: Number.isFinite(Number(next.teamId)) ? 'active' : player.status,
+      teamId: nextTeamId != null ? nextTeamId : (importedFreeAgent ? null : player.teamId),
+      status: nextTeamId != null ? 'active' : (importedFreeAgent ? 'free_agent' : player.status),
     });
     changed++;
   }
@@ -7922,7 +8096,7 @@ function syncPendingOfferLedger({ day = null, emitNotifications = false } = {}) 
     const player = cache.getPlayer(removal.playerId);
     if (!player || !Array.isArray(player.offers)) continue;
     cache.updatePlayer(player.id, {
-      offers: player.offers.filter((o) => Number(o?.teamId) !== Number(removal.teamId)),
+      offers: player.offers.filter((o) => !sameEntityId(o?.teamId, removal.teamId)),
     });
   }
 
@@ -7931,11 +8105,11 @@ function syncPendingOfferLedger({ day = null, emitNotifications = false } = {}) 
   if (emitNotifications) {
     const userTeamId = Number(meta?.userTeamId);
     for (const row of accepted) {
-      if (Number(row.teamId) !== userTeamId) continue;
+      if (!sameEntityId(row.teamId, userTeamId)) continue;
       post(toUI.NOTIFICATION, { level: 'info', message: `${row.playerName ?? 'Free agent'} accepted your ${row.years}-year, $${row.totalValue}M offer.` });
     }
     for (const row of [...rejected, ...expired]) {
-      if (Number(row.teamId) !== userTeamId) continue;
+      if (!sameEntityId(row.teamId, userTeamId)) continue;
       post(toUI.NOTIFICATION, { level: 'warn', message: `${row.playerName ?? 'Free agent'}: ${row.feedback?.[0] ?? 'Offer is off the table.'}` });
     }
   }
@@ -7959,7 +8133,7 @@ async function finalizeFreeAgencySigning(player, rawOffer, liveMeta) {
     return null;
   }
   if ((signingTeam.capRoom ?? 0) < capHit) {
-    const nextOffers = (player.offers ?? []).filter((o) => Number(o?.teamId) !== signingTeamId);
+    const nextOffers = (player.offers ?? []).filter((o) => !sameEntityId(o?.teamId, signingTeamId));
     cache.updatePlayer(player.id, { offers: nextOffers });
     return null;
   }
@@ -8066,7 +8240,7 @@ function evaluatePlayerOfferDecision(player, offers = [], liveMeta, memory = {})
   if (!bestOffer) return { status: 'pending', reason: 'No valid bids', bestOffer: null };
 
   const topValue = (bestOffer.contract.baseAnnual * bestOffer.contract.yearsTotal) + (bestOffer.contract.signingBonus || 0);
-  const userOffer = offers.find((o) => Number(o?.teamId) === Number(liveMeta?.userTeamId));
+  const userOffer = offers.find((o) => sameEntityId(o?.teamId, liveMeta?.userTeamId));
   const userBidValue = userOffer
     ? (userOffer.contract.baseAnnual * userOffer.contract.yearsTotal) + (userOffer.contract.signingBonus || 0)
     : 0;
@@ -8202,7 +8376,7 @@ async function resolvePendingFreeAgencyOffers({ resolutionDay = 7, onlyPlayerId 
     const prevMemory = nextMemory[playerKey] ?? {};
     const decision = evaluatePlayerOfferDecision(player, player.offers ?? [], liveMeta, prevMemory);
     if (decision?.status === 'signed' && decision?.bestOffer) {
-      const userWasInvolved = (player.offers ?? []).some((o) => Number(o?.teamId) === userTeamId);
+      const userWasInvolved = (player.offers ?? []).some((o) => sameEntityId(o?.teamId, userTeamId));
       const resolved = await finalizeFreeAgencySigning(player, decision.bestOffer, liveMeta);
       if (resolved) {
         results.push({ ...resolved, status: 'signed', reason: decision.reason });
@@ -8213,7 +8387,7 @@ async function resolvePendingFreeAgencyOffers({ resolutionDay = 7, onlyPlayerId 
         continue;
       }
     }
-    const userHasOffer = (player.offers ?? []).some((o) => Number(o?.teamId) === userTeamId);
+    const userHasOffer = (player.offers ?? []).some((o) => sameEntityId(o?.teamId, userTeamId));
     const snapshot = buildDecisionSnapshot(decision);
     const waitCycles = Number(prevMemory?.waitCycles ?? 0) + 1;
     const changed = shouldEmitMarketUpdate(prevMemory, { snapshot }, userHasOffer);
@@ -13276,7 +13450,9 @@ async function handleAdvanceOffseason(payload, id) {
     if (!player) continue;
     // Apply coaching philosophy dev modifier to positive attribute deltas (attributesV2 path)
     let attrV2 = update.attributesV2;
-    const evoStaff = teamCoaches[Number(player.teamId)];
+    // A player with no team (free agent) has no coaching staff; team 0 is a real team.
+    const evoTeamId = resolvePlayerTeamId(player);
+    const evoStaff = evoTeamId != null ? teamCoaches[evoTeamId] : null;
     if (evoStaff && player.attributesV2) {
       const coachMult = getDevelopmentRateModifier(player.pos, evoStaff.headCoach ?? null, evoStaff);
       if (coachMult !== 1.0) {
@@ -13326,7 +13502,9 @@ async function handleAdvanceOffseason(payload, id) {
     const teamEnvironments = {};
     const playersByTeamId = new Map();
     for (const player of legacyPlayers) {
-      const teamId = Number(player?.teamId);
+      // Players on no team (teamId null) belong to no team's roster context.
+      const teamId = resolvePlayerTeamId(player);
+      if (teamId == null) continue;
       let players = playersByTeamId.get(teamId);
       if (!players) {
         players = [];
@@ -13742,7 +13920,7 @@ async function injectAIFaBids(day) {
       const freshPlayer = cache.getPlayer(player.id);
       if (!freshPlayer) continue;
       const existingOffers = Array.isArray(freshPlayer.offers) ? freshPlayer.offers : [];
-      const withoutThisTeam = existingOffers.filter((o) => Number(o?.teamId) !== Number(teamId));
+      const withoutThisTeam = existingOffers.filter((o) => !sameEntityId(o?.teamId, teamId));
       const deterministicTimestamp = Number(season ?? 0) * 100000 + Number(week ?? 0) * 1000 + Number(teamId ?? 0);
       cache.updatePlayer(player.id, {
         offers: [...withoutThisTeam, { teamId, teamName: team.name, contract, timestamp: deterministicTimestamp }]
@@ -14099,7 +14277,7 @@ async function handleAdvanceFreeAgencyDay(payload, id) {
     for (const pid of preBidFaIds) {
       const p = cache.getPlayer(pid);
       if (!p || !Array.isArray(p.offers)) continue;
-      const aiCount = p.offers.filter((o) => Number(o?.teamId) !== userTeamIdForFa).length;
+      const aiCount = p.offers.filter((o) => !sameEntityId(o?.teamId, userTeamIdForFa)).length;
       if (aiCount > 0) aiCountByPlayerId.set(pid, aiCount);
     }
 
@@ -14196,7 +14374,7 @@ async function handleAdvanceFreeAgencyDay(payload, id) {
         savePendingOffersLedger(closed.list, { day: nextDay });
         const userTeamIdNum = Number(meta?.userTeamId);
         for (const row of closed.expired) {
-            if (Number(row.teamId) !== userTeamIdNum) continue;
+            if (!sameEntityId(row.teamId, userTeamIdNum)) continue;
             post(toUI.NOTIFICATION, { level: 'warn', message: `${row.playerName ?? 'Free agent'}: offer expired — free agency period ended.` });
         }
         for (const fa of cache.getAllPlayers()) {
@@ -15025,7 +15203,10 @@ async function archiveSeason(seasonId, { stagedArchive = null } = {}) {
       leagueHistory: memoryMeta.leagueHistory,
       historyLedger: Array.isArray(memoryMeta.historyLedger) ? memoryMeta.historyLedger : [],
       franchiseHistoryByTeam: memoryMeta.franchiseHistoryByTeam,
-      recordBook: memoryMeta.recordBook,
+      // Recomputed from the archived history above; the season-end provisional
+      // marker no longer applies.
+      recordBook: finalizedRecordBook(memoryMeta.recordBook),
+      recordBookSeasonEndRebuiltFor: null,
       retiredPlayers: Array.isArray(memoryMeta.retiredPlayers) ? memoryMeta.retiredPlayers : [],
       seasonStorylines: memoryMeta.seasonStorylines,
       history: archivedLeagueView.history,
@@ -16119,7 +16300,7 @@ async function handleGetAnalyticsDashboard(_payload, id) {
   const capUsed = safeNum(userTeam?.capUsed);
   const teamPlayers = userTeam ? cache.getPlayersByTeam(userTeam.id) : [];
   const allSeasonStats = cache.getAllSeasonStats();
-  const teamSeasonStats = allSeasonStats.filter((line) => Number(line?.teamId) === userTeamId);
+  const teamSeasonStats = allSeasonStats.filter((line) => sameEntityId(line?.teamId, userTeamId));
 
   const winProbability = [];
   const epaTrend = [];

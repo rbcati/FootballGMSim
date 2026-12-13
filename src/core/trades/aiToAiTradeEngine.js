@@ -13,6 +13,7 @@
 import { getAssetValue } from './assetValuation.js';
 import { applyTradePersonaModifier } from '../ai/frontOfficePersonaEngine.js';
 import { filterTradablePicks } from '../draft/pickTradability.js';
+import { sameEntityId } from '../referenceIntegrity.js';
 
 // ── Constants ──────────────────────────────────────────────────────────────────
 
@@ -153,7 +154,7 @@ export function classifyTeam(team, allTeams) {
 // ── findStarterGap ─────────────────────────────────────────────────────────────
 
 export function findStarterGap(team, roster, position) {
-  const posPlayers = (roster ?? []).filter(p => p?.pos === position && Number(p?.teamId) === Number(team?.id));
+  const posPlayers = (roster ?? []).filter(p => p?.pos === position && sameEntityId(p?.teamId, team?.id));
   const starters = posPlayers.filter(p => Number(p?.ovr ?? 0) >= 66);
   const quality  = posPlayers.filter(p => Number(p?.ovr ?? 0) >= 74);
   const backups  = posPlayers.filter(p => Number(p?.ovr ?? 0) >= 56 && Number(p?.ovr ?? 0) < 66);
@@ -176,7 +177,7 @@ export function findStarterGap(team, roster, position) {
 
 export function findTradableAsset(team, roster, allPicks, targetPosition, role, seed, options = {}) {
   const teamId = Number(team?.id);
-  const teamRoster = (roster ?? []).filter(p => Number(p?.teamId) === teamId);
+  const teamRoster = (roster ?? []).filter(p => sameEntityId(p?.teamId, teamId));
   // Untradable picks (spent, past season, not on the active board) never
   // become candidates; the rest are valued against the league year.
   const pickTradability = options?.pickTradability ?? null;
@@ -268,7 +269,7 @@ export function attemptAIToAITrade(allTeams, allRosters, allPicks, season, week,
   if (Date.now() - startTime > evalBudgetMs) return null;
 
   // Find Team A's severe starter gap
-  const rosterA = (allRosters ?? []).filter(p => Number(p?.teamId) === Number(teamA.id));
+  const rosterA = (allRosters ?? []).filter(p => sameEntityId(p?.teamId, teamA.id));
   let targetPosition = null;
   for (const pos of KEY_POSITIONS) {
     const gap = findStarterGap(teamA, rosterA, pos);
@@ -277,7 +278,7 @@ export function attemptAIToAITrade(allTeams, allRosters, allPicks, season, week,
   if (!targetPosition) return null;
 
   // Find Team B's tradable asset at that position
-  const rosterB = (allRosters ?? []).filter(p => Number(p?.teamId) === Number(teamB.id));
+  const rosterB = (allRosters ?? []).filter(p => sameEntityId(p?.teamId, teamB.id));
   lcgSeed = lcgStep(lcgSeed);
   const rebuilderAsset = findTradableAsset(teamB, rosterB, allPicks, targetPosition, 'rebuilder', lcgSeed, options);
   if (!rebuilderAsset || rebuilderAsset.type !== 'player') return null;
