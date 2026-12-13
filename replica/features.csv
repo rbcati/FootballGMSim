@@ -1,0 +1,73 @@
+feature,area,priority,pocket_gm,zengm,clone,notes
+Create new franchise/league and pick a team,onboarding,must,yes,yes,no,
+Difficulty levels (easy→hard/insane),onboarding,must,yes,yes,no,
+Persist multiple saves / leagues locally,persistence,must,yes,yes,no,Pocket save slots; ZenGM multi-league dashboard
+Season phase calendar with advance actions,season,must,yes,yes,no,Pocket week advance; ZenGM Play menu
+Sim regular season games at chosen pace,season,must,yes,yes,no,
+Playoffs bracket through champion,season,must,yes,yes,no,
+Hard salary cap gating signings,finances,must,yes,yes,no,ZenGM also min payroll penalty
+View roster with ovr/pot/contract columns,roster,must,yes,yes,no,
+Release / cut players with cap consequences,roster,must,yes,yes,no,
+Set depth chart / starters by position,roster,must,partial,yes,no,Pocket scheme-required slots; ZenGM drag depth chart
+Negotiate contracts (years + money),contracts,must,yes,yes,no,
+Re-sign expiring players before FA,contracts,must,yes,yes,no,
+Free agency player pool with filters,free agency,must,yes,yes,no,
+Propose trades including future picks,trades,must,yes,yes,no,
+AI accept/reject trades with counter logic,trades,must,yes,yes,no,
+Draft prospects over multiple rounds,draft,must,yes,yes,no,
+Scout/prospect evaluation with uncertainty,draft,must,yes,yes,no,Pocket scouts+combine; ZenGM pot noise + scouting spend
+Player detail page with ratings groups,players,must,yes,yes,no,
+Standings by division/conference,league,must,yes,yes,no,
+Box score after games,gameday,must,yes,yes,no,
+Play-by-play or live watch mode,gameday,must,yes,yes,no,Pocket emphasizes immersion; ZenGM live field+PBP
+Team finances overview (payroll vs cap),finances,must,yes,yes,no,
+Injuries affect availability,sim,must,yes,yes,no,
+Awards / All-Pro / MVP style recognition,history,must,yes,yes,no,
+Hall of Fame or legendary retirees,history,should,yes,yes,no,
+Import community/custom rosters,customization,should,yes,yes,no,Pocket community import; ZenGM league files
+Export/share league or roster file,customization,should,partial,yes,no,
+God Mode / cheat customization of rules,customization,could,no,yes,no,ZenGM hallmark; skip cloning their exact UI
+Hire coaches with schemes/traits,staff,must,yes,no,no,Pocket-defining
+Hire scouts affecting draft accuracy,staff,must,yes,partial,no,ZenGM uses scouting budget not named scout staff
+Hire physios / health staff,staff,should,yes,partial,no,ZenGM Health expense level
+GM archetype locked per save,onboarding,could,yes,no,no,
+Multi-week free agency offer rounds,free agency,should,yes,no,no,Offers resolve next week in Pocket
+Same-day midseason FA signing,free agency,should,yes,yes,no,
+Player mood/ambition affects negotiation,contracts,must,partial,yes,no,ZenGM mood traits; Pocket ambition
+Rookie contracts lightly/non-guaranteed early,contracts,should,yes,yes,no,
+Guaranteed money % on contracts,contracts,should,yes,no,no,Pocket guide/changelogs
+Trading block soliciting AI offers,trades,should,no,yes,no,
+Inbound rotating trade proposals,trades,should,no,yes,no,
+Trade deadline in season,trades,should,partial,yes,no,
+Draft combine relative scores on prospects,draft,should,yes,no,no,
+Interview insights / college stats on prospects,draft,should,yes,partial,no,
+Scout recommended pick on draft day,draft,could,yes,no,no,
+Minicamp review revealing true ratings,draft,should,yes,no,no,
+Future draft class scouting board,draft,should,partial,yes,no,ZenGM 3-class board
+Player development progression chart,development,should,yes,partial,no,Pocket Develop tab 1.6.0
+Development influencers (snaps coaches mentors personality),development,should,yes,partial,no,
+Character traits work ethic/personality,players,should,yes,no,no,
+Skill tags for at-a-glance archetypes,players,should,no,yes,no,Pa/Pd/Ps etc.
+Compare two players,players,could,partial,yes,no,
+Watch list,players,could,no,yes,no,
+Expense levels: scouting coaching health facilities,finances,should,no,yes,no,
+Ticket price and attendance/hype model,finances,should,no,yes,no,
+Owner inbox / annual performance review,narrative,should,yes,yes,no,
+News feed of league stories,narrative,should,partial,yes,no,
+Power rankings,league,should,partial,yes,no,
+League-wide finances table,finances,could,no,yes,no,
+Advanced stats / leaders / graphs suite,stats,could,partial,yes,no,
+Challenge modes (no trades no FA etc.),customization,could,no,yes,no,
+Exhibition game mode,onboarding,could,no,yes,no,
+Fantasy / expansion draft tools,customization,could,no,yes,no,
+Auto-play / auto-sim seasons,season,could,no,yes,no,
+Achievements with optional account,meta,could,no,yes,no,skip cloud identity
+Mobile-responsive or native mobile UX,platform,must,yes,yes,no,Pocket native iOS; ZenGM responsive web
+Offline play after load,platform,should,yes,yes,no,
+No pay-to-win monetization,meta,must,yes,yes,no,Pocket buy-once; ZenGM free
+Official NFL team/player licensed IP,content,skip,no,no,skip,licensed; use fictional or user import
+ZenGM source redistribution / hosted fork,legal,skip,no,yes,skip,LICENSE forbids competing with their software via their code
+Pocket pixel-identical UI chrome,legal,skip,yes,no,skip,dev opposes plagiarism of look/layout
+ZenGM Discord/Reddit community as a feature,network,skip,no,yes,skip,cannot clone the network
+App Store distribution listing,platform,skip,yes,no,skip,platform presence not product logic
+Their existing custom roster marketplace,network,skip,yes,yes,skip,community asset network
