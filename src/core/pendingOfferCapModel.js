@@ -1,3 +1,4 @@
+import { sameEntityId } from './referenceIntegrity.js';
 const STATUS_LABELS = Object.freeze({
   safe: 'Safe',
   manageable: 'Manageable',
@@ -73,13 +74,13 @@ function resolveAnnualValue(offer = {}, player = {}) {
 
 function normalizeOfferRowsFromPlayer(player, teamId) {
   const rows = [];
-  const numericTeamId = teamId == null ? null : Number(teamId);
   const offers = player?.offers;
 
   if (Array.isArray(offers)) {
     for (const offer of offers) {
       if (!offer) continue;
-      if (numericTeamId != null && Number(offer.teamId) !== numericTeamId) continue;
+      // An offer with no team never belongs to team 0 (Number(null) === 0).
+      if (teamId != null && !sameEntityId(offer.teamId, teamId)) continue;
       rows.push({ player, offer });
     }
     return rows;

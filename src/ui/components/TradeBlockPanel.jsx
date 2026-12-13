@@ -3,6 +3,7 @@ import { Button } from "@/components/ui/button";
 import { normalizeManagement } from "../utils/playerManagement.js";
 import { generateAITradeBlock } from "../../core/trades/tradeBlockGenerator.js";
 import { getPickDraftYear } from "../../core/contracts/leagueYear.js";
+import { sameEntityId } from "../../core/referenceIntegrity.js";
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -164,7 +165,7 @@ export default function TradeBlockPanel({ roster, onRemove, league, userTeamId }
     for (const team of allTeams) {
       if (Number(team?.id) === Number(uid)) continue;
       const teamRoster = Array.isArray(league?.players)
-        ? league.players.filter((p) => Number(p?.teamId) === Number(team.id))
+        ? league.players.filter((p) => sameEntityId(p?.teamId, team.id))
         : Array.isArray(team?.roster)
           ? team.roster
           : [];

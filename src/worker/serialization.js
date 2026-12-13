@@ -156,6 +156,12 @@ const DELTA_OBJECT_FIELDS = [
   'tradeDeadline', 'playoffSeeds', 'standingsContext', 'standings',
   'records', 'recordBook',
   'playerSeasonStatsArchive',
+  // The user's offer ledger (buildViewState filters it to the user team). An
+  // offer can change status (pending → accepted/rejected/expired) without the
+  // list changing length, so it is compared by content, not length + tail.
+  // Without it, league.pendingOffers only refreshed on FULL_STATE and the Cap
+  // Manager kept showing released holds.
+  'pendingOffers',
   'teamCulture',
 ];
 

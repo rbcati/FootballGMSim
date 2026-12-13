@@ -10,6 +10,7 @@ import {
   filterTradablePicks,
   getPickTradability,
 } from '../draft/pickTradability.js';
+import { sameEntityId } from '../referenceIntegrity.js';
 
 const STARTER_COUNTS = Object.freeze({
   QB: 1,
@@ -372,8 +373,10 @@ function buildLeagueInput(leagueState = {}) {
   return { meta, teams, players };
 }
 
-function rosterForTeam(players = [], teamId) {
-  return players.filter((player) => Number(player?.teamId) === Number(teamId));
+/** Players on `teamId` (exported for tests). */
+export function rosterForTeam(players = [], teamId) {
+  // teamId null (free agents, prospects) is no team, never team 0.
+  return players.filter((player) => sameEntityId(player?.teamId, teamId));
 }
 
 function buildUserRequestCandidates(userTeam, userRoster, context, cfg) {

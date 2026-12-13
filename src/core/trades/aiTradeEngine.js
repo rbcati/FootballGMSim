@@ -16,6 +16,7 @@
 import { getAssetValue } from './assetValuation.js';
 import { filterTradablePicks } from '../draft/pickTradability.js';
 import { computeTradeValueModifier } from './tradeRequestEngine.js';
+import { sameEntityId } from '../referenceIntegrity.js';
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 
@@ -87,7 +88,7 @@ export function computeAIPositionNeed(aiTeam, targetPos, aiPlayers) {
 
   const teamId = Number(aiTeam.id);
   const posPlayers = aiPlayers.filter(
-    p => Number(p?.teamId) === teamId && p?.pos === targetPos,
+    p => sameEntityId(p?.teamId, teamId) && p?.pos === targetPos,
   );
 
   const starterCount    = posPlayers.filter(p => Number(p.ovr ?? 0) >= STARTER_OVR_THRESHOLD).length;
@@ -180,7 +181,7 @@ export function buildAITradeOffer(targetPlayer, aiTeam, aiPlayers, aiPicks, seas
 
   const aiTeamId      = Number(aiTeam.id);
   const allPlayers    = Array.isArray(aiPlayers) ? aiPlayers : [];
-  const aiTeamPlayers = allPlayers.filter(p => Number(p?.teamId) === aiTeamId);
+  const aiTeamPlayers = allPlayers.filter(p => sameEntityId(p?.teamId, aiTeamId));
 
   // Positional need drives aggression
   const positionNeed = computeAIPositionNeed(aiTeam, targetPlayer.pos, allPlayers);
@@ -315,7 +316,7 @@ export function improveAIOffer(existingOffer, targetPlayer, aiTeam, aiPlayers, a
 
   const aiTeamId      = Number(aiTeam.id);
   const allPlayers    = Array.isArray(aiPlayers) ? aiPlayers : [];
-  const aiTeamPlayers = allPlayers.filter(p => Number(p?.teamId) === aiTeamId);
+  const aiTeamPlayers = allPlayers.filter(p => sameEntityId(p?.teamId, aiTeamId));
 
   const positionNeed = computeAIPositionNeed(aiTeam, targetPlayer.pos, allPlayers);
 
@@ -450,7 +451,7 @@ export function getAITradeBlockTargets(userTeam, userPlayers, allTeams, season, 
 
   const userTeamId  = Number(userTeam.id);
   const blockPlayers = userPlayers.filter(
-    p => Number(p?.teamId) === userTeamId && p?.onTradeBlock === true,
+    p => sameEntityId(p?.teamId, userTeamId) && p?.onTradeBlock === true,
   );
 
   if (blockPlayers.length === 0) return [];

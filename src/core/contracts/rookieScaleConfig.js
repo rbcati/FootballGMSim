@@ -506,6 +506,79 @@ export function computeRookieCapReserve({ teamId, picks = [], draftSeason, proje
 }
 
 /**
+ * Deterministic pre-draft slot order: every team, worst regular-season record
+ * first (win% ascending, then point differential ascending, then canonical
+ * team id). No lottery and no randomness: the same standings always give the
+ * same order. Display projection only — the real draft order is built later
+ * by the draft (buildDraftOrder) and may differ.
+ *
+ * @param {Array<{ id: any, wins?: number, losses?: number, ties?: number, ptsFor?: number, ptsAgainst?: number }>} teams
+ * @returns {any[]} team ids in projected pick order
+ */
+export function buildPreDraftSlotOrder(teams = []) {
+  const n = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
+  const idKey = (id) => String(id ?? '');
+  return (Array.isArray(teams) ? teams : [])
+    .filter((t) => t?.id != null)
+    .map((t) => {
+      const games = n(t.wins) + n(t.losses) + n(t.ties);
+      const pct = games > 0 ? (n(t.wins) + n(t.ties) * 0.5) / games : 0.5;
+      return { id: t.id, pct, diff: n(t.ptsFor) - n(t.ptsAgainst) };
+    })
+    .sort((a, b) => (a.pct - b.pct) || (a.diff - b.diff)
+      || idKey(a.id).localeCompare(idKey(b.id), 'en', { numeric: true }))
+    .map((row) => row.id);
+}
+
+/**
+ * Fixed projected overall pick number for each pick, from a slot order (see
+ * buildPreDraftSlotOrder). A regular pick's slot in its round is its ORIGINAL
+ * owner's position in the order; compensatory picks are placed at the end of
+ * their round. Picks without an id are skipped.
+ *
+ * @param {{ picks: object[], slotOrderTeamIds: any[] }} input
+ * @returns {Record<string, number>} pickId → projected overall
+ */
+export function projectPreDraftOverallByPickId({ picks = [], slotOrderTeamIds = [] } = {}) {
+  const order = (Array.isArray(slotOrderTeamIds) ? slotOrderTeamIds : []).map((id) => String(id));
+  const teamCount = Math.max(1, order.length || 32);
+  const out = {};
+  for (const pick of Array.isArray(picks) ? picks : []) {
+    const pickId = pickIdOf(pick);
+    if (pickId == null) continue;
+    const round = Math.max(1, Math.min(7, Number.isInteger(Number(pick?.round)) ? Number(pick.round) : 7));
+    const original = pick?.originalOwner ?? pick?.originalTeamId ?? pick?.currentOwner ?? pick?.teamId;
+    const index = order.indexOf(String(original));
+    const slot = pick?.isCompensatory || index < 0 ? teamCount : index + 1;
+    out[pickId] = (round - 1) * teamCount + slot;
+  }
+  return out;
+}
+
+/**
+ * Projected Year-1 rookie cap reserve BEFORE the draft exists (free agency:
+ * meta.draftState is null). Uses the team's unused picks for `draftSeason`
+ * with a fixed projected slot map, then defers to computeRookieCapReserve so
+ * the dollar math is identical to the in-draft reserve for the same slots.
+ * Display-only: never part of offer legality.
+ *
+ * @param {{ teamId: any, picks: object[], draftSeason: number,
+ *           slotOrderTeamIds: any[], config?: object|null }} input
+ *        `picks` are the records the team HOLDS (team.picks).
+ */
+export function computeProjectedRookieCapReserve({ teamId, picks = [], draftSeason, slotOrderTeamIds = [], config = null } = {}) {
+  const season = Number(draftSeason);
+  const seasonPicks = (Array.isArray(picks) ? picks : [])
+    .filter((pick) => pick != null && pickIdOf(pick) != null && pick?.playerId == null)
+    .filter((pick) => Number(pick?.season ?? pick?.year) === season)
+    // The holder owns the record; stale owner fields are not trusted.
+    .map((pick) => ({ ...pick, teamId }));
+  const projectedOverallByPickId = projectPreDraftOverallByPickId({ picks: seasonPicks, slotOrderTeamIds });
+  const reserve = computeRookieCapReserve({ teamId, picks: seasonPicks, draftSeason, projectedOverallByPickId, config });
+  return { ...reserve, projection: 'pre_draft_fixed_slot_order', projectedOverallByPickId };
+}
+
+/**
  * Modeled league-wide rookie commitments: the plain sum of modeled pick costs
  * for every supplied pick, overall and by club. NOT a CBA Article 7 pool
  * calculation — see `excludes`.

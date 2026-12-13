@@ -1,5 +1,6 @@
 import React, { useEffect, useState, useMemo, useCallback } from "react";
 import AnalyticsDashboard from "./AnalyticsDashboard.jsx";
+import { sameEntityId } from "../../core/referenceIntegrity.js";
 
 function posColor(pos = "") {
   const map = { QB:"#0A84FF", RB:"#34C759", WR:"#FF9F0A", TE:"#5E5CE6", OL:"#64D2FF", OT:"#64D2FF", OG:"#64D2FF", C:"#64D2FF", DL:"#FF453A", DE:"#FF453A", DT:"#FF453A", EDGE:"#FF453A", LB:"#FFD60A", CB:"#30D158", S:"#30D158", SS:"#30D158", FS:"#30D158", K:"#AEC6CF", P:"#AEC6CF" };
@@ -103,7 +104,7 @@ function TeamPositionBreakdown({ players = [], teams = [], selectedTeamId }) {
     const map = new Map();
     const include = group === "offense" ? ["QB", "RB", "WR", "TE", "OL", "OT", "OG", "C"] : ["DL", "DE", "DT", "EDGE", "LB", "CB", "S", "SS", "FS"];
     players.forEach((p) => {
-      if (selectedTeamId !== "ALL" && Number(p.teamId) !== Number(selectedTeamId)) return;
+      if (selectedTeamId !== "ALL" && !sameEntityId(p.teamId, selectedTeamId)) return;
       const pos = String(p.pos ?? "?").toUpperCase();
       if (!include.includes(pos)) return;
       const key = ["OT", "OG", "C"].includes(pos) ? "OL" : (["DE", "DT", "EDGE"].includes(pos) ? "DL" : (["SS", "FS"].includes(pos) ? "S" : pos));
@@ -189,7 +190,7 @@ export default function AnalyticsHub({ league, actions, onPlayerSelect = null, o
 
   const rows = useMemo(() => {
     let filtered = players.filter((p) => p.gamesPlayed >= minGames);
-    if (teamFilter !== "ALL") filtered = filtered.filter((p) => Number(p.teamId) === Number(teamFilter));
+    if (teamFilter !== "ALL") filtered = filtered.filter((p) => sameEntityId(p.teamId, teamFilter));
     if (posFilter !== "ALL") {
       filtered = filtered.filter((p) => {
         const pos = (p.pos ?? "").toUpperCase();

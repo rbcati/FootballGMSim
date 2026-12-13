@@ -1,6 +1,7 @@
 import { Constants } from './constants.js';
 import { DEPTH_CHART_ROWS } from './depthChart.js';
 import { normalizeContractDetails, calculateContractCapHit } from './contracts/realisticContracts.js';
+import { sameEntityId } from './referenceIntegrity.js';
 
 export function normalizeContract(player = {}) {
   return normalizeContractDetails(player?.contract ?? {}, player);
@@ -104,7 +105,7 @@ export function validateLeagueTeamLegality({
     for (const row of DEPTH_CHART_ROWS) {
       const assigned = depthByRow.get(row.key) ?? [];
       const eligible = roster.filter((p) => row.match.includes(p?.pos));
-      if (assigned.length > 0 && assigned.some((p) => Number(p?.teamId) !== teamId)) {
+      if (assigned.length > 0 && assigned.some((p) => !sameEntityId(p?.teamId, teamId))) {
         issues.push({ severity: 'error', teamId, code: 'depth_non_roster', message: `${team?.abbr ?? team?.name ?? `Team ${teamId}`} depth chart references non-roster players.` });
       }
       if (eligible.length > 0 && assigned.length === 0) {

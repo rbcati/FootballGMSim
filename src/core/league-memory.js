@@ -424,7 +424,7 @@ function buildOffseasonRecommendations({ review, reportCards = [], teamRows = []
   };
 }
 
-function buildPlayerStatLeaders(seasonStats = []) {
+export function buildPlayerStatLeaders(seasonStats = []) {
   const categories = [
     ['passingYards', 'passYd'],
     ['passingTd', 'passTD'],
