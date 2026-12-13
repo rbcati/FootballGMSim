@@ -76,7 +76,81 @@ function demandTotals(demand = {}) {
   const askYears = Math.max(1, Math.round(toNum(demand.yearsTotal ?? demand.years, 1)));
   const askAnnual = toNum(demand.baseAnnual, 0);
   const askBonus = toNum(demand.signingBonus, 0);
-  return { askYears, askAnnual, askTotal: roundMoney(askAnnual * askYears + askBonus) };
+  return { askYears, askAnnual, askBonus, askTotal: roundMoney(askAnnual * askYears + askBonus) };
+}
+
+/** Money values are shown to one decimal; anything within half a tenth matches. */
+const ASK_MONEY_TOLERANCE = 0.05;
+
+/**
+ * Compare an offer to the ask the user was shown (annual, term, bonus).
+ *
+ * `meetsDisplayedAsk` (annual AND term at or above the ask) can never be
+ * judged weak: with both met, total value is at least
+ * annual*years / (annual*years + bonus) >= 0.8 of the ask total, above
+ * WEAK_OFFER_VALUE_RATIO. `shortfall` names the first dimension that falls
+ * short ('annual' | 'term' | 'bonus' | null) so copy never blames annual
+ * value when annual value meets the ask.
+ */
+export function compareOfferToAsk(contract = {}, demand = {}) {
+  const fin = computeOfferFinancials(contract);
+  const { askYears, askAnnual, askBonus, askTotal } = demandTotals(demand);
+  const hasAsk = askAnnual > 0;
+  const meetsAnnual = !hasAsk || fin.baseAnnual + ASK_MONEY_TOLERANCE >= askAnnual;
+  const meetsTerm = !hasAsk || fin.years >= askYears;
+  const meetsBonus = !hasAsk || askBonus <= 0 || fin.signingBonus + ASK_MONEY_TOLERANCE >= askBonus;
+  const valueRatio = askTotal > 0 ? fin.totalValue / askTotal : 1;
+  const shortfall = !meetsAnnual ? 'annual' : !meetsTerm ? 'term' : !meetsBonus ? 'bonus' : null;
+  return {
+    fin,
+    askYears,
+    askAnnual,
+    askBonus: roundMoney(askBonus),
+    askTotal,
+    hasAsk,
+    meetsAnnual,
+    meetsTerm,
+    meetsBonus,
+    meetsDisplayedAsk: meetsAnnual && meetsTerm,
+    valueRatio,
+    annualRatio: askAnnual > 0 ? fin.baseAnnual / askAnnual : 1,
+    shortfall,
+    isWeak: !(meetsAnnual && meetsTerm) && askTotal > 0 && valueRatio < WEAK_OFFER_VALUE_RATIO,
+  };
+}
+
+/** Feedback line naming a term / signing-bonus shortfall when annual value meets the ask. */
+export function describeAskShortfall(cmp) {
+  if (!cmp?.meetsAnnual) return null;
+  if (cmp.shortfall === 'term') {
+    return `Term shortfall — annual value meets his $${roundMoney(cmp.askAnnual)}M ask, but he wants ${cmp.askYears} years (offer: ${cmp.fin.years}).`;
+  }
+  if (cmp.shortfall === 'bonus') {
+    return `Signing bonus shortfall — annual value meets his ask, but he wants about $${cmp.askBonus}M up front (offer: $${cmp.fin.signingBonus}M).`;
+  }
+  return null;
+}
+
+/** Rejection copy for an offer that stayed below the market, naming the real shortfall. */
+export function describeWeakRejection(cmp) {
+  if (cmp?.shortfall === 'term') {
+    return `Rejected — the ${cmp.fin.years}-year term is well short of the ${cmp.askYears} years he wants, and he moved on.`;
+  }
+  if (cmp?.shortfall === 'bonus') {
+    return `Rejected — the signing bonus ($${cmp.fin.signingBonus}M) stayed well short of the $${cmp.askBonus}M he wants, and he moved on.`;
+  }
+  return 'Rejected — offer stayed well below the player’s market and he moved on.';
+}
+
+/**
+ * The user's ledger offer on a player measured against the ask snapshot the
+ * user was shown when it was submitted. Null when there is no pending ledger
+ * row (or no snapshot) for that team and player.
+ */
+export function compareLedgerOfferToDisplayedAsk(list, playerId, teamId, contract = null) {
+  const row = findPendingOffer(list, playerId, teamId);
+  if (!row?.playerDemandSnapshot) return null;
+  return compareOfferToAsk(contract ?? row.contract ?? {}, row.playerDemandSnapshot);
 }
 
 /**
@@ -90,11 +164,10 @@ export function buildOfferFeedback({
   competingOfferCount = 0,
   capRoomAfter = null,
 } = {}) {
-  const fin = computeOfferFinancials(contract);
-  const { askYears, askAnnual, askTotal } = demandTotals(demand);
-  const valueRatio = askTotal > 0 ? fin.totalValue / askTotal : 1;
-  const annualRatio = askAnnual > 0 ? fin.baseAnnual / askAnnual : 1;
+  const cmp = compareOfferToAsk(contract, demand);
+  const { fin, askYears, valueRatio, annualRatio } = cmp;
   const bonusShare = fin.totalValue > 0 ? fin.signingBonus / fin.totalValue : 0;
+  const shortfallLine = describeAskShortfall(cmp);
 
   const lines = [];
   let verdict = 'competitive';
@@ -102,6 +175,11 @@ export function buildOfferFeedback({
   if (valueRatio >= 1 && annualRatio >= 0.95) {
     verdict = 'strong';
     lines.push('Strong offer — meets demand and gives starter-level security.');
+  } else if (cmp.meetsAnnual && cmp.hasAsk) {
+    // Annual value meets the ask shown to the user: never "low annual value".
+    // Name the term / bonus shortfall instead.
+    verdict = valueRatio >= 0.88 || cmp.meetsDisplayedAsk ? 'competitive' : 'borderline';
+    lines.push(shortfallLine ?? 'Competitive offer — meets the player’s asking price.');
   } else if (valueRatio >= 0.88) {
     verdict = 'competitive';
     lines.push('Competitive offer — close to the player’s asking price.');
@@ -115,11 +193,11 @@ export function buildOfferFeedback({
 
   if (playerAge >= 30 && fin.years > askYears) {
     lines.push('Term mismatch — veteran prefers shorter commitment.');
-  } else if (playerAge <= 26 && fin.years < Math.max(1, askYears - 1)) {
+  } else if (playerAge <= 26 && fin.years < Math.max(1, askYears - 1) && cmp.shortfall !== 'term') {
     lines.push('Term mismatch — young player wants longer-term security.');
   }
 
-  if (verdict !== 'weak' && bonusShare < 0.05 && toNum(demand.signingBonus, 0) > 0) {
+  if (verdict !== 'weak' && cmp.shortfall !== 'bonus' && bonusShare < 0.05 && toNum(demand.signingBonus, 0) > 0) {
     lines.push('Light guarantees — a stronger signing bonus would help the bid.');
   }
 
@@ -135,6 +213,8 @@ export function buildOfferFeedback({
     verdict,
     score: Math.max(0, Math.min(100, Math.round(valueRatio * 80 + (annualRatio >= 0.95 ? 10 : 0) + bonusShare * 25))),
     valueRatio: Math.round(valueRatio * 100) / 100,
+    shortfall: cmp.shortfall,
+    meetsDisplayedAsk: cmp.meetsDisplayedAsk,
     feedback: lines,
   };
 }
@@ -339,10 +419,18 @@ export function reconcilePendingOffers({
       return next;
     }
 
-    const ask = demandTotals(row.playerDemandSnapshot ?? {});
-    const isWeak = ask.askTotal > 0 && toNum(row.totalValue) < ask.askTotal * WEAK_OFFER_VALUE_RATIO;
-    if (isWeak && toNum(row.daysPending) >= weakRejectDays) {
-      const next = { ...row, status: PENDING_OFFER_STATUS.REJECTED, resolvedDay: day, feedback: ['Rejected — offer stayed well below the player’s market and he moved on.'] };
+    // Measured against the ask the user was shown (the submit-time snapshot).
+    // An offer meeting the displayed annual ask and term is never weak; one
+    // short on term or bonus is rejected with copy naming that shortfall.
+    const legacyYears = Math.max(1, toNum(row.years, 1));
+    const cmp = compareOfferToAsk(row.contract ?? {
+      // Rows written before contracts were stored: rebuild base from total value.
+      baseAnnual: (toNum(row.totalValue) - toNum(row.signingBonus)) / legacyYears,
+      yearsTotal: legacyYears,
+      signingBonus: toNum(row.signingBonus),
+    }, row.playerDemandSnapshot ?? {});
+    if (cmp.isWeak && toNum(row.daysPending) >= weakRejectDays) {
+      const next = { ...row, status: PENDING_OFFER_STATUS.REJECTED, resolvedDay: day, feedback: [describeWeakRejection(cmp)] };
       rejected.push(next);
       offerRemovals.push({ playerId: row.playerId, teamId: Number(row.teamId) });
       return next;

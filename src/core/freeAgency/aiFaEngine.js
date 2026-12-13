@@ -284,7 +284,9 @@ export function getAIFaTargets(allTeams, availablePlayers, meta, season = 1, wee
     .sort((a, b) => stableIdCompare(a?.id, b?.id));
 
   for (const team of safeTeams) {
-    if (!team?.id || Number(team.id) === userTeamId) continue;
+    // team.id 0 is a real franchise: only a missing id is skipped. The user
+    // team (whatever its id, 0 included) is still excluded.
+    if (team?.id == null || Number(team.id) === userTeamId) continue;
 
     const posture = classifyDeadlinePosture(
       { wins: safeNum(team.wins), losses: safeNum(team.losses), ties: safeNum(team.ties) },

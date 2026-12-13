@@ -13,11 +13,9 @@ import { computeTeamSchemeFits } from '../../core/scheme-core.js';
  */
 import { toUI } from '../protocol.js';
 import { ensureDynastyMeta } from '../../core/dynasty-story.js';
-import { getSalaryInflationMultiplier, inflateContract } from '../../core/economy.js';
+import { getSalaryInflationMultiplier } from '../../core/economy.js';
 import {
   inferTeamDirection,
-  buildContractProfile,
-  buildDemandFromProfile,
   evaluateReSignPriority,
   computeMarketHeat,
   buildDecisionTiming,
@@ -27,15 +25,12 @@ import { getTeamContextForNegotiation } from '../../core/teamContext/negotiation
 import { isSignableFreeAgent, isFreeAgentPoolMember } from '../../core/freeAgency/membership.js';
 import { evaluateContractOffer, summarizeNegotiationStance } from '../../core/contracts/negotiation.js';
 import { summarizePlayerMood } from '../../core/mood/playerMood.js';
-import { getPlayerMoraleSummary } from '../../core/mood/playerMoraleEngine.js';
-import { getPlayerAwardSummary } from '../../core/awards/awardEngine.js';
 import {
-  computePlayerLeverage,
   computeFranchiseReputation,
-  applyNegotiationModifiers,
   getNegotiationContext,
 } from '../../core/contracts/negotiationModifiers.js';
 import { getCoachingInstabilityPenalty } from '../../core/coaching/coachingEngine.js';
+import { buildDisplayedFreeAgentAsk } from '../../core/freeAgency/displayedAsk.js';
 import { getFreeAgencyDecisionState } from '../../core/freeAgency/decisionState.js';
 import {
   computeRookieCapReserve,
@@ -157,19 +152,21 @@ export async function handleGetFreeAgents(payload, id, ctx) {
         // Summarize offers for UI — bidding war edition
         const offers = p.offers || [];
         const userOffer = offers.find(o => o.teamId === userTeamId);
-        const profile = buildContractProfile(p);
         const heat = marketHeatFor(p.pos);
-        const baseAsk = inflateContract(buildDemandFromProfile(p, profile, {
+        // The displayed ask (shared with the pending-offer demand snapshot, so
+        // offers are judged against exactly what the card shows).
+        const {
+          profile,
+          ask,
+          moraleSummary: pMoraleSummary,
+          awardSummary: pAwardSummary,
+        } = buildDisplayedFreeAgentAsk(p, {
           marketHeat: heat,
-          morale: p.morale ?? 68,
-          fit: Number(p?.schemeFit ?? 65),
+          inflationMult,
           teamSuccess: userWinPct,
-        }), inflationMult);
-        // V2: apply negotiation modifiers (morale, awards, franchise reputation)
-        const pMoraleSummary = getPlayerMoraleSummary(p);
-        const pAwardSummary = getPlayerAwardSummary(p);
-        const pLeverage = computePlayerLeverage(p, { moraleSummary: pMoraleSummary, awardSummary: pAwardSummary, currentSeason: faCurrentSeason });
-        const ask = applyNegotiationModifiers(baseAsk, pLeverage, fReputation);
+          franchiseReputation: fReputation,
+          currentSeason: faCurrentSeason,
+        });
         const pNegCtx = getNegotiationContext(p, meta, { moraleSummary: pMoraleSummary, awardSummary: pAwardSummary, currentSeason: faCurrentSeason, userTeamId: Number(userTeamId ?? 0) });
         const reSignInsight = evaluateReSignPriority(p, {
           marketHeat: heat,
@@ -261,6 +258,8 @@ export async function handleGetFreeAgents(payload, id, ctx) {
           askTotalValue: (ask.baseAnnual * ask.yearsTotal) + (ask.signingBonus || 0),
           askAnnual: ask.baseAnnual,
           askYears: ask.yearsTotal,
+          askBonus: ask.signingBonus ?? 0,
+          askParity: true,
         });
         const moodSummary = summarizePlayerMood(profile, teamNegotiationContext);
         const decisionState = getFreeAgencyDecisionState({
@@ -311,6 +310,7 @@ export async function handleGetFreeAgents(payload, id, ctx) {
             willingness: ask.willingness,
             askAnnual: ask.baseAnnual,
             askYears: ask.yearsTotal,
+            askBonus: ask.signingBonus ?? 0,
             priorities: topPreferences,
             archetype: profile.archetype,
             contractOutlook: moodSummary.contractOutlook,
