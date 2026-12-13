@@ -39,12 +39,13 @@ const resolveCostOverride = (costOverride, player) => {
  * agency (ai-logic.js reads capFit / costSource / recommendation).
  *
  * `cap.reservedCap` (default 0: cap already held by pending offers and the
- * projected rookie reserve) and `costOverride` are DISPLAY-ONLY: they feed
+ * projected rookie reserve), `costOverride` and `capPreview` (a per-player
+ * projected-room resolver) are DISPLAY-ONLY: they feed
  * `projectedCapRoomAfterSigning` and `capImpactLabel` and nothing else, so
  * capFit, costSource, fitScore and every ranking are identical with or without
  * them. AI callers never pass them.
  */
-export function buildFreeAgencyMarketAnalysis({ team = {}, roster = [], freeAgents = [], cap = {}, teamBuilder = null, costOverride = null } = {}) {
+export function buildFreeAgencyMarketAnalysis({ team = {}, roster = [], freeAgents = [], cap = {}, teamBuilder = null, costOverride = null, capPreview = null } = {}) {
   const fallbackAnalysis = buildRosterBuildingAnalysis({ team, roster, freeAgents, cap });
   const base = teamBuilder ?? fallbackAnalysis;
   const positionGroups = base?.positionGroups ?? [];
@@ -80,9 +81,14 @@ export function buildFreeAgencyMarketAnalysis({ team = {}, roster = [], freeAgen
     const overrideCost = resolveCostOverride(costOverride, p);
     const displayCost = overrideCost ?? cost;
     const displayCostSource = overrideCost != null ? 'ask' : costSource;
-    const projectedCapRoomAfterSigning = displayCost != null && capRoom != null
-      ? Number((capRoom - reservedCap - displayCost).toFixed(1))
-      : null;
+    // `capPreview(player)` (display-only, the FA screen's computeFaCapPreview)
+    // replaces the generic estimate when it returns a finite figure.
+    const previewOverride = displayCost != null && typeof capPreview === 'function' ? num(capPreview(p), null) : null;
+    const projectedCapRoomAfterSigning = previewOverride != null
+      ? Number(previewOverride.toFixed(1))
+      : displayCost != null && capRoom != null
+        ? Number((capRoom - reservedCap - displayCost).toFixed(1))
+        : null;
     const replacementDeltaLabel = starter
       ? `${replacementDelta >= 0 ? "+" : ""}${replacementDelta} vs starter`
       : "No current starter";

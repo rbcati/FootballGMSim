@@ -20,6 +20,8 @@ export function summarizeNegotiationStance(result = {}) {
     chasing_top_dollar: 'Money is driving this negotiation.',
     open_to_discount: 'Open to a slight discount for fit and continuity.',
     far_apart: 'Current package is materially below target.',
+    term_shortfall: 'Annual value meets his ask; the contract term is shorter than he wants.',
+    bonus_shortfall: 'Annual value meets his ask; the signing bonus is lighter than he wants.',
     close_to_done: 'Offer is close; minor adjustments could finish the deal.',
   };
   return map[stance] ?? map.testing_market;
@@ -64,6 +66,23 @@ export function evaluateContractOffer(player = {}, teamContext = {}, offer = {},
   if (profile.moneyPriority >= 0.72 && valueGap < -0.05) negotiationStance = 'chasing_top_dollar';
   if (profile.loyalty >= 0.65 && valueGap > -0.08) negotiationStance = 'open_to_discount';
   if (normalized < 64 || valueGap < -0.12) negotiationStance = 'far_apart';
+
+  // Free Agency ask parity (opt-in: the FA screen passes the ask it shows).
+  // An offer at or above the displayed annual ask is never "materially below
+  // target": a remaining gap is named as the term or signing-bonus shortfall,
+  // and with term and bonus met too, money is not the blocker.
+  if (currentMarket?.askParity === true) {
+    const askAnnual = safeNum(currentMarket?.askAnnual, 0);
+    const askYears = safeNum(currentMarket?.askYears, 0);
+    const askBonus = safeNum(currentMarket?.askBonus, 0);
+    const bonus = safeNum(offer?.contract?.signingBonus, 0);
+    const meetsAnnual = askAnnual > 0 && annual + 0.05 >= askAnnual;
+    if (meetsAnnual && ['far_apart', 'chasing_top_dollar', 'testing_market'].includes(negotiationStance)) {
+      if (askYears > 0 && years < askYears) negotiationStance = 'term_shortfall';
+      else if (askBonus > 0 && bonus + 0.05 < askBonus) negotiationStance = 'bonus_shortfall';
+      else if (negotiationStance !== 'testing_market') negotiationStance = 'testing_market';
+    }
+  }
 
   const tendency = normalized >= 80 ? 'accept' : normalized >= 68 ? 'counter' : 'reject';
   const moodSummary = summarizePlayerMood(profile, teamContext);

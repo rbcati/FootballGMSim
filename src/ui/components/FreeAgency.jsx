@@ -59,8 +59,13 @@ import { resolveFreeAgencyLoadStatus } from "../utils/freeAgencyLoadStatus.js";
 import { resolveFreeAgencyDayView } from "../utils/freeAgencyDayView.js";
 import {
   buildFreeAgencyPendingCapContext,
+  computeFaCapPreview,
+  contractAnnualCapHit,
   resolveFreeAgencyReservedCap,
+  resolveFreeAgencyRookieReserve,
+  resolveFreeAgentAskCapHit,
   resolveFreeAgentAskCost,
+  resolveFreeAgentAskTerms,
 } from "../utils/freeAgencyCapContext.js";
 import StatusEmptyState from "./common/StatusEmptyState.jsx";
 import CapImpactSummary from "./common/CapImpactSummary.jsx";
@@ -129,6 +134,33 @@ function resolveDemandAnnual(player) {
   ].find((v) => Number.isFinite(v) && v > 0);
   if (explicit != null) return Number(explicit);
   return suggestedSalary(player?.ovr ?? 50, player?.pos, player?.age ?? 28);
+}
+
+/**
+ * Displayed ask annual for the FA pool row: the worker's demandProfile.askAnnual
+ * when it is a finite number, otherwise the legacy fallback (never blank).
+ */
+export function resolveDisplayedAskAnnual(player) {
+  return resolveFreeAgentAskTerms(player).askAnnual ?? resolveDemandAnnual(player);
+}
+
+/** Displayed ask term: demandProfile.askYears when finite, else the legacy age heuristic. */
+export function resolveDisplayedAskYears(player) {
+  return resolveFreeAgentAskTerms(player).askYears ?? suggestedYears(player?.age ?? 28);
+}
+
+/**
+ * Offer-form defaults: the worker's displayed ask (annual, years, bonus). Each
+ * term falls back to the legacy suggestion when the payload lacks it. A bonus
+ * is only defaulted alongside the worker's own term (it is prorated over it).
+ */
+export function resolveOfferFormDefaults(player) {
+  const { askAnnual, askYears, askBonus } = resolveFreeAgentAskTerms(player);
+  return {
+    annual: askAnnual ?? suggestedSalary(player?.ovr ?? 50, player?.pos, player?.age ?? 28),
+    years: askYears ?? suggestedYears(player?.age ?? 28),
+    bonus: askYears != null && askAnnual != null ? (askBonus ?? 0) : 0,
+  };
 }
 
 function ovrColor(ovr) {
@@ -574,15 +606,20 @@ function CapBanner({ userTeam }) {
 // directly below the highlighted player row (two-row pattern from Roster.jsx).
 
 export function SignInlineForm({ player, capRoom, rosterCount = 53, rosterLimit = 53, pendingCapContext = null, onSubmit, onCancel, asDiv }) {
-  const defaultSalary = suggestedSalary(player.ovr, player.pos, player.age);
-  const defaultYears = suggestedYears(player.age);
-  const [annual, setAnnual] = useState(defaultSalary);
-  const [years, setYears] = useState(defaultYears);
+  // Defaults are the worker's displayed ask, so an untouched offer equals the
+  // ask on the card (and shows the same projected cap figure).
+  const formDefaults = resolveOfferFormDefaults(player);
+  const [annual, setAnnual] = useState(formDefaults.annual);
+  const [years, setYears] = useState(formDefaults.years);
+  const [bonus, setBonus] = useState(formDefaults.bonus);
   const [err, setErr] = useState("");
+  const askYearsShown = resolveDisplayedAskYears(player);
+  const askBonusShown = resolveFreeAgentAskTerms(player).askBonus;
 
   const handleConfirm = () => {
     const sal = parseFloat(annual);
     const yrs = parseInt(years, 10);
+    const bon = bonus === "" || bonus == null ? 0 : parseFloat(bonus);
     if (isNaN(sal) || sal <= 0) {
       setErr("Invalid salary amount.");
       return;
@@ -591,15 +628,22 @@ export function SignInlineForm({ player, capRoom, rosterCount = 53, rosterLimit 
       setErr("Years must be between 1 and 7.");
       return;
     }
-    if (sal > capRoom) {
+    if (isNaN(bon) || bon < 0) {
+      setErr("Invalid signing bonus.");
+      return;
+    }
+    const capHit = contractAnnualCapHit({ baseAnnual: sal, yearsTotal: yrs, signingBonus: bon });
+    if (capHit > capRoom) {
       setErr(`Cannot afford. You only have $${capRoom.toFixed(1)}M in space.`);
       return;
     }
-    onSubmit({ baseAnnual: sal, yearsTotal: yrs, signingBonus: 0 });
+    onSubmit({ baseAnnual: sal, yearsTotal: yrs, signingBonus: bon });
   };
 
   const Wrapper = asDiv ? 'div' : 'td';
   const props = asDiv ? {} : { colSpan: 9 };
+  const offerContract = { baseAnnual: Number(annual || 0), yearsTotal: Number(years || 1), signingBonus: Number(bonus || 0) };
+  const offerCapHit = contractAnnualCapHit(offerContract);
   const proposedReservation = useMemo(() => {
     if (!pendingCapContext) return null;
     return evaluatePendingOfferCapReservation({
@@ -607,14 +651,25 @@ export function SignInlineForm({ player, capRoom, rosterCount = 53, rosterLimit 
       proposedOffer: {
         player,
         replaceExisting: true,
-        offer: { contract: { baseAnnual: Number(annual || 0), yearsTotal: Number(years || 1), signingBonus: 0 } },
+        offer: { contract: { baseAnnual: Number(annual || 0), yearsTotal: Number(years || 1), signingBonus: Number(bonus || 0) } },
       },
     });
-  }, [pendingCapContext, player, annual, years]);
-  // projectedRoom reuses the same post-move figure already shown in this form:
-  // the after-pending reservation when available, otherwise a display estimate of
-  // currentRoom - annual cap hit consistent with the other figures on screen.
-  const postMoveCap = proposedReservation?.estimatedCapRoomAfterPending ?? (Number(capRoom) - Number(annual || 0));
+  }, [pendingCapContext, player, annual, years, bonus]);
+  // "Cap after all pending" is the same computeFaCapPreview the FA card uses:
+  // capRoom - the team's other pending holds (this player's own existing bid
+  // is replaced, not double-counted) - rookie reserve - this offer's cap hit.
+  // Older payloads without a ledger keep the per-player reservation estimate.
+  const hasLedger = Array.isArray(pendingCapContext?.pendingOffers);
+  const postMoveCap = hasLedger || !proposedReservation
+    ? computeFaCapPreview({
+      capRoom,
+      ledger: pendingCapContext?.pendingOffers ?? [],
+      teamId: pendingCapContext?.teamId ?? null,
+      rookieReserve: pendingCapContext?.rookieReserve ?? 0,
+      playerId: player?.id,
+      proposedCapHit: offerCapHit,
+    }) ?? (Number(capRoom) - offerCapHit)
+    : proposedReservation.estimatedCapRoomAfterPending;
   const postMoveRoster = Number(rosterCount) + 1;
   const projectedWarnings = proposedReservation?.warnings ?? [];
 
@@ -652,13 +707,13 @@ export function SignInlineForm({ player, capRoom, rosterCount = 53, rosterLimit 
               marginTop: 2,
             }}
           >
-            ${(player._ask ?? 0).toFixed(1)}M / yr · {suggestedYears(player.age)}{" "}
-            years
+            Ask: ${(player._ask ?? resolveDisplayedAskAnnual(player) ?? 0).toFixed(1)}M / yr · {askYearsShown}{" "}
+            years{askBonusShown != null && askBonusShown > 0 ? ` · $${askBonusShown.toFixed(1)}M bonus` : ""}
           </div>
-          <ContractOfferInsightBlock player={player} capRoom={capRoom} compact offer={{ contract: { baseAnnual: Number(annual || 0), yearsTotal: Number(years || 1), signingBonus: 0 } }} />
+          <ContractOfferInsightBlock player={player} capRoom={capRoom} compact offer={{ contract: offerContract }} />
         </div>
         <div style={{ display: "grid", gap: 2, marginLeft: "auto", minWidth: 170 }}>
-          <div style={{ fontSize: "10px", color: "var(--text-muted)" }}>
+          <div data-testid="fa-offer-cap-after-pending" style={{ fontSize: "10px", color: "var(--text-muted)" }}>
             Cap after all pending: <strong style={{ color: postMoveCap < 0 ? "var(--danger)" : postMoveCap < 5 ? "var(--warning)" : "var(--text)" }}>{formatCapValue(postMoveCap)}</strong>
           </div>
           <div style={{ fontSize: "10px", color: "var(--text-muted)" }}>
@@ -726,6 +781,36 @@ export function SignInlineForm({ player, capRoom, rosterCount = 53, rosterLimit 
               Yrs
             </span>
           </div>
+          <span style={{ color: "var(--hairline)" }}>+</span>
+          <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+            <span style={{ fontSize: "var(--text-sm)" }}>$</span>
+            <Input
+              type="number"
+              step="0.1"
+              min="0"
+              aria-label="Signing bonus"
+              data-testid="fa-offer-bonus-input"
+              value={bonus}
+              onChange={(e) => {
+                setBonus(e.target.value);
+                setErr("");
+              }}
+              style={{
+                width: 64,
+                padding: "4px 8px",
+                background: "var(--bg)",
+                border: "1px solid var(--hairline)",
+                borderRadius: "var(--radius-sm)",
+                color: "var(--text)",
+                fontSize: "var(--text-sm)",
+              }}
+            />
+            <span
+              style={{ fontSize: "var(--text-xs)", color: "var(--text-muted)" }}
+            >
+              M bonus
+            </span>
+          </div>
         </div>
 
         {/* Actions */}
@@ -764,7 +849,7 @@ export function SignInlineForm({ player, capRoom, rosterCount = 53, rosterLimit 
         <CapImpactSummary
           title={`Sign ${player.name} · cap impact`}
           currentRoom={capRoom}
-          incoming={Number(annual || 0)}
+          incoming={offerCapHit}
           outgoing={0}
           projectedRoom={postMoveCap}
           incomingLabel="This contract (annual)"
@@ -1001,7 +1086,7 @@ export default function FreeAgency({
     if (!faState?.freeAgents) return [];
     return faState.freeAgents.map((p) => ({
       ...p,
-      _ask: resolveDemandAnnual(p),
+      _ask: resolveDisplayedAskAnnual(p),
     }));
   }, [faState]);
   const evaluatedFaPool = useMemo(() => faPool.map((p) => ({
@@ -1018,13 +1103,28 @@ export default function FreeAgency({
   // player's current ask, feed the "$X after signing" copy. They never change
   // capFit / fitScore / rankings (AI free agency reads those without them).
   const reservedCap = useMemo(() => resolveFreeAgencyReservedCap(faState), [faState]);
+  const rookieReserve = useMemo(() => resolveFreeAgencyRookieReserve(faState), [faState]);
+  // "$X after signing" on each card is computeFaCapPreview — the same figure the
+  // offer form shows for an offer equal to the ask (the player's own pending
+  // bid is replaced by the ask, not subtracted twice). Needs the worker ledger;
+  // older payloads keep the generic reservedCap estimate.
+  const cardCapPreview = useMemo(() => {
+    const ledger = faState?.pendingOffers;
+    if (!Array.isArray(ledger)) return null;
+    return (player) => {
+      const askCapHit = resolveFreeAgentAskCapHit(player);
+      if (askCapHit == null) return null;
+      return computeFaCapPreview({ capRoom, ledger, teamId: activeTeamId, rookieReserve, playerId: player?.id, proposedCapHit: askCapHit });
+    };
+  }, [faState?.pendingOffers, capRoom, activeTeamId, rookieReserve]);
   const marketAnalysis = useMemo(() => buildFreeAgencyMarketAnalysis({
     team: userTeam,
     roster: userTeam?.roster ?? [],
     freeAgents: evaluatedFaPool,
     cap: { capRoom, capUsed, deadCap, reservedCap },
     costOverride: resolveFreeAgentAskCost,
-  }), [userTeam, evaluatedFaPool, capRoom, capUsed, deadCap, reservedCap]);
+    capPreview: cardCapPreview,
+  }), [userTeam, evaluatedFaPool, capRoom, capUsed, deadCap, reservedCap, cardCapPreview]);
 
   const marketRowsById = useMemo(() => new Map((marketAnalysis?.marketRows ?? []).map((r) => [r.playerId, r])), [marketAnalysis]);
   // The worker's offer ledger is the authoritative source of pending holds,
@@ -1036,7 +1136,8 @@ export default function FreeAgency({
     currentCapRoom: capRoom,
     ledger: faState?.pendingOffers ?? null,
     capSummary: faState?.capSummary ?? null,
-  }), [userTeam, evaluatedFaPool, activeTeamId, capRoom, faState?.pendingOffers, faState?.capSummary]);
+    rookieReserve,
+  }), [userTeam, evaluatedFaPool, activeTeamId, capRoom, faState?.pendingOffers, faState?.capSummary, rookieReserve]);
   const pendingCapReservation = useMemo(
     () => evaluatePendingOfferCapReservation(pendingCapContext),
     [pendingCapContext],
@@ -1264,7 +1365,7 @@ export default function FreeAgency({
                 <button type="button" onClick={() => onPlayerSelect?.(row._player)} style={{ width: "100%", textAlign: "left", background: "transparent", border: 0, padding: 0 }}>
                   <div style={{ fontWeight: 700 }}>{row.name} · {row.pos} · OVR {row.ovr}</div>
                   <div style={{ fontSize: "var(--text-xs)", color: "var(--text-muted)" }}>{row.recommendation} · fit {row.fitScore} · {row.capFit} · {row.replacementDeltaLabel}</div>
-                  <div style={{ fontSize: "var(--text-xs)", color: "var(--text-subtle)" }}>{row.capImpactLabel}</div>
+                  <div data-testid={`fa-card-cap-after-${row.playerId}`} style={{ fontSize: "var(--text-xs)", color: "var(--text-subtle)" }}>{row.capImpactLabel}</div>
                 </button>
                 <Button size="sm" variant="outline" onClick={() => setWatchlistIds((prev) => { const next = new Set(prev); if (next.has(row.playerId)) next.delete(row.playerId); else next.add(row.playerId); return next; })}>{watchlistIds.has(row.playerId) ? "Unwatch" : "Watch"}</Button>
               </div>
@@ -1716,7 +1817,7 @@ export default function FreeAgency({
                   {sortedAgents.slice(0, 100).map((player, idx) => {
                     const isSigningThis = signingPlayerId === player.id;
                     const canAfford = (player._ask ?? 0) <= capRoom + 0.01;
-                    const askYrs = suggestedYears(player.age);
+                    const askYrs = resolveDisplayedAskYears(player);
                     const offers = player.offers || {};
                     const market = summarizeFreeAgentMarket(player);
                     const hasBids = market.bidderCount > 0;
@@ -2029,7 +2130,7 @@ export default function FreeAgency({
                {sortedAgents.slice(0, 100).map((player, idx) => {
                   const isSigningThis = signingPlayerId === player.id;
                   const canAfford = (player._ask ?? 0) <= capRoom + 0.01;
-                  const askYrs = suggestedYears(player.age);
+                  const askYrs = resolveDisplayedAskYears(player);
                   const mOffers = player.offers || {};
                   const mMarket = summarizeFreeAgentMarket(player);
                   const mHasBids = mMarket.bidderCount > 0;

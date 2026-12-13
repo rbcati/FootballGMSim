@@ -1,5 +1,5 @@
 import { cache } from '../db/cache.js';
-import { stableIdCompare } from './referenceIntegrity.js';
+import { stableIdCompare, sameEntityId } from './referenceIntegrity.js';
 import { Constants } from './constants.js';
 import { Transactions } from '../db/index.js';
 import { calculateExtensionDemand } from './player.js';
@@ -17,6 +17,7 @@ import NewsEngine from './news-engine.js';
 import { getTeamContextForNegotiation } from './teamContext/negotiationContext.js';
 import { evaluateContractOffer } from './contracts/negotiation.js';
 import { isSignableFreeAgent } from './freeAgency/membership.js';
+import { compareLedgerOfferToDisplayedAsk } from './freeAgency/pendingOffers.js';
 import { evaluateReSigningPriority } from './retention/reSigning.js';
 import { buildFreeAgencyMarketAnalysis } from './freeAgency/freeAgencyMarketAnalysis.js';
 import { buildContractFromMarket, evaluateContractMarket } from './contractModel.js';
@@ -2409,7 +2410,16 @@ class AiLogic {
         const timing = buildDecisionTiming(player, heat, player.offers.length, 'free_agency', { waitCycles });
         const coolingDrop = Math.min(0.14, waitCycles * 0.07);
         const threshold = askTotal * Math.max(0.7, 0.88 - coolingDrop);
-        const weakOffer = bestValue < threshold * 0.84;
+        let weakOffer = bestValue < threshold * 0.84;
+        // Ask parity: the user's own offer that meets the ask the user was
+        // shown (the pending-offer ledger snapshot: annual and term) is never
+        // held out as weak. AI-vs-AI decisions are unchanged.
+        if (weakOffer && sameEntityId(bestOffer?.teamId, cache.getMeta()?.userTeamId)) {
+            const userAskCheck = compareLedgerOfferToDisplayedAsk(
+                cache.getMeta()?.pendingOffers, player.id, bestOffer.teamId, bestOffer.contract,
+            );
+            if (userAskCheck?.meetsDisplayedAsk) weakOffer = false;
+        }
         if (!weakOffer && (timing.resolveNow || day >= 2)) {
             return { signed: true, offer: bestOffer };
         }

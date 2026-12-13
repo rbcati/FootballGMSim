@@ -189,8 +189,11 @@ import {
   reconcilePendingOffers,
   expireAllPendingOffers,
   prunePendingOffers,
+  compareLedgerOfferToDisplayedAsk,
+  describeAskShortfall,
 } from '../core/freeAgency/pendingOffers.js';
-import { isSignableFreeAgent } from '../core/freeAgency/membership.js';
+import { isSignableFreeAgent, isFreeAgentPoolMember } from '../core/freeAgency/membership.js';
+import { buildDisplayedFreeAgentAsk } from '../core/freeAgency/displayedAsk.js';
 import { stableIdCompare } from '../core/referenceIntegrity.js';
 import {
   shouldAITeamPursuePlayer,
@@ -8027,34 +8030,39 @@ function savePendingOffersLedger(list, { day = null } = {}) {
   cache.setMeta({ pendingOffers: prunePendingOffers(list, { day: faDay }) });
 }
 
-/** Demand snapshot used for offer feedback + weak-offer detection. Mirrors the ask shown in GET_FREE_AGENTS. */
+/**
+ * Demand snapshot used for offer feedback + weak-offer detection. Built by the
+ * same buildDisplayedFreeAgentAsk as GET_FREE_AGENTS, over the same FA pool,
+ * so it is exactly the ask (annual, term, bonus) the user was shown.
+ */
 function buildDemandSnapshotForOffer(player, team) {
   const meta = ensureDynastyMeta(cache.getMeta());
-  const allFreeAgents = cache.getAllPlayers().filter((p) => p.teamId == null || p.status === 'free_agent');
+  const allFreeAgents = cache.getAllPlayers().filter((p) => isFreeAgentPoolMember(p));
   const heat = computeMarketHeat(player.pos, allFreeAgents);
-  const profile = buildContractProfile(player);
   const wins = Number(team?.wins ?? 0);
   const losses = Number(team?.losses ?? 0);
   const ties = Number(team?.ties ?? 0);
   const games = wins + losses + ties;
-  const baseAsk = inflateContract(buildDemandFromProfile(player, profile, {
-    marketHeat: heat,
-    morale: player.morale ?? 68,
-    fit: Number(player?.schemeFit ?? 65),
-    teamSuccess: games > 0 ? (wins + ties * 0.5) / games : 0.5,
-  }), getSalaryInflationMultiplier(meta?.economy ?? {}));
+  const teamSuccess = Math.max(0, Math.min(1, games > 0 ? (wins + ties * 0.5) / games : 0.5));
 
-  // V2: apply negotiation modifiers (morale, awards, franchise reputation)
-  const moraleSummary = getPlayerMoraleSummary(player);
-  const awardSummary = getPlayerAwardSummary(player);
   const currentSeason = Number(meta?.season ?? 0);
   const userTeamId = Number(meta?.userTeamId ?? 0);
-
-  const playerLeverage = computePlayerLeverage(player, { moraleSummary, awardSummary, currentSeason });
   const userTeamForCoach = cache.getTeam(userTeamId);
   const instabilityPenalty = getCoachingInstabilityPenalty(userTeamForCoach?.coachHistory ?? [], 3);
   const franchiseRep = computeFranchiseReputation(meta, { userTeamId, currentSeason, coachingInstabilityPenalty: instabilityPenalty });
-  const ask = applyNegotiationModifiers(baseAsk, playerLeverage, franchiseRep);
+  const {
+    baseAsk,
+    ask,
+    leverage: playerLeverage,
+    moraleSummary,
+    awardSummary,
+  } = buildDisplayedFreeAgentAsk(player, {
+    marketHeat: heat,
+    inflationMult: getSalaryInflationMultiplier(meta?.economy ?? {}),
+    teamSuccess,
+    franchiseReputation: franchiseRep,
+    currentSeason,
+  });
   const negCtx = getNegotiationContext(player, meta, { moraleSummary, awardSummary, currentSeason, userTeamId });
 
   return {
@@ -8259,13 +8267,22 @@ function evaluatePlayerOfferDecision(player, offers = [], liveMeta, memory = {})
       || ((player?.ovr ?? 0) >= 84 && offers.length >= 2 && heat >= 1.08 && moneyGapRatio >= minimumGapForWait)
   );
 
+  // Ask parity: the user's own offer is measured against the ask the user was
+  // shown (the ledger snapshot). Meeting that annual ask and term is never a
+  // "low annual value" hold-out; a remaining term/bonus gap is named as such.
+  const userBestAskCheck = sameEntityId(bestOffer?.teamId, liveMeta?.userTeamId)
+    ? compareLedgerOfferToDisplayedAsk(getPendingOffersLedger(), player.id, liveMeta?.userTeamId, bestOffer?.contract)
+    : null;
+
   // Market V2: a best offer clearly below the asking price never auto-signs.
   // The player holds out; the pending-offer ledger rejects/expires the bid
   // after its short review window instead.
-  if (topValue < askTotalValue * 0.75) {
+  if (topValue < askTotalValue * 0.75 && !userBestAskCheck?.meetsDisplayedAsk) {
     return {
       status: 'pending',
-      reason: 'Low annual value — waiting for a better market',
+      reason: userBestAskCheck?.meetsAnnual
+        ? (describeAskShortfall(userBestAskCheck) ?? 'Waiting for a better market')
+        : 'Low annual value — waiting for a better market',
       bestOffer,
       topValue,
       askTotalValue,
