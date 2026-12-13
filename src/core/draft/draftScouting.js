@@ -111,6 +111,29 @@ export function generateCollegeStats(pos, trueOvr = 68, potential = 74) {
   return { games, starts: clamp(Math.round(games - U.rand(0, 3)), 8, 14) };
 }
 
+// Position-neutral college production. The raw stat each position records
+// (TDs / sacks) lives on a different scale per position and OL/K/P record none,
+// which handed QBs ~+23 points over OL/K/P on the board. Each stat is scaled so
+// the position average lands near NEUTRAL_PRODUCTION; positions with no usable
+// stat sit exactly on it.
+const NEUTRAL_PRODUCTION = 13;
+const PRODUCTION_STAT_BY_POS = {
+  QB: ['passTD', 0.55],
+  RB: ['rushTD', 1.1],
+  WR: ['receivingTD', 1.5],
+  TE: ['receivingTD', 1.5],
+  DL: ['sacks', 1.4],
+  LB: ['sacks', 1.4],
+};
+
+export function computeCollegeProductionScore(pos, collegeStats = {}) {
+  const games = Number(collegeStats?.games ?? 12);
+  const spec = PRODUCTION_STAT_BY_POS[String(pos ?? '').toUpperCase()];
+  const raw = spec ? Number(collegeStats?.[spec[0]]) : NaN;
+  const production = Number.isFinite(raw) ? raw * spec[1] : NEUTRAL_PRODUCTION;
+  return Math.round(games * 1.3 + production);
+}
+
 export function generateInterviewReport(player = {}) {
   const persona = player?.personalityProfile ?? {};
   const leadership = Number(persona?.leadership ?? U.rand(45, 90));
@@ -155,6 +178,41 @@ export function getScoutingRangeFromProfile({ trueRating, scoutSkill = 70, scout
   };
 }
 
+/**
+ * Positional value added to a prospect's board score (1 OVR ≈ 0.77 points).
+ * Premium positions get a bump; K/P are discounted so heavily that a specialist
+ * only reaches the board's top once real starters are gone.
+ */
+export const DRAFT_POSITIONAL_VALUE = Object.freeze({
+  QB: 6, OL: 4, DL: 4, CB: 4, WR: 3, TE: 0, LB: 0, S: -1, RB: -2, K: -45, P: -45,
+});
+
+const SPECIALIST_POS = new Set(['K', 'P']);
+const EARLY_SPECIALIST_BLOCKED_SCORE = -1000;
+
+function draftGroup(pos) {
+  const code = String(pos ?? '').toUpperCase();
+  return ({ OT: 'OL', OG: 'OL', C: 'OL', DE: 'DL', DT: 'DL', EDGE: 'DL', FS: 'S', SS: 'S', FB: 'RB' })[code] ?? code;
+}
+
+/**
+ * Early-round specialist guard shared by the AI selector and the user's
+ * recommendation. Rounds 1–2: K/P are never taken. Round 3: a heavy penalty
+ * (blocked if the team already has one). Round 4: blocked if the team already
+ * has one. Later: a spare is discouraged.
+ */
+export function getSpecialistDraftGuard({ pos, round = 1, rosterCounts = {} } = {}) {
+  const group = draftGroup(pos);
+  if (!SPECIALIST_POS.has(group)) return { blocked: false, penalty: 0 };
+  const r = Number.isFinite(Number(round)) && Number(round) > 0 ? Number(round) : 1;
+  const hasOne = Number(rosterCounts?.[group] ?? 0) >= 1;
+  if (r <= 2) return { blocked: true, penalty: 0 };
+  if (r <= 4 && hasOne) return { blocked: true, penalty: 0 };
+  if (r === 3) return { blocked: false, penalty: 80 };
+  if (hasOne) return { blocked: false, penalty: 25 };
+  return { blocked: false, penalty: 0 };
+}
+
 export function scoreDraftBoardEntry(prospect, team, context = {}) {
   const teamNeeds = context?.teamNeeds ?? {};
   const needMult = Number(teamNeeds?.[prospect?.pos] ?? 1);
@@ -167,7 +225,12 @@ export function scoreDraftBoardEntry(prospect, team, context = {}) {
   const estimated = Number(prospect?.ovr ?? prospect?.scoutedOvr ?? 60);
   const riskPenalty = Number(interview?.riskScore ?? 40) * -0.24;
   const fitBoost = schemePreference && (prospect?.archetypeTag ?? '').toLowerCase().includes(schemePreference) ? 7 : 0;
-  const combineBoost = ((5.35 - Number(combine?.fortyTime ?? 4.9)) * 8) + ((Number(combine?.verticalLeap ?? 30) - 28) * 0.45) + ((32 - Number(combine?.agility ?? 7.4)) * 3.5);
+  // 40-time is judged against the position's own baseline (an OL running 5.2 is
+  // average, not a 5.35-relative failure); vertical and agility are shared.
+  const fortyBaseline = FORTY_BASELINE_BY_POS[String(prospect?.pos ?? '').toUpperCase()] ?? FORTY_DEFAULT_BASELINE;
+  const combineBoost = ((fortyBaseline - Number(combine?.fortyTime ?? fortyBaseline)) * 8) + ((Number(combine?.verticalLeap ?? 30) - 28) * 0.45) + ((32 - Number(combine?.agility ?? 7.4)) * 3.5);
+  const positionalValue = DRAFT_POSITIONAL_VALUE[draftGroup(prospect?.pos)] ?? 0;
+  const guard = getSpecialistDraftGuard({ pos: prospect?.pos, round: context?.round, rosterCounts: context?.rosterCounts });
 
   const value = Math.round(
     estimated * 0.42 +
@@ -177,13 +240,17 @@ export function scoreDraftBoardEntry(prospect, team, context = {}) {
     fitBoost +
     combineBoost +
     collegeBoost * 0.55 +
-    riskPenalty
+    riskPenalty +
+    positionalValue -
+    guard.penalty
   );
 
   return {
     playerId: prospect?.id,
     teamId: team?.id,
-    score: value,
+    score: guard.blocked ? EARLY_SPECIALIST_BLOCKED_SCORE : value,
+    blocked: guard.blocked,
+    positionalValue,
     reason: `Need x${needMult.toFixed(2)} · Pot ${potential} · Risk ${interview?.riskScore ?? 40}`,
   };
 }

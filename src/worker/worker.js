@@ -254,7 +254,7 @@ import {
 } from '../core/draftClassHistory.js';
 import { rebuildRecordBookV1, mirrorRecordBookForLegacyUi, RECORD_BOOK_SCHEMA_VERSION, migrateRecordHolderIds } from '../core/recordBookV1.js';
 import { inferChampionshipOutcome, isCompletedGame, isPostseasonGame } from '../core/championshipInference.js';
-import { repairDepthChart, validateDepthChart, optimizeDepthChartForPlan } from "../core/roster/depthChartManager.ts";
+import { repairDepthChart, validateDepthChart, optimizeDepthChartForPlan, optimizeAiDepthChart } from "../core/roster/depthChartManager.ts";
 import { ensureDynastyMeta, generateOwnerGoals, applyGameFanApproval, updateGoalsForWin } from '../core/dynasty-story.js';
 import { isValidSaveId, sanitizeSaveList } from './saveIntegrity.js';
 import { DEPTH_CHART_ROWS, autoBuildDepthChart, applyDepthChartToPlayers, isPlayerEligibleForDepthRow } from '../core/depthChart.js';
@@ -339,6 +339,7 @@ import {
   summarizeWhyTeamWon,
 } from '../core/gameSummary.js';
 import { getScoutingRangeFromProfile, scoreDraftBoardEntry } from '../core/draft/draftScouting.js';
+import { countByPositionGroup, normalizePositionGroup as normalizeRosterGroup, POSITION_FLOOR as ROSTER_POSITION_FLOOR } from '../core/roster/positionCaps.js';
 import {
   DraftPickInventoryError,
   applyPickOwnershipRepairs,
@@ -2086,10 +2087,30 @@ function ensureTeamDepthChart(teamId, context = {}) {
     { id: team.id, roster: players, depthChart: startingAssignments, weeklyGamePlan: team.weeklyGamePlan },
     context,
   );
-  const assignments = repair?.repairedAssignments ?? autoBuildDepthChart(players, startingAssignments);
+  let assignments = repair?.repairedAssignments ?? autoBuildDepthChart(players, startingAssignments);
+  // AI teams only: repair never re-ranks, so a better QB (or any position) signed
+  // or acquired after the chart was built would sit behind the incumbent. A human
+  // user's manual ordering is never touched.
+  let aiPromotions = [];
+  if (context?.optimizeAi === true && Number(teamId) !== Number(cache.getMeta()?.userTeamId)) {
+    const optimized = optimizeAiDepthChart({ id: team.id, roster: players, depthChart: assignments });
+    if (optimized.modified) {
+      assignments = optimized.assignments;
+      aiPromotions = optimized.promotions;
+    }
+  }
   cache.updateTeam(teamId, { depthChart: assignments });
   const updated = applyDepthChartToPlayers(players, assignments);
-  for (const p of updated) cache.updatePlayer(p.id, { depthOrder: p.depthOrder, depthChart: p.depthChart });
+  const placedIds = new Set(Object.values(assignments).flat().map(String));
+  for (const p of updated) {
+    // A player the chart no longer places must not keep a stale slot (AI teams).
+    if (context?.optimizeAi === true && !placedIds.has(String(p.id)) && Number(p?.depthOrder ?? 0) > 0) {
+      cache.updatePlayer(p.id, { depthOrder: 0, depthChart: null });
+      continue;
+    }
+    cache.updatePlayer(p.id, { depthOrder: p.depthOrder, depthChart: p.depthChart });
+  }
+  if (aiPromotions.length && repair) repair.aiPromotions = aiPromotions;
   return repair;
 }
 
@@ -2101,6 +2122,9 @@ function validateAndRepairAllTeamDepthCharts(stage = 'pre-sim') {
     const outcome = ensureTeamDepthChart(team.id, {
       phase: leagueMeta?.phase,
       isAI: !isUserTeam,
+      // Loading a save or building a league only repairs; quality re-ranking of
+      // AI charts happens in the sim flow (signings, draft, cut-down, pre-week).
+      optimizeAi: !isUserTeam && !['load-save', 'post-load', 'new-league'].includes(stage),
     });
     outcomes.push({ teamId: team.id, teamAbbr: team?.abbr ?? team?.name ?? `Team ${team.id}`, ...outcome });
   }
@@ -3706,6 +3730,7 @@ async function handleAdvanceWeek(payload, id, operationScope = null) {
       includeUserTeam: batchSim,
       transactionSink: preseasonTransactions,
       releasedPlayerIdsByTeam: preseasonReleasedPlayerIds,
+      rosterTarget: 'regular', // the cut to 53 already happened
     });
     if (reconciliation.failures.length > 0) {
       await AiLogic.executeAICapManagement({
@@ -3721,6 +3746,7 @@ async function handleAdvanceWeek(payload, id, operationScope = null) {
         includeUserTeam: batchSim,
         transactionSink: preseasonTransactions,
         releasedPlayerIdsByTeam: preseasonReleasedPlayerIds,
+        rosterTarget: 'regular',
         searchMaxStates: rolloverCompletionSearchBudget(batchSim),
       });
     }
@@ -10612,6 +10638,23 @@ function recalculateTeamCap(teamId, { debugReason = '' } = {}) {
 // Alias for backward compatibility if needed, but we should replace calls.
 const _updateTeamCap = recalculateTeamCap;
 
+/**
+ * Cap a validation stage must be judged against. The post-draft stage runs just
+ * before the rollover, which re-bases every contract on NEXT season's cap, so it
+ * is judged against that cap; the expiring season's smaller cap flagged teams the
+ * rollover then (correctly) found legal.
+ */
+function resolveLegalityHardCap(stage, meta) {
+  const current = Number(getLeagueSetting('salaryCap', Constants.SALARY_CAP.HARD_CAP));
+  if (stage !== 'post-draft') return current;
+  try {
+    const next = Number(projectNextSeasonEconomy(meta?.economy ?? {}, (Number(meta?.year ?? 0) || 0) + 1)?.currentSalaryCap);
+    return Number.isFinite(next) && next > 0 ? next : current;
+  } catch {
+    return current;
+  }
+}
+
 function runLegalityValidation({ stage = 'action', teamIds = null, notify = false } = {}) {
   const meta = ensureDynastyMeta(cache.getMeta());
   const allTeams = cache.getAllTeams();
@@ -10622,14 +10665,23 @@ function runLegalityValidation({ stage = 'action', teamIds = null, notify = fals
     teams: scopedTeams,
     players: cache.getAllPlayers(),
     phase: meta?.phase,
-    hardCap: Number(getLeagueSetting('salaryCap', Constants.SALARY_CAP.HARD_CAP)),
+    hardCap: resolveLegalityHardCap(stage, meta),
     capViolationSeverity: stage === 'load-save' ? 'warn' : 'error',
   });
+  const overCapTeams = result.issues
+    .filter((issue) => issue?.code === 'cap_limit')
+    .map((issue) => ({ teamId: issue.teamId, abbr: issue.teamAbbr ?? null, projectedCap: issue.projectedCap ?? null, hardCap: issue.hardCap ?? null }));
   if (notify && result.issues.length > 0) {
     const first = result.issues[0];
-    post(toUI.NOTIFICATION, { level: first?.severity === 'error' ? 'warn' : 'info', message: `[${stage}] ${first?.message}` });
+    // Every over-cap team is named, not just whichever sorts first.
+    const message = overCapTeams.length > 1
+      ? `[${stage}] ${overCapTeams.length} teams are over cap: ${overCapTeams
+        .map((row) => `${row.abbr ?? `Team ${row.teamId}`} (${Number(row.projectedCap).toFixed(1)}M / ${Number(row.hardCap).toFixed(1)}M)`)
+        .join(', ')}.`
+      : `[${stage}] ${first?.message}`;
+    post(toUI.NOTIFICATION, { level: first?.severity === 'error' ? 'warn' : 'info', message });
   }
-  return result;
+  return { ...result, overCapTeams };
 }
 
 // ── Handler: RESTRUCTURE_CONTRACT ────────────────────────────────────────────
@@ -10836,13 +10888,14 @@ function handleGetRestructureSummary({ playerId, teamId }, id) {
 
 // ── Draft helpers ─────────────────────────────────────────────────────────────
 
-function getTeamDraftBoard(teamId, prospects = []) {
+function getTeamDraftBoard(teamId, prospects = [], { round = 1 } = {}) {
   const team = cache.getTeam(teamId);
   if (!team) return [];
   const needs = AiLogic.calculateTeamNeeds(teamId);
+  const rosterCounts = countByPositionGroup(cache.getPlayersByTeam(teamId));
   const ranked = prospects
     .map((prospect) => {
-      const scored = scoreDraftBoardEntry(prospect, team, { teamNeeds: needs });
+      const scored = scoreDraftBoardEntry(prospect, team, { teamNeeds: needs, round, rosterCounts });
       return {
         ...scored,
         pos: prospect?.pos,
@@ -11088,11 +11141,21 @@ function buildDraftStateView() {
       };
     });
 
-  const userBigBoard = getTeamDraftBoard(userTeamId, prospects);
-  const recommended = userBigBoard[0] ?? null;
+  // The board is scored for the round the user is actually picking in (the
+  // current pick, else their next one), with the same specialist guard the AI uses.
+  const userPickRound = (() => {
+    for (let i = Math.max(0, currentPickIndex); i < picks.length; i += 1) {
+      if (String(picks[i]?.teamId) === String(userTeamId)) return Number(picks[i]?.round ?? 1) || 1;
+    }
+    return 1;
+  })();
+  const userBigBoard = getTeamDraftBoard(userTeamId, prospects, { round: userPickRound });
+  // Never recommend a kicker/punter in Rounds 1-4, whatever the roster holds.
+  const recommended = userBigBoard.find((entry) => !entry.blocked
+    && !(['K', 'P'].includes(String(entry.pos ?? '').toUpperCase()) && userPickRound <= 4)) ?? null;
   const aiBigBoards = {};
   for (const tm of cache.getAllTeams()) {
-    aiBigBoards[tm.id] = getTeamDraftBoard(tm.id, prospects).slice(0, 20);
+    aiBigBoards[tm.id] = getTeamDraftBoard(tm.id, prospects, { round: userPickRound }).slice(0, 20);
   }
 
   return {
@@ -12318,6 +12381,8 @@ function selectCanonicalDraftProspectForTeam({ teamId, pick, draftPool, sessionP
   let bestProspect = null;
   let bestValue = -1;
   let bestIdx = -1;
+  const pickRound = Number(pick?.round ?? 1) || 1;
+  const rosterCounts = countByPositionGroup(cache.getPlayersByTeam(teamId));
 
   const __pickProfileToken = offseasonProfiler.start('draft.pick.evaluate-and-select', { teamId, pickNumber: Number(pick?.overall ?? 0), round: Number(pick?.round ?? 0), prospects: draftPool.length });
   for (let i = 0; i < draftPool.length; i++) {
@@ -12331,7 +12396,9 @@ function selectCanonicalDraftProspectForTeam({ teamId, pick, draftPool, sessionP
       collegeProductionScore: p?.collegeProductionScore ?? 0,
       schemeFit: p?.schemeFit ?? 65,
       archetypeTag: p?.archetypeTag ?? p?.pos,
-    }, team, { teamNeeds: needs });
+    }, team, { teamNeeds: needs, round: pickRound, rosterCounts });
+    // Early-round specialist guard (shared with the user's recommendation).
+    if (boardScore?.blocked) continue;
     const needGroup = mapPlayerPosToNeedGroup(p?.pos) ?? String(p?.pos ?? '');
     let posPriority = Number(needPriorityByPos.get(needGroup) ?? 0);
     const qbNeedP = Number(needPriorityByPos.get('QB') ?? 0);
@@ -12372,6 +12439,11 @@ function selectCanonicalDraftProspectForTeam({ teamId, pick, draftPool, sessionP
       bestProspect = p;
       bestIdx = i;
     }
+  }
+  if (!bestProspect && draftPool.length > 0) {
+    // Only guarded specialists remain: take the best of them rather than stall the draft.
+    bestIdx = draftPool.reduce((best, p, i) => ((p?.ovr ?? 0) > (draftPool[best]?.ovr ?? 0) ? i : best), 0);
+    bestProspect = draftPool[bestIdx];
   }
   offseasonProfiler.end(__pickProfileToken, { selectedPlayerId: bestProspect?.id ?? null, prospects: draftPool.length });
   return { bestProspect, bestIdx };
@@ -15364,6 +15436,8 @@ function rolloverOverCapTeams({ includeUserTeam }) {
 async function enforceRolloverCapCompliance({ includeUserTeam, allowUndraftedRescue = false, transactionSink, restructureProvenanceByTeam, releasedPlayerIdsByTeam }) {
   const overCap = rolloverOverCapTeams({ includeUserTeam });
   if (overCap.length === 0) return { failures: [], overCap: [] };
+  const beforeRosters = new Map(overCap.map((row) => [row.teamId, new Set(cache.getPlayersByTeam(row.teamId).map((p) => String(p.id)))]));
+  const sinkStart = Array.isArray(transactionSink) ? transactionSink.length : 0;
   await AiLogic.executeAICapManagement({
     autoManageUserCap: includeUserTeam,
     teamIds: overCap.map((row) => row.teamId),
@@ -15380,7 +15454,20 @@ async function enforceRolloverCapCompliance({ includeUserTeam, allowUndraftedRes
     releasedPlayerIdsByTeam,
     searchMaxStates: rolloverCompletionSearchBudget(includeUserTeam),
   });
-  return { failures: reconciliation.failures ?? [], overCap: rolloverOverCapTeams({ includeUserTeam }) };
+  const remaining = rolloverOverCapTeams({ includeUserTeam });
+  // Say what the rollover did to bring each over-cap team back under the cap.
+  const restructures = Array.isArray(transactionSink)
+    ? transactionSink.slice(sinkStart).filter((tx) => String(tx?.type).toUpperCase() === 'RESTRUCTURE')
+    : [];
+  for (const row of overCap) {
+    const before = beforeRosters.get(row.teamId);
+    const after = new Set(cache.getPlayersByTeam(row.teamId).map((p) => String(p.id)));
+    const released = [...before].filter((pid) => !after.has(pid)).length;
+    const restructured = restructures.filter((tx) => Number(tx?.teamId) === row.teamId).length;
+    const unresolved = remaining.some((r) => r.teamId === row.teamId);
+    console.info(`[Worker] Rollover cap compliance: ${row.abbr ?? row.teamId} was $${row.capUsed.toFixed(1)}M / $${row.capTotal.toFixed(1)}M; released ${released}, restructured ${restructured} -> ${unresolved ? 'STILL OVER CAP (rollover will refuse)' : 'compliant'}.`);
+  }
+  return { failures: reconciliation.failures ?? [], overCap: remaining, resolved: overCap.filter((row) => !remaining.some((r) => r.teamId === row.teamId)) };
 }
 
 function rolloverCapRefusalMessage(row) {

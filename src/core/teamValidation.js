@@ -69,6 +69,9 @@ export function validateLeagueTeamLegality({
         severity: capViolationSeverity === 'warn' ? 'warn' : 'error',
         teamId,
         code: 'cap_limit',
+        teamAbbr: team?.abbr ?? null,
+        projectedCap: Number(projectedCap.toFixed(1)),
+        hardCap: Number(hardCap),
         message: `${team?.abbr ?? team?.name ?? `Team ${teamId}`} is over cap (${projectedCap.toFixed(1)}M / ${Number(hardCap).toFixed(1)}M).`,
       });
     }

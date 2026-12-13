@@ -7,7 +7,7 @@ import { calculateWAR as calculateWARImpl } from './war-calculator.js';
 import { generateTraits } from './traits.js';
 import { generateFaceConfig } from './face.js';
 import { generatePersonalityProfile, ensurePersonalityProfile, contractPersonalityModifier } from './development/personalitySystem.js';
-import { generateCollegeStats, generateInterviewReport, getScoutingRangeFromProfile, simulateCombineResults } from './draft/draftScouting.js';
+import { computeCollegeProductionScore, generateCollegeStats, generateInterviewReport, getScoutingRangeFromProfile, simulateCombineResults } from './draft/draftScouting.js';
 import { applyDraftHiddenVariance } from './draft/draftVariance.js';
 import { generateDeterministicAgentProfile } from './contracts/agentNegotiationEngine.js';
 
@@ -533,21 +533,60 @@ function updateAdvancedStats(player, seasonStats) {
 // ROOKIES
 // ============================================================================
 
+// NFL-shaped positional mix of a draft class (relative weights). K+P are ~2.5%
+// combined and OL ~14%; the old uniform roll made K/P ~18% of every class.
+const DRAFT_POSITION_WEIGHTS = Object.freeze({
+    QB: 6, RB: 10, WR: 14, TE: 6, OL: 14, DL: 18, LB: 10, CB: 12, S: 8, K: 1.25, P: 1.25,
+});
+
+// Generated K/P prospects never exceed this OVR, so specialists cannot occupy
+// top-of-class raw-OVR slots. Applies to prospects only, never to rostered vets.
+const SPECIALIST_PROSPECT_OVR_CEILING = 78;
+
+/**
+ * Deterministic positional plan for a class: largest-remainder quotas from
+ * DRAFT_POSITION_WEIGHTS, then shuffled with the seeded RNG so the draft slot
+ * a position lands in is random but the class shares are fixed.
+ */
+function buildDraftPositionPlan(classSize) {
+    const entries = Object.entries(DRAFT_POSITION_WEIGHTS);
+    const total = entries.reduce((sum, [, w]) => sum + w, 0);
+    const rows = entries.map(([pos, w]) => {
+        const exact = (w / total) * classSize;
+        return { pos, count: Math.floor(exact), rem: exact - Math.floor(exact) };
+    });
+    let missing = classSize - rows.reduce((sum, r) => sum + r.count, 0);
+    rows.sort((a, b) => (b.rem - a.rem) || a.pos.localeCompare(b.pos));
+    for (let i = 0; missing > 0; i = (i + 1) % rows.length, missing -= 1) rows[i].count += 1;
+    const plan = [];
+    for (const r of rows) for (let i = 0; i < r.count; i += 1) plan.push(r.pos);
+    return U.shuffle(plan);
+}
+
 function generateDraftClass(year, options = {}) {
     const classSize = options.classSize || 250;
     const draftClass = [];
-    const positions = C.DRAFT_CONFIG?.POSITIONS || C.POSITIONS; // Fallback
-    const posKeys = Object.keys(positions).length > 0 && isNaN(Object.keys(positions)[0]) ? Object.keys(positions) : C.POSITIONS;
+    const positionPlan = buildDraftPositionPlan(classSize);
 
     // Build a set of existing elite player names to avoid collisions
     const eliteNames = options.eliteNames || new Set();
 
     for (let i = 0; i < classSize; i++) {
-        const pos = U.choice(posKeys);
+        const pos = positionPlan[i];
         // Tier target OVR/potential by draft slot so the class isn't a flat roll.
-        const band = draftTargetForRank(i + 1);
+        // Specialists are never blue-chip talent: their target band starts below the
+        // first two rounds, so a K/P cannot take a top-32 raw-OVR slot.
+        const isSpecialist = pos === 'K' || pos === 'P';
+        const band = draftTargetForRank(isSpecialist ? Math.max(i + 1, 65) : i + 1);
         const targetOvr = U.rand(band.ovrMin, band.ovrMax);
         const rookie = makePlayer(pos, 21, targetOvr, eliteNames); // Rookies are young
+        if ((pos === 'K' || pos === 'P') && rookie.ovr > SPECIALIST_PROSPECT_OVR_CEILING) {
+            const excess = rookie.ovr - SPECIALIST_PROSPECT_OVR_CEILING;
+            rookie.ratings.kickPower = U.clamp(rookie.ratings.kickPower - excess, 40, 99);
+            rookie.ratings.kickAccuracy = U.clamp(rookie.ratings.kickAccuracy - excess, 40, 99);
+            rookie.ovr = Math.min(SPECIALIST_PROSPECT_OVR_CEILING, calculateOvr(pos, rookie.ratings));
+            rookie.displayOvr = rookie.ovr;
+        }
         rookie.potential = U.clamp(U.rand(band.potMin, band.potMax), rookie.ovr, 99);
         rookie.year = year;
         rookie.draftId = i + 1;
@@ -578,7 +617,7 @@ function generateDraftClass(year, options = {}) {
             return [key, U.clamp(value + U.rand(-spread, spread), 35, 99)];
           })
         );
-        rookie.collegeProductionScore = Math.round((((rookie.collegeStats?.games ?? 12) * 1.3) + (rookie.collegeStats?.passTD ?? rookie.collegeStats?.rushTD ?? rookie.collegeStats?.receivingTD ?? rookie.collegeStats?.sacks ?? 0)));
+        rookie.collegeProductionScore = computeCollegeProductionScore(rookie.pos, rookie.collegeStats);
         draftClass.push(rookie);
         // If this rookie is elite, add them to the set too
         if (rookie.ovr > 80) eliteNames.add(rookie.name);
@@ -611,6 +650,9 @@ export {
     updatePlayerGameLegacy,
     updateAdvancedStats,
     generateDraftClass,
+    buildDraftPositionPlan,
+    DRAFT_POSITION_WEIGHTS,
+    SPECIALIST_PROSPECT_OVR_CEILING,
     calculateOvr,
     generateContract,
     generatePlayerRatings,
