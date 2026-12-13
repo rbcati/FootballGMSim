@@ -12002,6 +12002,74 @@ function commitDraftPickInventory(prep) {
   }
 }
 
+/**
+ * Four extra prospects per team go undrafted; at the season rollover they
+ * become undrafted free agents (minimum-salary camp bodies), the league's
+ * natural source of 53-man roster depth.
+ */
+const UNDRAFTED_PROSPECTS_PER_TEAM = 4;
+
+/**
+ * Make sure this offseason's draft class exists, exactly once (idempotent).
+ *
+ * Called when the combine opens (free agency close) so combine metrics are run
+ * on the real class, and again by START_DRAFT, which then reuses that class
+ * instead of generating a second one. Sizing is START_DRAFT's own: one
+ * prospect per pick slot of the staged pick inventory plus
+ * UNDRAFTED_PROSPECTS_PER_TEAM per team. START_DRAFT passes the slot count it
+ * already validated; the combine stages the same inventory (stage-only:
+ * stageCompensatoryAwards + prepareDraftPickInventory write nothing).
+ *
+ * A class already in the pool is kept. If it is short of the size (legacy
+ * saves, or a class auto-built on load with fewer rounds) only the shortfall
+ * is generated, with fresh unused ids — never duplicate prospects.
+ *
+ * @returns {{ generated: number, existing: number, classSize: number }}
+ */
+function ensureDraftClassGenerated(meta = ensureCompMeta(cache.getMeta()), { slotCount = null } = {}) {
+  const teams = cache.getAllTeams();
+  let slots = slotCount == null ? NaN : Number(slotCount);
+  if (!Number.isFinite(slots)) {
+    const settings = normalizeLeagueSettings(meta?.settings ?? {});
+    const ROUNDS = Math.max(1, Math.min(12, Number(settings?.draftRounds ?? 7)));
+    const compStage = stageCompensatoryAwards(meta);
+    const inventoryPrep = prepareDraftPickInventory(Number(meta.year), ROUNDS, {
+      compStage,
+      championTeamId: meta.championTeamId ?? null,
+    });
+    slots = inventoryPrep.slotCount;
+  }
+  const classSize = slots + (UNDRAFTED_PROSPECTS_PER_TEAM * teams.length);
+  const existing = cache.getAllPlayers().filter((p) => p.status === 'draft_eligible').length;
+  const needed = classSize - existing;
+  if (needed <= 0) return { generated: 0, existing, classSize };
+
+  // Build elite name set from existing players to avoid collisions
+  const eliteNames = new Set(cache.getAllPlayers().filter(p => p.ovr > 80).map(p => p.name));
+
+  // Generate draft class and add to player pool as draft_eligible
+  const userTeam = cache.getTeam(meta.userTeamId);
+  const scoutSkill = Number(userTeam?.staff?.scoutDirector?.attributes?.scoutingAccuracy ?? userTeam?.staff?.scoutDirector?.scoutingAccuracy ?? 65);
+  const scoutingLevel = Number(userTeam?.franchiseInvestments?.scoutingLevel ?? 1);
+  const scoutingBudget = 0.75 + (scoutingLevel * 0.2);
+  const prospects = generateDraftClass(meta.year, {
+    classSize: needed,
+    eliteNames,
+    scoutSkill,
+    scoutingLevel,
+    scoutingBudget,
+    fogStrength: Number(getLeagueSetting('scoutingFogStrength', 50)),
+  });
+  prospects.forEach(p => {
+    ensureUnusedPlayerId(p);
+    // Assign region deterministically
+    const regionIdx = (Number(p.id) || 0) % SCOUTING_REGIONS.length;
+    const region = SCOUTING_REGIONS[regionIdx];
+    cache.setPlayer({ ...p, teamId: null, status: 'draft_eligible', trueOvr: p.ovr, scoutedRanges: {}, scoutingPoints: 0, region });
+  });
+  return { generated: prospects.length, existing, classSize };
+}
+
 async function handleStartDraft(payload, id) {
   return offseasonProfiler.measure('draft.initialize', {}, async () => {
   const meta = ensureCompMeta(cache.getMeta());
@@ -12033,36 +12101,10 @@ async function handleStartDraft(payload, id) {
     championTeamId: meta.championTeamId ?? null,
   });
   commitDraftPickInventory(inventoryPrep);
-  // Four extra prospects per team go undrafted; at the season rollover they
-  // become undrafted free agents (minimum-salary camp bodies), the league's
-  // natural source of 53-man roster depth.
-  const UNDRAFTED_PROSPECTS_PER_TEAM = 4;
-  const classSize = inventoryPrep.slotCount + (UNDRAFTED_PROSPECTS_PER_TEAM * teams.length);
-
-  // Build elite name set from existing players to avoid collisions
-  const eliteNames = new Set(cache.getAllPlayers().filter(p => p.ovr > 80).map(p => p.name));
-
-  // Generate draft class and add to player pool as draft_eligible
-  const userTeam = cache.getTeam(meta.userTeamId);
-  const scoutSkill = Number(userTeam?.staff?.scoutDirector?.attributes?.scoutingAccuracy ?? userTeam?.staff?.scoutDirector?.scoutingAccuracy ?? 65);
-  const scoutingLevel = Number(userTeam?.franchiseInvestments?.scoutingLevel ?? 1);
-  const scoutingBudget = 0.75 + (scoutingLevel * 0.2);
-  const prospects = generateDraftClass(meta.year, {
-    classSize,
-    eliteNames,
-    scoutSkill,
-    scoutingLevel,
-    scoutingBudget,
-    fogStrength: Number(getLeagueSetting('scoutingFogStrength', 50)),
-  });
+  // Reuse the class generated when the combine opened (free agency close);
+  // generate it here only when it does not exist yet (or is short of slots).
+  ensureDraftClassGenerated(meta, { slotCount: inventoryPrep.slotCount });
   if (!meta.scoutingWeeksRemaining) cache.setMeta({ scoutingWeeksRemaining: 8 });
-  prospects.forEach(p => {
-    ensureUnusedPlayerId(p);
-    // Assign region deterministically
-    const regionIdx = (Number(p.id) || 0) % SCOUTING_REGIONS.length;
-    const region = SCOUTING_REGIONS[regionIdx];
-    cache.setPlayer({ ...p, teamId: null, status: 'draft_eligible', trueOvr: p.ovr, scoutedRanges: {}, scoutingPoints: 0, region });
-  });
 
   // Initialize scoutingBudget for all teams
   const allTeamsForScouting = cache.getAllTeams();
@@ -12096,6 +12138,10 @@ async function handleStartDraft(payload, id) {
   cache.setMeta({ draftState: { picks, currentPickIndex: 0, inventoryAudit: { ...inventoryAudit, ...inventoryPrep.repairs } } });
   await flushDirty();
 
+  // The league view's draftStarted flag flips here: refresh it now so the
+  // Draft Room does not see draftStarted false→true later (after the user's
+  // first pick) and reload itself, which reset Auto-Pick and the board.
+  post(toUI.STATE_UPDATE, buildViewState());
   post(toUI.DRAFT_STATE, buildDraftStateView(), id);
   });
 }
@@ -13445,6 +13491,13 @@ async function handleAdvanceOffseason(payload, id) {
     teamFocusByTeamId: focusByTeamId,
   });
   const touchedAttrTeamIds = new Set();
+  // An attributesV2 player with no net change gets no update: clear last
+  // season's progressionDelta so it is not reported (and flushed) again.
+  const evolvedPlayerIds = new Set(offseasonEvolution.updates.map((update) => String(update.playerId)));
+  for (const player of attrPlayers) {
+    if (player.status === 'draft_eligible' || player.status === 'retired') continue;
+    if (!evolvedPlayerIds.has(String(player.id))) cache.updatePlayer(player.id, { progressionDelta: 0 });
+  }
   for (const update of offseasonEvolution.updates) {
     const player = cache.getPlayer(update.playerId);
     if (!player) continue;
@@ -13468,13 +13521,21 @@ async function handleAdvanceOffseason(payload, id) {
       }
     }
     const history = Array.isArray(player?.growthHistory) ? player.growthHistory : [];
+    // OVR before this offseason's evolution patch: progressionDelta is the
+    // real OVR change. growthHistoryEntry.totalDelta stays the SUM of the
+    // per-attribute deltas (15 attributes), which is not an OVR delta.
+    const ovrBeforeEvolution = Number(player.ovr);
     const visibleRatingsPatch = derivePlayerVisibleRatingsPatch(player, attrV2);
+    const ovrAfterEvolution = Number(visibleRatingsPatch?.ovr ?? player.ovr);
+    const offseasonOvrDelta = Number.isFinite(ovrBeforeEvolution) && Number.isFinite(ovrAfterEvolution)
+      ? ovrAfterEvolution - ovrBeforeEvolution
+      : 0;
     cache.updatePlayer(update.playerId, {
       attributesV2: attrV2,
       attributeXp: update.attributeXp,
       growthHistory: [...history.slice(-23), update.growthHistoryEntry],
       lastEvolutionWeek: offseasonEvolution.stamp,
-      progressionDelta: Number(update?.growthHistoryEntry?.totalDelta ?? 0),
+      progressionDelta: offseasonOvrDelta,
       ...(visibleRatingsPatch ?? {}),
       developmentHistory: [...(Array.isArray(player?.developmentHistory) ? player.developmentHistory.slice(-11) : []), {
         season: Number(meta?.year ?? 2025),
@@ -14425,6 +14486,15 @@ function _initCombineWeek() {
     try {
         const combineMeta = cache.getMeta();
         if (combineMeta.combineProspectsReady) return;
+        // The class used to be generated only at START_DRAFT, so the combine
+        // always found zero prospects and skipped straight to the draft (no
+        // combine metrics ever). Generate it now; START_DRAFT reuses it.
+        try {
+            ensureDraftClassGenerated(ensureCompMeta(combineMeta));
+        } catch (genErr) {
+            // START_DRAFT retries the class build and reports a failure loudly.
+            console.warn('[Worker] Combine draft-class generation failed (deferred to START_DRAFT):', genErr?.message);
+        }
         const draftProspects = cache.getAllPlayers().filter(p => p.status === 'draft_eligible');
         if (draftProspects.length === 0) {
             cache.setMeta({ phase: 'draft' });

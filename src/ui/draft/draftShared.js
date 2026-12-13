@@ -60,8 +60,28 @@ export function ovrColor(ovr) {
   return "var(--danger)";
 }
 
+/** 32-bit FNV-1a hash of a string. */
+export function hashSeedString(input) {
+  const text = String(input ?? "");
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < text.length; i += 1) {
+    hash ^= text.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return hash >>> 0;
+}
+
+/**
+ * Stable pseudo-random value in [0, 1) for a seed. Player ids are base-36
+ * strings (Utils.id()); `seed * 9301` on such an id is NaN, which made every
+ * scout range "NaN–NaN" with grade F. Non-numeric seeds are hashed first.
+ */
 export function _seededRand(seed) {
-  const x = Math.sin(seed * 9301 + 49297) * 233280;
+  // Numeric (and numeric-string) seeds keep their original value; only seeds
+  // that are not numbers are hashed.
+  const coerced = typeof seed === "string" && seed.trim() === "" ? NaN : Number(seed);
+  const numericSeed = Number.isFinite(coerced) ? coerced : hashSeedString(seed);
+  const x = Math.sin(numericSeed * 9301 + 49297) * 233280;
   return x - Math.floor(x);
 }
 
@@ -70,6 +90,11 @@ export function _seededRand(seed) {
  * scoutAccuracy: 0–1 (1 = perfect info, 0 = pure guesswork).
  */
 export function getScoutReport(trueOvr, playerId, scoutAccuracy = 0.65) {
+  // No overall to scout: say so instead of grading a missing value "F".
+  if (trueOvr == null || !Number.isFinite(Number(trueOvr))) {
+    return { grade: "—", gradeColor: "#8E8E93", range: "—" };
+  }
+  trueOvr = Number(trueOvr);
   const noise = Math.round((_seededRand(playerId) - 0.5) * 2 * (1 - scoutAccuracy) * 18);
   const scoutedOvr = Math.min(99, Math.max(50, trueOvr + noise));
   const spread = Math.round((1 - scoutAccuracy) * 10);

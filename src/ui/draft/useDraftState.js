@@ -6,7 +6,7 @@
  * component can stay a thin orchestrator (behavior unchanged).
  */
 
-import { useState, useEffect, useMemo, useCallback } from "react";
+import { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { normalizeIncomingDraftState, calculatePickGrade } from "./draftShared.js";
 import { logCompletedDraftAction, persistFranchiseChronicle } from "../utils/franchiseChronicle.js";
 
@@ -19,6 +19,15 @@ export function useDraftState({ league, actions }) {
   const [pickGrade, setPickGrade] = useState(null); // { pick, grade }
 
   const normalizeDraftState = useCallback((incoming) => normalizeIncomingDraftState(incoming), []);
+
+  // Read through refs: league.draftStarted flips false→true once the draft
+  // starts, and having it (or phase) in loadDraftState's deps re-ran the mount
+  // load with the loading state, unmounting the board and resetting Auto-Pick,
+  // search, sort and the custom board order.
+  const leaguePhaseRef = useRef(league?.phase);
+  leaguePhaseRef.current = league?.phase;
+  const draftStartedRef = useRef(league?.draftStarted);
+  draftStartedRef.current = league?.draftStarted;
 
   // `silent` refreshes in place (no loading state), so the board, its sort,
   // filters and pick clock stay mounted.
@@ -36,7 +45,7 @@ export function useDraftState({ league, actions }) {
       // still have built it. Read the draft state either way and only report
       // the start error when no draft exists.
       let startError = null;
-      if (league?.phase === "draft" && !league?.draftStarted) {
+      if (leaguePhaseRef.current === "draft" && !draftStartedRef.current) {
         try {
           await actions.startDraft?.();
         } catch (err) {
@@ -54,7 +63,7 @@ export function useDraftState({ league, actions }) {
     } finally {
       setIsLoading(false);
     }
-  }, [actions, normalizeDraftState, league?.phase, league?.draftStarted]);
+  }, [actions, normalizeDraftState]);
 
   // Enrich each pick with isUser flag for the completed-picks panel
   const enrichedDraftState = useMemo(() => {
@@ -99,13 +108,22 @@ export function useDraftState({ league, actions }) {
     }
   }, [actions, normalizeDraftState]);
 
+  // Resolves { ok: true } when the worker returned a draft state, or
+  // { ok: false, error } when the pick was refused (e.g. the 90-man roster
+  // limit), so Auto-Pick can pause itself instead of stalling.
   const handleDraftPlayer = useCallback(
     async (playerId, opts) => {
       setDraftError(null);
+      let res;
       try {
         // `opts.auto` marks the pick clock / auto-pick (not a user click): the
         // worker ignores it while the draft is paused by a cancelled sim.
-        const res = await actions.makeDraftPick(playerId, opts?.auto ? { auto: true } : undefined);
+        res = await actions.makeDraftPick(playerId, opts?.auto ? { auto: true } : undefined);
+      } catch (err) {
+        setDraftError(err.message);
+        return { ok: false, error: err?.message ?? "The pick was not accepted" };
+      }
+      try {
         if (res?.payload) {
           setDraftState(normalizeDraftState(res.payload));
 
@@ -130,9 +148,13 @@ export function useDraftState({ league, actions }) {
             );
             setPickGrade({ pick: lastUserPick, grade });
           }
+          return { ok: true };
         }
+        return { ok: false, error: "No draft state was returned for the pick" };
       } catch (err) {
+        // The pick itself was made; only the chronicle/pick-grade follow-up failed.
         setDraftError(err.message);
+        return { ok: true };
       }
     },
     [actions, league, normalizeDraftState],

@@ -101,6 +101,8 @@ function DraftBoard({
           pickClock={board.pickClock}
           userAutoPick={board.userAutoPick}
           onAutoPickChange={board.setUserAutoPick}
+          autoPickStatusMessage={board.autoPickStatusMessage}
+          filtersHideAllProspects={board.filtersHideAllProspects}
           simming={simming}
           disabled={disabled}
           onSimToMyPick={onSimToMyPick}
@@ -201,7 +203,11 @@ function DraftBoard({
                           <EmptyState
                             icon="🎯"
                             title={board.isDraftComplete ? "No prospects remain" : "No prospects match"}
-                            subtitle={board.isDraftComplete ? "All prospects have been drafted." : "Adjust your filters to broaden the board."}
+                            subtitle={board.isDraftComplete
+                              ? "All prospects have been drafted."
+                              : board.filtersHideAllProspects && board.isUserPick
+                                ? "Adjust your filters to broaden the board. Auto-Pick and the pick clock still pick from the full, unfiltered draft board."
+                                : "Adjust your filters to broaden the board."}
                           />
                         </TableCell>
                       </TableRow>

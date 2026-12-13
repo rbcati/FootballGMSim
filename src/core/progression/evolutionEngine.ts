@@ -101,6 +101,13 @@ const POSITION_GROUPS: Record<string, string[]> = {
   db: ['CB', 'S', 'FS', 'SS'],
 };
 
+// Most an attribute may rise in one development season: the weekly
+// (in-season) gains plus the offseason patch that closes that season share
+// this budget. Without it a starting QB's production XP kept paying +2/+3 a
+// week (10–16 points on one attribute in a season) and the offseason then
+// added up to +5 more (99-OVR inflation).
+export const SEASON_ATTRIBUTE_GAIN_CAP = 6;
+
 function clamp(value: number, min: number, max: number) {
   return Math.max(min, Math.min(max, value));
 }
@@ -108,6 +115,18 @@ function clamp(value: number, min: number, max: number) {
 function num(v: unknown) {
   const n = Number(v);
   return Number.isFinite(n) ? n : 0;
+}
+
+// Deterministic 32-bit FNV-1a hash. Player ids are base-36 strings (Utils.id()),
+// so numeric coercion (Number(id)) collapses every id to 0; hashing the string
+// keeps per-player / per-attribute noise distinct and seed-stable.
+export function hashString32(input: string): number {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < input.length; i += 1) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return hash >>> 0;
 }
 
 function makeStamp(seasonId: number, week: number) {
@@ -143,6 +162,37 @@ function getAgeCurve(ageRaw: unknown, posRaw?: unknown) {
   if (age <= peak + 7) return { growth: 0.65, maintenancePressure: 0.4, regressionRisk: 0.55 };
   // heavy regression
   return { growth: 0.45, maintenancePressure: 0.7, regressionRisk: 0.9 };
+}
+
+// Net weekly gain per attribute already booked this season, read from the
+// player's growthHistory (weekly entries carry week > 0; the offseason entry is
+// week 0 and is not part of the in-season budget).
+function seasonWeeklyGains(player: EvolutionPlayer, seasonId: unknown) {
+  const gains: Partial<Record<keyof AttributesV2, number>> = {};
+  const history = Array.isArray(player.growthHistory) ? player.growthHistory : [];
+  const season = String(seasonId);
+  for (const entry of history) {
+    if (!entry || String(entry.seasonId) !== season || !(num(entry.week) > 0)) continue;
+    const deltas = (entry.deltas ?? {}) as Partial<Record<keyof AttributesV2, number>>;
+    for (const key of ATTRIBUTE_KEYS) gains[key] = num(gains[key]) + num(deltas[key]);
+  }
+  return gains;
+}
+
+// Net weekly gain per attribute since the player's last offseason patch (the
+// season the offseason now closes). Walks growthHistory back to the most recent
+// week-0 entry, so it needs no season id.
+function weeklyGainsSinceLastOffseason(player: EvolutionPlayer) {
+  const gains: Partial<Record<keyof AttributesV2, number>> = {};
+  const history = Array.isArray(player.growthHistory) ? player.growthHistory : [];
+  for (let i = history.length - 1; i >= 0; i -= 1) {
+    const entry = history[i];
+    if (!entry) continue;
+    if (!(num(entry.week) > 0)) break;
+    const deltas = (entry.deltas ?? {}) as Partial<Record<keyof AttributesV2, number>>;
+    for (const key of ATTRIBUTE_KEYS) gains[key] = num(gains[key]) + num(deltas[key]);
+  }
+  return gains;
 }
 
 function addXp(acc: PlayerDevelopmentAccumulator, attribute: keyof AttributesV2, value: number) {
@@ -311,7 +361,9 @@ function applyPositionXp(
   }
 }
 
-function applyParityGuardrail(entries: Array<{ playerId: string; attr: keyof AttributesV2; delta: number }>, playerCount: number) {
+type EvolutionDeltaRow = { playerId: string; attr: keyof AttributesV2; delta: number; earnedDelta?: number };
+
+function applyParityGuardrail(entries: EvolutionDeltaRow[], playerCount: number) {
   const positive = entries.reduce((sum, row) => sum + Math.max(0, row.delta), 0);
   const negative = Math.abs(entries.reduce((sum, row) => sum + Math.min(0, row.delta), 0));
   const maxNetPositive = Math.max(5, Math.floor(playerCount * 0.15));
@@ -369,7 +421,7 @@ export function processWeeklyEvolution(input: WeeklyEvolutionInput): WeeklyEvolu
     }
   }
 
-  const deltaRows: Array<{ playerId: string; attr: keyof AttributesV2; delta: number }> = [];
+  const deltaRows: EvolutionDeltaRow[] = [];
   for (const [playerId, acc] of accumulators.entries()) {
     const player = playersById.get(playerId);
     if (!player?.attributesV2) continue;
@@ -381,6 +433,7 @@ export function processWeeklyEvolution(input: WeeklyEvolutionInput): WeeklyEvolu
     const medicalMitigation = (num(teamFocus?.medicalQuality) / 100) * 0.2;
 
     const veteranPenalty = Number(player.age ?? 0) >= 34 ? 8 : Number(player.age ?? 0) >= 31 ? 3 : 0;
+    const seasonGains = seasonWeeklyGains(player, input.seasonId);
 
     for (const attr of ATTRIBUTE_KEYS) {
       const agePressureXp = -(ageCurve.maintenancePressure * 12 * (1 - productionSoftener - medicalMitigation) + veteranPenalty);
@@ -393,17 +446,33 @@ export function processWeeklyEvolution(input: WeeklyEvolutionInput): WeeklyEvolu
         delta = Math.min(delta, 0); // Harder to grow physical traits after 33
       }
 
-      deltaRows.push({ playerId, attr, delta });
+      // XP is spent on the delta the player earned, even when the season cap
+      // below withholds it, so a capped attribute does not bank XP for later.
+      const earned = delta;
+      if (delta > 0) {
+        const room = Math.max(0, SEASON_ATTRIBUTE_GAIN_CAP - num(seasonGains[attr]));
+        delta = Math.min(delta, room);
+      }
+
+      deltaRows.push({ playerId, attr, delta, earnedDelta: earned });
     }
   }
 
   applyParityGuardrail(deltaRows, input.players.length);
 
   const deltasByPlayer = new Map<string, Partial<Record<keyof AttributesV2, number>>>();
+  // XP consumption uses the delta the player EARNED (before the season cap and
+  // the league-wide parity guardrail trimmed it). Trimmed XP is spent, not banked:
+  // banking it let trimmed XP pile up to the ±160 cap and come back as +3
+  // per attribute every week (the weekly XP ratchet behind 99-OVR inflation).
+  const consumedDeltasByPlayer = new Map<string, Partial<Record<keyof AttributesV2, number>>>();
   for (const row of deltaRows) {
     const existing = deltasByPlayer.get(row.playerId) ?? {};
     existing[row.attr] = row.delta;
     deltasByPlayer.set(row.playerId, existing);
+    const consumed = consumedDeltasByPlayer.get(row.playerId) ?? {};
+    consumed[row.attr] = Math.max(row.delta, num(row.earnedDelta ?? row.delta));
+    consumedDeltasByPlayer.set(row.playerId, consumed);
   }
 
   const updates: PlayerEvolutionUpdate[] = [];
@@ -423,11 +492,12 @@ export function processWeeklyEvolution(input: WeeklyEvolutionInput): WeeklyEvolu
     }
 
     const acc = accumulators.get(playerId);
+    const consumedDeltas = consumedDeltasByPlayer.get(playerId) ?? deltas;
     const nextXp: Partial<Record<keyof AttributesV2, number>> = { ...(player.attributeXp ?? {}) };
     const ageCurve = getAgeCurve(player.age, player.pos);
     for (const key of ATTRIBUTE_KEYS) {
       const raw = num(player.attributeXp?.[key]) + num(acc?.xp[key]) * ageCurve.growth;
-      const consumed = num(deltas[key]) * 12;
+      const consumed = num(consumedDeltas[key]) * 12;
       nextXp[key] = clamp(raw - consumed, -160, 160);
     }
 
@@ -498,12 +568,18 @@ export function processOffseasonEvolution(input: OffseasonEvolutionInput): Weekl
 
     const teamFocus = input.teamFocusByTeamId?.[String(player.teamId ?? '')];
     const staffBonus = (num(teamFocus?.staffQuality) / 100) * 1.5;
+    const seasonGains = weeklyGainsSinceLastOffseason(player);
 
     for (const key of ATTRIBUTE_KEYS) {
       // Offseason is more aggressive based on age
       const baseGrowth = ageCurve.growth > 1.1 ? 3 : ageCurve.growth > 0.9 ? 1 : ageCurve.growth < 0.6 ? -4 : -1;
-      const noise = (Math.abs((input.seed + num(player.id)) % 5) - 2);
-      const delta = clamp(baseGrowth + noise + Math.round(staffBonus), -6, 5);
+      // Seeded per (seed, player id, attribute): string ids no longer collapse
+      // to one league-wide noise value, and attributes no longer move in lockstep.
+      const noise = (hashString32(`${input.seed}:${String(player.id)}:${key}`) % 5) - 2;
+      let delta = clamp(baseGrowth + noise + Math.round(staffBonus), -6, 5);
+      if (delta > 0) {
+        delta = Math.min(delta, Math.max(0, SEASON_ATTRIBUTE_GAIN_CAP - num(seasonGains[key])));
+      }
 
       if (delta !== 0) {
         nextAttributes[key] = clamp(num(nextAttributes[key]) + delta, 25, 99);

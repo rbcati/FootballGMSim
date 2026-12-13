@@ -134,8 +134,9 @@ export default function Draft({ league, actions, onNavigate = null, busy = false
         </div>
       )}
 
-      {/* Draft board: draft in progress */}
-      {!isLoading && draftState && !draftState.isDraftComplete && (
+      {/* Draft board: draft in progress. Once loaded it stays mounted through
+          background refreshes so Auto-Pick, search, sort and board order survive. */}
+      {draftState && !draftState.isDraftComplete && (
         <ProspectTable
           draftState={enrichedDraftState}
           userTeamId={draftView.userTeamId}

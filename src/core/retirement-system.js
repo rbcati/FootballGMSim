@@ -13,6 +13,7 @@
  *    - RB age 30+: 10% base, +12% per year over 30
  *    - All others age 34+: 20% base, +15% per year over 34
  *    - Physical regression (OVR dropped 5+ in a season) adds +10%
+ *      (only from age 30, or 28 for RBs)
  *    - Cap at 90% to leave a sliver of veterans hanging on
  *
  * No DOM / Window dependencies — pure JS, safe for Web Workers.
@@ -89,8 +90,11 @@ export function evaluateRetirements(players) {
         retireChance = 0.20 + (age - 34) * 0.15;
       }
 
-      // Physical regression accelerates retirement
-      if (progressionDelta <= -5) {
+      // Physical regression accelerates retirement — but only for players
+      // already in the retirement age window (RB 28+, everyone else 30+). A
+      // young player's one-season dip is never a reason to retire.
+      const regressionRetireAge = player.pos === 'RB' ? 28 : 30;
+      if (progressionDelta <= -5 && age >= regressionRetireAge) {
         retireChance += 0.10;
       }
 
