@@ -7,6 +7,7 @@
  */
 
 import { isPostseasonGame } from '../core/championshipInference.js';
+import { seedConferencePlayoffField } from '../core/playoffs/playoffSeeding.js';
 
 const REGULAR_SEASON_LAST_WEEK = 18;
 
@@ -266,16 +267,13 @@ export function prepareStandingsView(state) {
     .map(([conf, list]) => ({ conf, teams: [...list].sort(byRecord) }))
     .sort((a, b) => a.conf - b.conf);
 
-  // Playoff picture: division winners seeded first, then best remaining (wild cards).
+  // Playoff picture uses the same field as generatePlayoffWeek19 (win percentage,
+  // then point differential, division winners first). Division and conference
+  // tables above keep the full NFL tiebreaker chain.
   const playoffPicture = conferences.map(({ conf, teams: confTeams }) => {
-    const confDivisions = divisions.filter((d) => Number(d.conf) === Number(conf));
-    const divisionWinners = confDivisions
-      .map((d) => d.teams[0])
-      .filter(Boolean)
-      .sort(byRecord);
-    const winnerIds = new Set(divisionWinners.map((t) => t.id));
-    const wildCards = confTeams.filter((t) => !winnerIds.has(t.id)).sort(byRecord);
-    const seeds = [...divisionWinners, ...wildCards].slice(0, 7).map((team, i) => ({
+    const seeded = seedConferencePlayoffField(confTeams);
+    const winnerIds = new Set(seeded.divisionWinners.map((team) => team.id));
+    const seeds = seeded.seeds.map((team, i) => ({
       seed: i + 1,
       ...team,
       clinchedDivision: winnerIds.has(team.id),

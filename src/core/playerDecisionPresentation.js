@@ -1,5 +1,6 @@
 import { derivePlayerArchetype, getPositionGroup } from './playerEvaluation.js';
 import { evaluateReSigningPriority } from './retention/reSigning.js';
+import { describeRookieLockout, getDisplayedRookieLockout } from './contracts/rookieContractRules.js';
 
 const numberOrNull = (value) => {
   if (value == null) return null;
@@ -126,19 +127,25 @@ function development(player) {
   return { label: delta >= 2 ? 'Rising' : delta <= -2 ? 'Declining' : 'Stable', detail, available: true };
 }
 
-function contractSummary(player, priority) {
+function contractSummary(player, priority, lockout) {
   const contract = player?.contract;
   if (!contract) return { label: 'No contract data', available: false };
   const yearsRemaining = numberOrNull(contract.yearsRemaining ?? contract.yearsLeft ?? contract.years);
   const salary = numberOrNull(contract.capHit ?? contract.baseAnnual ?? contract.salary ?? contract.annualSalary);
   const guaranteed = numberOrNull(contract.guaranteedMoney ?? contract.guaranteed);
   let label = yearsRemaining != null && yearsRemaining <= 1 ? 'Rental / expiring' : 'Under contract';
-  if (priority?.recommendation === 'cornerstone_priority' || priority?.recommendation === 'extension_candidate') label = 'Extension priority';
+  if (lockout?.locked && (priority?.recommendation === 'cornerstone_priority' || priority?.recommendation === 'extension_candidate')) {
+    label = lockout.message ?? describeRookieLockout(lockout.detail, player?.name ?? 'This player');
+  } else if (priority?.recommendation === 'cornerstone_priority' || priority?.recommendation === 'extension_candidate') label = 'Extension priority';
   else if (priority?.recommendation === 'replaceable_depth' && salary != null) label = 'Review role and cost';
   return { label, yearsRemaining, capHit: salary, guaranteed, available: true, tagged: Boolean(contract.tag || player?.isTagged) };
 }
 
-function recommendation(priority, role, statusKey, player, health) {
+function recommendation(priority, role, statusKey, player, health, lockout) {
+  if (lockout?.locked && ['active_roster', 'injured_reserve'].includes(statusKey)) {
+    const sentence = lockout.message ?? describeRookieLockout(lockout.detail, player?.name ?? 'This player');
+    return { action: sentence, reasons: [sentence].filter(Boolean), source: 'Rookie lockout' };
+  }
   if (!priority || !['active_roster', 'injured_reserve'].includes(statusKey)) return null;
   if (!health.available) return { action: 'Monitor injury recovery', reasons: [health.detail ?? health.label, `${role} role`].filter(Boolean) };
   const map = {
@@ -166,9 +173,10 @@ export function buildPlayerDecisionPresentation({ player, team = null, league = 
   const canEvaluateRetention = Boolean(team && (leaguePlayers || teamRoster) && ['active_roster', 'injured_reserve'].includes(statusKey));
   const retentionLeague = leaguePlayers ? league : { ...league, players: teamRoster };
   const priority = canEvaluateRetention ? evaluateReSigningPriority(player, team, retentionLeague) : null;
+  const lockout = getDisplayedRookieLockout(player, league?.phase);
   const perf = performance(player, normalizePlayerDecisionSeasonStats(seasonStats ?? player?.seasonStats ?? player?.stats ?? null));
   const dev = development(player);
-  const contract = contractSummary(player, priority);
+  const contract = contractSummary(player, priority, lockout);
   const archetype = player?.archetype ?? (hasArchetypeEvidence(player) ? derivePlayerArchetype(player).archetype : null);
   const replacement = priority ? { label: titleCase(priority.replacementDifficulty), source: 'Re-signing priority' } : null;
   const rosterValue = priority ? { label: ({ core_starter: 'Core', starter: 'High', rotation: 'Moderate', depth: 'Depth' })[priority.roleImportance] ?? 'Moderate', source: 'Re-signing role importance' } : null;
@@ -189,7 +197,7 @@ export function buildPlayerDecisionPresentation({ player, team = null, league = 
     rosterValue,
     replacement,
     retention,
-    recommendation: recommendation(priority, roleLabel, statusKey, player, health),
+    recommendation: recommendation(priority, roleLabel, statusKey, player, health, lockout),
     context: { morale: player?.morale ?? null, awards: Array.isArray(player?.awards) ? player.awards.length : null },
   };
   result.availableData = Object.entries(result).filter(([, value]) => value != null).map(([key]) => key);

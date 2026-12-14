@@ -28,6 +28,7 @@ import { Chart as ChartJS, CategoryScale, LinearScale, PointElement, LineElement
 import { PERSONALITY_TOOLTIPS } from '../../core/development/personalitySystem.js';
 import { buildPlayerProfileAnalysis } from "../../core/playerProfileAnalysis.js";
 import { buildPlayerDecisionPresentation, normalizePlayerDecisionSeasonStats } from "../../core/playerDecisionPresentation.js";
+import { getPlayerRookieLockout } from "../utils/rookieLockoutView.js";
 import PlayerDecisionCard from "./PlayerDecisionCard.jsx";
 import { resolvePlayerForProfile } from "../utils/playerProfileResolver.js";
 import { buildDevelopmentNotes, classifyDevelopmentTrend, getPlayerReadiness, getSchemeFitSignal, getAgeCurveContext, getDevelopmentSnapshot, getDevelopmentDrivers } from '../utils/playerDevelopmentSignals.js';
@@ -732,6 +733,7 @@ export default function PlayerProfile({
   const player = fetchedPlayer ?? resolvedProfile.player;
   const effectivePlayer = player;
   const playerView = effectivePlayer;
+  const rookieLock = getPlayerRookieLockout(effectivePlayer, league?.phase ?? data?.meta?.phase);
   const recordBookLines = useMemo(
     () => buildPlayerRecordContext(recordBook, effectivePlayer ?? { id: playerId }),
     [recordBook, effectivePlayer, playerId],
@@ -2057,7 +2059,7 @@ export default function PlayerProfile({
               ) : null}
               <div style={{ marginTop: 8, display: "flex", gap: 6, flexWrap: "wrap" }}>
                 <Button size="sm" variant="outline" onClick={() => onNavigate?.("Roster")}>Review depth role</Button>
-                <Button size="sm" variant="outline" onClick={() => onNavigate?.("Contract Center")}>Review extension decision</Button>
+                {rookieLock.locked ? null : <Button size="sm" variant="outline" onClick={() => onNavigate?.("Contract Center")}>Review extension decision</Button>}
                 <Button size="sm" variant="outline" onClick={() => onNavigate?.("Trade Center")}>Check trade value</Button>
               </div>
             </section>
@@ -2134,8 +2136,8 @@ export default function PlayerProfile({
                   );
                 })()}
 
-                {/* Extension button */}
-                {playerView.status === "active" && player.contract?.years === 1 && (
+                {/* Extension button. A locked rookie contract cannot be extended. */}
+                {playerView.status === "active" && player.contract?.years === 1 && !rookieLock.locked && (
                   <div style={{ marginTop: "var(--space-3)" }}>
                     <Button
                       className="btn"
@@ -2166,7 +2168,7 @@ export default function PlayerProfile({
                       ))}
                     </select>
                     <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                      {CONTRACT_PLAN_FLAGS.map((flag) => (
+                      {CONTRACT_PLAN_FLAGS.filter((flag) => !(rookieLock.locked && flag === 'shortlist_extension')).map((flag) => (
                         <Button key={flag} size="sm" variant="outline" onClick={() => updateManagement({ contractPlan: toggleContractPlan(player, flag) })} style={{ opacity: management.contractPlan.includes(flag) ? 1 : 0.7 }}>
                           {management.contractPlan.includes(flag) ? '✓ ' : ''}{CONTRACT_PLAN_LABELS[flag]}
                         </Button>
@@ -2246,6 +2248,13 @@ export default function PlayerProfile({
                 const leagueCtx = { players: [], week: 1, phase: '' };
                 const priority = evaluateReSigningPriority(player, userTeam, leagueCtx);
                 const plan = summarizeRetentionPlan(player, { team: userTeam, league: leagueCtx, priority });
+                if (rookieLock.locked) {
+                  return (
+                    <div data-testid="player-profile-rookie-lockout" style={{ fontSize: "var(--text-sm)", fontWeight: 700 }}>
+                      {rookieLock.message}
+                    </div>
+                  );
+                }
                 return (
                   <>
                     <div style={{ display: "grid", gap: "var(--space-2)", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))" }}>

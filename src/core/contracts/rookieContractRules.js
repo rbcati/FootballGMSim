@@ -118,6 +118,26 @@ export function describeRookieLockout(detail, playerName = 'This player') {
 }
 
 /**
+ * Lockout the profile and contract surfaces should show.
+ * An attached `contract.rookieLockout` is used only when it was computed for
+ * the phase being rendered (`viewPhase`); otherwise the detail is computed
+ * from the contract and `phase`, the same way the worker does.
+ *
+ * @returns {{ locked: boolean, detail: object, message: string|null }}
+ */
+export function getDisplayedRookieLockout(player, phase) {
+  const attached = player?.contract?.rookieLockout;
+  const detail = attached && typeof attached.locked === 'boolean' && attached.viewPhase === phase
+    ? attached
+    : getRookieLockoutDetail(player, { phase });
+  return {
+    locked: !!detail.locked,
+    detail,
+    message: describeRookieLockout(detail, player?.name ?? 'This player'),
+  };
+}
+
+/**
  * Rookie-lockout view for UI and worker surfaces.
  *
  * `canExtend` and `canRestructure` only mean "not blocked by the rookie

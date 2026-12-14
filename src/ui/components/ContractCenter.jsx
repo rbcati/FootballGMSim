@@ -119,7 +119,7 @@ function PlayerRow({ row, onOpenTalks, onTag, phase }) {
   const salary = Number(contract.annualSalary ?? 0);
 
   return (
-    <div style={{ borderBottom: '1px solid var(--hairline)', padding: '10px 0', display: 'grid', gap: 6 }}>
+    <div data-testid={`contract-center-row-${player.id}`} style={{ borderBottom: '1px solid var(--hairline)', padding: '10px 0', display: 'grid', gap: 6 }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', gap: 10, alignItems: 'center' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           <FaceAvatar face={player?.face} seed={player?.id ?? player?.name} size={28} />
@@ -128,19 +128,22 @@ function PlayerRow({ row, onOpenTalks, onTag, phase }) {
             <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>Age {player.age} · OVR {player.ovr} · {money(contract.annualSalary)} · {yearsLeft}y left</div>
           </div>
         </div>
-        <ContractStatusChip label={prettify(priority.recommendation)} tone={toneForRecommendation(priority.recommendation)} />
+        <ContractStatusChip
+          label={rookieLock.locked ? 'Rookie lockout' : prettify(priority.recommendation)}
+          tone={rookieLock.locked ? 'warning' : toneForRecommendation(priority.recommendation)}
+        />
       </div>
 
       <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
         {priority.expiring ? <ContractStatusChip label="Expiring soon" tone="warning" /> : null}
         {salary >= 18 ? <ContractStatusChip label="Expensive" tone="danger" /> : <ContractStatusChip label="Affordable" tone="ok" />}
-        {['cornerstone_priority', 'strong_keep', 'extension_candidate'].includes(priority.recommendation) ? <ContractStatusChip label="Extension candidate" tone="ok" /> : null}
+        {!rookieLock.locked && ['cornerstone_priority', 'strong_keep', 'extension_candidate'].includes(priority.recommendation) ? <ContractStatusChip label="Extension candidate" tone="ok" /> : null}
         {['let_walk', 'move_on'].includes(priority.recommendation) ? <ContractStatusChip label="Cut candidate" tone="danger" /> : null}
         {Number(plan?.risk?.deadCapImpact ?? 0) > 0 ? <ContractStatusChip label={`Dead cap risk ${money(plan.risk.deadCapImpact)}`} tone="warning" /> : null}
       </div>
 
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, fontSize: 11, color: 'var(--text-subtle)' }}>
-        <span>{summarizeRetentionRecommendation(priority.recommendation)}</span>
+        <span>{rookieLock.locked ? rookieLock.message : summarizeRetentionRecommendation(priority.recommendation)}</span>
         <span>·</span>
         <span>{summarizeNegotiationStance({ negotiationStance: negotiation.negotiationStance })}</span>
       </div>
@@ -161,7 +164,7 @@ function PlayerRow({ row, onOpenTalks, onTag, phase }) {
           </span>
         ) : null}
         {priority.expiring ? <Button size="sm" variant="outline" onClick={() => onTag(player)}>Use franchise tag</Button> : null}
-        {plan?.risk?.summary ? <span style={{ marginLeft: 'auto', fontSize: 10, color: 'var(--text-muted)' }}>{plan.risk.summary}</span> : null}
+        {!rookieLock.locked && plan?.risk?.summary ? <span style={{ marginLeft: 'auto', fontSize: 10, color: 'var(--text-muted)' }}>{plan.risk.summary}</span> : null}
       </div>
     </div>
   );

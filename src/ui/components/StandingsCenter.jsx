@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { HeroCard, ScreenHeader, SectionCard, SectionHeader, StatusChip, EmptyState } from "./ScreenSystem.jsx";
 import { formatMoneyM } from "../utils/numberFormatting.js";
+import { seedConferencePlayoffField } from "../../core/playoffs/playoffSeeding.js";
 
 const DEFAULT_CONFS = ["AFC", "NFC"];
 const DEFAULT_DIVS = ["East", "North", "South", "West"];
@@ -59,22 +60,11 @@ function compareStandingRows(a, b) {
 
 export function getConferenceRankings(teams, confVal) {
   const ci = typeof confVal === "string" ? (confVal === "AFC" ? 0 : 1) : confVal;
-  const confTeams = teams
-    .filter((team) => confIdx(team.conf) === ci)
-    .sort(compareStandingRows);
-
-  const divMap = {};
-  confTeams.forEach((team) => {
-    const division = divIdx(team.div);
-    if (!divMap[division] || parseFloat(winPct(team.wins, team.losses, team.ties)) > parseFloat(winPct(divMap[division].wins, divMap[division].losses, divMap[division].ties))) {
-      divMap[division] = team;
-    }
-  });
-  const divWinners = new Set(Object.values(divMap).map((team) => team.id));
-  const divWinnerList = Object.values(divMap).sort((a, b) => parseFloat(winPct(b.wins, b.losses, b.ties)) - parseFloat(winPct(a.wins, a.losses, a.ties)));
-  const wildcards = confTeams.filter((team) => !divWinners.has(team.id));
-
-  return { divWinnerList, wildcards, divWinners };
+  const confTeams = (Array.isArray(teams) ? teams : []).filter((team) => confIdx(team.conf) === ci);
+  // Same 7-seed field generatePlayoffWeek19 writes onto the bracket.
+  const seeded = seedConferencePlayoffField(confTeams);
+  const divWinners = new Set(seeded.divisionWinners.map((team) => team.id));
+  return { divWinnerList: seeded.divisionWinners, wildcards: seeded.wildCards, divWinners };
 }
 
 function TeamLogo({ abbr, isUser = false }) {

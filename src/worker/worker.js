@@ -115,6 +115,8 @@ import { getTeamContextForNegotiation } from '../core/teamContext/negotiationCon
 import { evaluateContractOffer } from '../core/contracts/negotiation.js';
 import { planContractExpiry, RECOMMITTED_DECISIONS } from '../core/contracts/contractExpiry.js';
 import { buildNextPlayoffRound, resolveSuperBowlResult, PlayoffBracketError, PLAYOFF_WEEKS } from '../core/playoffs/playoffBracket.js';
+import { seedConferencePlayoffField } from '../core/playoffs/playoffSeeding.js';
+import { leaderTeamAbbr } from '../core/leaders/leaderTeamAbbr.js';
 import {
   hydratePlayerAgent,
   evaluateAgentNegotiation,
@@ -3467,43 +3469,10 @@ function generatePlayoffWeek19() {
   // playoffSeeds[confId] = [{ teamId, seed, conf }, ...]  (index 0 = #1 seed)
   const playoffSeeds = {};
 
-  // Win% with ties counted as half a win, matching the standings view.
-  const winPct = (t) => {
-    const w = t.wins ?? 0, l = t.losses ?? 0, ti = t.ties ?? 0;
-    const g = w + l + ti;
-    return g > 0 ? (w + 0.5 * ti) / g : 0;
-  };
-  // Sort by record, tiebroken by point differential.
-  const byRecord = (a, b) => {
-    const pDiff = winPct(b) - winPct(a);
-    if (Math.abs(pDiff) > 1e-9) return pDiff > 0 ? 1 : -1;
-    const diffA = (a.ptsFor ?? 0) - (a.ptsAgainst ?? 0);
-    const diffB = (b.ptsFor ?? 0) - (b.ptsAgainst ?? 0);
-    return diffB - diffA;
-  };
-
+  // Same seeder the Playoff Picture uses: division winners, then wild cards,
+  // ranked by win percentage then point differential.
   const rankConf = (confId) => {
-    const confTeams = teams.filter(t => t.conf === confId);
-
-    // NFL rule: every division winner is seeded ahead of every wild card.
-    // Take the best team in each division as that division's champion, rank the
-    // champions among themselves for the top seeds, then fill the remaining
-    // seeds with the best non-division-winners (wild cards).
-    const divisions = [...new Set(confTeams.map(t => t.div))];
-    const divisionWinners = divisions
-      .map(div => confTeams.filter(t => t.div === div).sort(byRecord)[0])
-      .filter(Boolean)
-      .sort(byRecord);
-    const winnerIds = new Set(divisionWinners.map(t => t.id));
-
-    const wildCards = confTeams
-      .filter(t => !winnerIds.has(t.id))
-      .sort(byRecord)
-      .slice(0, Math.max(0, SEEDS - divisionWinners.length));
-
-    const ranked = [...divisionWinners, ...wildCards].slice(0, SEEDS);
-
-    // Store seeds so advancePlayoffBracket can look them up later
+    const ranked = seedConferencePlayoffField(teams.filter(t => t.conf === confId), SEEDS).seeds;
     playoffSeeds[confId] = ranked.map((t, i) => ({ teamId: t.id, seed: i + 1, conf: confId }));
     return ranked;
   };
@@ -9363,7 +9332,7 @@ function getExtensionDemand(player, meta) {
   return { ...extensionDemandMemo.get(key) };
 }
 
-function evaluateExtensionTerms({ player, team, resolvedTeamId, contract, meta }) {
+export function evaluateExtensionTerms({ player, team, resolvedTeamId, contract, meta }) {
   const requested = getExtensionDemand(player, meta);
   const offeredAnnual = Number(contract?.baseAnnual ?? 0);
   const offeredYears = Number(contract?.yearsTotal ?? contract?.years ?? 0);
@@ -16198,16 +16167,22 @@ async function handleGetLeagueLeaders({ mode = 'season' }, id) {
     ? (phase === 'regular' ? 'current_regular_season' : 'last_completed_regular_season')
     : mode;
 
+  // Same id→abbreviation map as GET_DASHBOARD_LEADERS. teamId 0 is a real team.
+  const allTeamsByIdRef = cache.getAllTeams();
+  const teamAbbrById = {};
+  allTeamsByIdRef.forEach((t) => { teamAbbrById[t.id] = t.abbr; });
+  const withTeamAbbr = (row) => ({
+    ...row,
+    teamAbbr: leaderTeamAbbr(teamAbbrById, row.teamId),
+  });
+
   // Helper: build display-ready top-N list for a stat key
   const topN = (entries, key, n = 10) => {
-    const playerMap = {};
-    allTeamsByIdRef.forEach(t => { playerMap[t.id] = t.abbr; });
-
     return entries
       .filter(e => (e.totals?.[key] || 0) > 0)
       .sort((a, b) => (b.totals[key] || 0) - (a.totals[key] || 0))
       .slice(0, n)
-      .map(e => ({
+      .map(e => withTeamAbbr({
         playerId: e.playerId,
         name:     e.name     || `Player ${e.playerId}`,
         pos:      e.pos      || '?',
@@ -16222,8 +16197,6 @@ async function handleGetLeagueLeaders({ mode = 'season' }, id) {
 
   // Computed-stat helpers
   const passerRating = (totals) => (totals.passAtt || 0) > 0 ? calculateCanonicalPasserRating(totals) : 0;
-
-  const allTeamsByIdRef = cache.getAllTeams();
 
   let entries = [];
 
@@ -16335,7 +16308,7 @@ async function handleGetLeagueLeaders({ mode = 'season' }, id) {
       .map(e => ({ ...e, _rate: rateFn(e.totals) }))
       .sort((a, b) => b._rate - a._rate)
       .slice(0, n)
-      .map(({ _rate, ...rest }) => ({ ...rest, value: _rate }));
+      .map(({ _rate, ...rest }) => withTeamAbbr({ ...rest, value: _rate }));
 
   const qbs = entries.filter(e => e.pos === 'QB');
   const rbs = entries.filter(e => e.pos === 'RB' || Number(e.totals?.rushAtt) > 0);
