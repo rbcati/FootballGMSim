@@ -216,6 +216,54 @@ function depthUsageMultiplier(player: SimPlayerRef, relevantRows: readonly strin
   return 1;
 }
 
+/**
+ * Touch-share tables by depth slot (relative weights; index 0 = depth 1).
+ * NFL usage concentrates touches on the chart's starters: a lead back takes
+ * roughly 60% of team carries with a meaningful RB2 rotation, and the WR1 sees
+ * roughly 30% of targets while WR2, TE1 and RB checkdowns stay involved.
+ * Players beyond the listed slots inherit the last slot's weight; a row with no
+ * authoritative chart at all (old saves) falls back to the flat UNCHARTED weight
+ * so no starter boost is invented from payload order.
+ */
+const RUSH_SHARE_BY_SLOT: Readonly<Record<string, readonly number[]>> = Object.freeze({
+  RB: [62, 22, 5, 1],
+  WR: [1.5, 1, 0.5, 0.3],
+  QB: [0],
+});
+const RUSH_SHARE_UNCHARTED: Readonly<Record<string, number>> = Object.freeze({ RB: 10, WR: 0.5, QB: 0 });
+const TARGET_SHARE_BY_SLOT: Readonly<Record<string, readonly number[]>> = Object.freeze({
+  WR: [33, 20, 12, 3, 1.5, 1],
+  TE: [16, 4, 1],
+  RB: [10, 4, 1.5, 0.5],
+});
+const TARGET_SHARE_UNCHARTED: Readonly<Record<string, number>> = Object.freeze({ WR: 6, TE: 5, RB: 3 });
+/** QB1 designed-run / scramble share of team carries (kneels are credited separately). */
+const QB1_DESIGNED_CARRY_SHARE = 0.09;
+
+/**
+ * Relative touch weight per player from depth slot and a mild rating modifier
+ * (a 90 OVR backup gains ~25% weight, never a starter's full share).
+ */
+function depthShareWeights(
+  players: SimPlayerRef[],
+  relevantRows: readonly string[],
+  cache: SimWorkloadCache,
+  slotTable: Readonly<Record<string, readonly number[]>>,
+  unchartedTable: Readonly<Record<string, number>>,
+  rating: (p: SimPlayerRef) => number,
+): number[] {
+  const rows = players.map((p) => resolveSimWorkloadRow(p, relevantRows, cache)?.key ?? '');
+  const orders = players.map((p) => resolveSimDepthOrder(p, relevantRows, cache));
+  const chartedRows = new Set(rows.filter((_row, i) => orders[i] !== 9999));
+  return players.map((p, i) => {
+    const slots = slotTable[rows[i]] ?? [0];
+    const slotWeight = orders[i] !== 9999
+      ? slots[Math.min(orders[i], slots.length) - 1]
+      : chartedRows.has(rows[i]) ? slots[slots.length - 1] : (unchartedTable[rows[i]] ?? 0);
+    return Math.max(0, slotWeight * clamp(rating(p) / 70, 0.75, 1.3));
+  });
+}
+
 function compareSimPlayersByDepth(relevantRows: readonly string[], cache: SimWorkloadCache) {
   return (a: SimPlayerRef, b: SimPlayerRef): number => {
     const aOrder = resolveSimDepthOrder(a, relevantRows, cache);
@@ -467,15 +515,20 @@ export function simulateRichGame(payload: RichMatchupPayload): RichGameSummary {
     const runners = simWorkloadPool(players, RUSHING_WORKLOAD_ROWS, workloadCache, workloadPoolCache).slice().sort(compareSimPlayersByDepth(RUSHING_WORKLOAD_ROWS, workloadCache));
     const receivers = simWorkloadPool(players, RECEIVING_WORKLOAD_ROWS, workloadCache, workloadPoolCache);
     if (!qbs.length || !runners.length || !receivers.length) throw new Error(`Stat attribution ${payload.gameId}/${side}: missing eligible QB, rusher, or receiver`);
-    const baseWeights = runners.map((p, idx) => {
-      const role = resolveSimWorkloadRow(p, RUSHING_WORKLOAD_ROWS, workloadCache)?.key;
-      return Math.max(0, ((role === 'RB' ? 3 : role === 'WR' ? 1.2 : 0.8) + (p.ovr ?? 70) / 60 - idx * 0.2)
-        * depthUsageMultiplier(p, RUSHING_WORKLOAD_ROWS, workloadCache));
-    });
-    const total = baseWeights.reduce((sum, w) => sum + w, 0);
-    // Preserve the previous 9% primary-QB carry share plus weighted remainder.
-    const runnerWeights = baseWeights.map((w, i) => 0.91 * w / total + (runners[i].id === qbs[0].id ? 0.09 : 0));
-    return { qb: qbs[0], runners, runnerWeights };
+    // Depth-slot carry shares: RB1 leads, RB2 rotates, WR jet/sweep touches are rare.
+    const baseWeights = depthShareWeights(runners, RUSHING_WORKLOAD_ROWS, workloadCache, RUSH_SHARE_BY_SLOT, RUSH_SHARE_UNCHARTED,
+      (p) => p.ovr ?? 70).map((w, i) => (runners[i].id === qbs[0].id ? 0 : w));
+    const rawTotal = baseWeights.reduce((sum, w) => sum + w, 0);
+    const restWeights = rawTotal > 0 ? baseWeights : runners.map((p) => (p.id === qbs[0].id ? 0 : 1));
+    const total = restWeights.reduce((sum, w) => sum + w, 0);
+    // QB1 keeps the 9% designed-carry share; the remainder follows the chart.
+    const runnerWeights = total > 0
+      ? restWeights.map((w, i) => (1 - QB1_DESIGNED_CARRY_SHARE) * w / total + (runners[i].id === qbs[0].id ? QB1_DESIGNED_CARRY_SHARE : 0))
+      : runners.map((p) => (p.id === qbs[0].id ? 1 : 0));
+    // Depth-slot target shares: WR1 ~30%, with WR2, TE1 and RB checkdowns viable.
+    const receiverWeights = depthShareWeights(receivers, RECEIVING_WORKLOAD_ROWS, workloadCache, TARGET_SHARE_BY_SLOT, TARGET_SHARE_UNCHARTED,
+      (p) => applyMoraleToEffectiveOvr(p.ovr ?? 70, p));
+    return { qb: qbs[0], runners, runnerWeights, receivers, receiverWeights };
   };
   const units = { home: personnel(homePlayers, 'home'), away: personnel(awayPlayers, 'away') };
 
@@ -666,14 +719,13 @@ export function simulateRichGame(payload: RichMatchupPayload): RichGameSummary {
     const playType = getPlayType(state, rng, offensePrep);
     const offensePlayers = state.possession === 'home' ? homePlayers : awayPlayers;
     const defensePlayers = state.possession === 'home' ? awayPlayers : homePlayers;
-    const targetRows = RECEIVING_WORKLOAD_ROWS;
     const defenderRows = COVERAGE_WORKLOAD_ROWS;
     const blockerRows = BLOCKING_WORKLOAD_ROWS;
     const passRusherRows = PASS_RUSH_WORKLOAD_ROWS;
-    const target = playType === 'pass' ? pickWeightedPlayer(simWorkloadPool(offensePlayers, targetRows, workloadCache, workloadPoolCache), rng, (player) => {
-      const rowKey = resolveSimWorkloadRow(player, targetRows, workloadCache)?.key;
-      return applyMoraleToEffectiveOvr(player.ovr ?? 70, player) + (rowKey === 'WR' ? 12 : rowKey === 'TE' ? 8 : 5);
-    }, targetRows, workloadCache) : null;
+    const offenseUnit = units[state.possession];
+    const target = playType === 'pass'
+      ? offenseUnit.receivers[chooseWeightedIndex(offenseUnit.receiverWeights, rng)] ?? offenseUnit.receivers[0] ?? null
+      : null;
     const defender = playType === 'pass' ? pickWeightedPlayer(simWorkloadPool(defensePlayers, defenderRows, workloadCache, workloadPoolCache), rng, (player) => applyMoraleToEffectiveOvr(player.ovr ?? 70, player) + (resolveSimWorkloadRow(player, defenderRows, workloadCache)?.key === 'CB' ? 10 : 6), defenderRows, workloadCache) : null;
     const blocker = pickWeightedPlayer(simWorkloadPool(offensePlayers, blockerRows, workloadCache, workloadPoolCache), rng, (player) => applyMoraleToEffectiveOvr(player.ovr ?? 70, player) + (resolveSimWorkloadRow(player, blockerRows, workloadCache)?.key === 'QB' ? -10 : 0), blockerRows, workloadCache);
     const rusher = pickWeightedPlayer(simWorkloadPool(defensePlayers, passRusherRows, workloadCache, workloadPoolCache), rng, (player) => applyMoraleToEffectiveOvr(player.ovr ?? 70, player) + (resolveSimWorkloadRow(player, passRusherRows, workloadCache)?.key === 'EDGE' ? 12 : 6), passRusherRows, workloadCache);
