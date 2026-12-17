@@ -296,6 +296,11 @@ function normalizeScoreAfter(row = {}) {
   return home != null && away != null ? { home, away } : null;
 }
 
+// The rich engine stores a missed field goal as the compact 'MissedFG' code.
+function formatDriveResultLabel(result) {
+  return result === 'MissedFG' ? 'Missed FG' : result;
+}
+
 function normalizeDriveSummaryRows(payload = {}, teams = {}) {
   const rows = Array.isArray(payload?.driveSummary)
     ? payload.driveSummary
@@ -315,7 +320,7 @@ function normalizeDriveSummaryRows(payload = {}, teams = {}) {
         teamAbbr: row?.teamAbbr ?? row?.abbr ?? teamAbbrForSide(row?.team ?? row?.possession, teams) ?? row?.team ?? teamAbbrForId(teamId, teams),
         startClock: formatClockValue(pickFirst(row, ['startClock', 'startTime', 'start', 'startClockSec'])),
         endClock: formatClockValue(pickFirst(row, ['endClock', 'endTime', 'end', 'endClockSec'])),
-        result: pickFirst(row, ['result', 'endState', 'outcome']) ?? 'Drive',
+        result: formatDriveResultLabel(pickFirst(row, ['result', 'endState', 'outcome']) ?? 'Drive'),
         yards: pickFirst(row, ['yards', 'driveYards', 'netYards']),
         plays: pickFirst(row, ['plays', 'playCount', 'numPlays']),
         points: pickFirst(row, ['points', 'pointsScored']),

@@ -59,6 +59,8 @@ export function buildGameBookStory(vm) {
   const keyDrive = (vm?.driveSummaryRows ?? []).find((drive) => {
     const points = n(drive?.points);
     const result = String(drive?.result ?? "").toLowerCase();
+    // A missed field goal ('MissedFG' / 'Missed FG') is not a scoring drive.
+    if (/missed/.test(result)) return points != null && points > 0;
     return (points != null && points > 0) || /td|touchdown|fg|field goal|safety/.test(result);
   });
   if (keyDrive) bullets.push(formatDriveLine(keyDrive));

@@ -228,6 +228,7 @@ export function buildCanonicalEventsFromRichSummary(summary: GameSummary) {
   const resultType = (result: string) => {
     if (result === 'TD') return 'touchdown';
     if (result === 'FG') return 'field_goal';
+    if (result === 'MissedFG') return 'missed_field_goal';
     if (result === 'INT' || result === 'Fumble') return 'turnover';
     if (result === 'Downs') return 'failed_conversion';
     if (result === 'Punt') return 'punt';
@@ -244,6 +245,7 @@ export function buildCanonicalEventsFromRichSummary(summary: GameSummary) {
     const sideLabel = drive.team === 'home' ? 'Home' : 'Away';
     const resultLabel = drive.result === 'TD' ? 'touchdown'
       : drive.result === 'FG' ? 'field goal'
+        : drive.result === 'MissedFG' ? 'missed field goal'
         : drive.result === 'INT' ? 'interception'
           : drive.result === 'Fumble' ? 'fumble'
             : drive.result === 'Downs' ? 'turnover on downs'

@@ -8,8 +8,17 @@ import { archiveGameStats } from '../playerSeasonStatsArchive.js';
 import { decideLateGameSequence } from '../simulation/clockManager.js';
 import { applyMoraleToEffectiveOvr } from './moraleSimModifier.js';
 import { DEPTH_CHART_ROWS, getCanonicalScrimmageAssignment, isPlayerEligibleForDepthRow } from '../depthChart.js';
+import { decideRichFourthDown, fieldGoalDistance, fieldGoalMakeProbability, missedFieldGoalYardLine, resolvePuntPlacement } from './richFourthDown.ts';
 
-export type DriveResult = 'TD' | 'FG' | 'Punt' | 'INT' | 'Fumble' | 'Downs';
+/**
+ * Red-zone compression passed to matchupEngine (success odds only, scaled by
+ * depth inside the opponent 20; never yardage). PR I3 calibration: 0.30 was the
+ * approved floor and the single 0.35 check kept the untouched four-season
+ * engineSoak gate green, so 0.35 is locked.
+ */
+export const RICH_RED_ZONE_COMPRESSION = 0.35;
+
+export type DriveResult = 'TD' | 'FG' | 'MissedFG' | 'Punt' | 'INT' | 'Fumble' | 'Downs';
 
 export interface DriveSummaryItem {
   drive: number;
@@ -569,6 +578,8 @@ export function simulateRichGame(payload: RichMatchupPayload): RichGameSummary {
   };
 
   const quarterScores = { home: [0, 0, 0, 0], away: [0, 0, 0, 0] };
+  // The team that did not receive the opening kickoff receives the second half.
+  const openingPossession = state.possession;
   const digest: GameEventDigestItem[] = [];
   const reasonMap = new Map<string, number>();
   const homePrep = payload.homePrepMultipliers ?? NEUTRAL_PREP;
@@ -651,6 +662,15 @@ export function simulateRichGame(payload: RichMatchupPayload): RichGameSummary {
   // ending tied or being re-tied after the fact.
   const handlePeriodEnd = (): boolean => {
     if (state.quarter < 4) {
+      if (state.quarter === 2) {
+        // Halftime: the unfinished first-half drive simply ends (no fabricated
+        // driveSummary row); the other team receives at the 25.
+        state.possession = openingPossession === 'home' ? 'away' : 'home';
+        state.down = 1;
+        state.distance = 10;
+        state.yardLine = 25;
+        curDrive = { team: state.possession, plays: 0, yards: 0, seconds: 0 };
+      }
       state.quarter += 1;
       state.clockSec = 900;
       return false;
@@ -666,6 +686,29 @@ export function simulateRichGame(payload: RichMatchupPayload): RichGameSummary {
     return false;
   };
 
+  // Shared post-play bookkeeping for scrimmage snaps and pre-snap kicks.
+  // Returns true when the game is over.
+  const finishPlay = (prevLead: number): boolean => {
+    const nextLead = state.homeScore - state.awayScore;
+    if ((prevLead <= 0 && nextLead > 0) || (prevLead >= 0 && nextLead < 0)) {
+      pushDigest(digest, { quarter: state.quarter, clockSec: state.clockSec, team: 'neutral', type: 'lead_change', text: 'Lead changed hands.' }, state);
+    }
+
+    if (state.quarter === 4 && state.clockSec <= 120 && Math.abs(nextLead) <= 8 && Math.abs(prevLead - nextLead) >= 3) {
+      pushDigest(digest, { quarter: state.quarter, clockSec: state.clockSec, team: 'neutral', type: 'swing', text: 'Late-game swing tightened the finish.' }, state);
+    }
+
+    // Sudden-death overtime: OT periods start level, so the first lead wins.
+    if (state.quarter > 4 && state.homeScore !== state.awayScore) {
+      const otWinner = state.homeScore > state.awayScore ? 'home' : 'away';
+      otDecidedBy = 'score';
+      pushDigest(digest, { quarter: state.quarter, clockSec: state.clockSec, team: otWinner, type: 'overtime', text: `OT — ${otWinner === 'home' ? 'Home' : 'Away'} wins in overtime.` }, state);
+      return true;
+    }
+
+    return state.clockSec <= 0 && handlePeriodEnd();
+  };
+
   // Hard play-cap safety: regulation budget plus one period's worth per OT.
   const playCap = () => 184 + otPeriods * 46;
 
@@ -673,16 +716,6 @@ export function simulateRichGame(payload: RichMatchupPayload): RichGameSummary {
     const offenseLead = state.possession === 'home'
       ? state.homeScore - state.awayScore
       : state.awayScore - state.homeScore;
-    const late = decideLateGameSequence({
-      quarter: state.quarter,
-      clockSeconds: state.clockSec,
-      scoreDiff: offenseLead,
-      down: state.down,
-      distance: state.distance,
-      yardLine: state.yardLine,
-      timeouts: 3,
-    });
-
     // Victory-formation kneel: protecting a multi-score lead late, burn the clock.
     const kneel = offenseLead >= 3 && state.quarter >= 4 && state.clockSec < 60 && state.down === 1;
     if (kneel) {
@@ -705,6 +738,58 @@ export function simulateRichGame(payload: RichMatchupPayload): RichGameSummary {
 
     // No-huddle: trailing offense inside two minutes hurries to save clock.
     const noHuddle = offenseLead < 0 && state.quarter >= 4 && state.clockSec <= 120;
+
+    // Pre-snap 4th-down call: punts and field goals replace the snap (0 s kick clock).
+    if (state.down === 4) {
+      const fourthDownChoice = decideRichFourthDown({
+        quarter: state.quarter,
+        clockSec: state.clockSec,
+        scoreDiff: offenseLead,
+        distance: state.distance,
+        yardLine: state.yardLine,
+      });
+      if (fourthDownChoice !== 'go') {
+        const kickingTeam = state.possession;
+        const receivingTeam = kickingTeam === 'home' ? 'away' : 'home';
+        const kickingStats = stats[kickingTeam];
+        const receivingStats = stats[receivingTeam];
+        const kickingPlayers = kickingTeam === 'home' ? homePlayers : awayPlayers;
+        const prevLeadBeforeKick = state.homeScore - state.awayScore;
+        const lineOfScrimmage = state.yardLine;
+        let result: DriveResult;
+        if (fourthDownChoice === 'field_goal') {
+          kickingStats.fieldGoalsAttempted += 1;
+          const made = rng() <= fieldGoalMakeProbability(fieldGoalDistance(lineOfScrimmage));
+          if (made) {
+            kickingStats.fieldGoalsMade += 1;
+            if (kickingTeam === 'home') state.homeScore += 3;
+            else state.awayScore += 3;
+            quarterScores[kickingTeam][Math.max(0, state.quarter - 1)] += 3;
+            if (lineOfScrimmage >= 80) kickingStats.redZoneScores += 1;
+            pushDigest(digest, { quarter: state.quarter, clockSec: state.clockSec, team: kickingTeam, type: 'field_goal', text: `${kickingTeam === 'home' ? 'Home' : 'Away'} cashes in a field goal.` }, state);
+          }
+          state.yardLine = made ? 25 : missedFieldGoalYardLine(lineOfScrimmage);
+          result = made ? 'FG' : 'MissedFG';
+        } else {
+          const punter = kickingPlayers.find((p) => p.pos === 'P');
+          const punt = resolvePuntPlacement(lineOfScrimmage, punter?.ovr, rng);
+          kickingStats.punts += 1;
+          kickingStats.puntYards += punt.grossYards;
+          if (punt.returned) {
+            receivingStats.puntReturns += 1;
+            receivingStats.puntReturnYards += punt.returnYards;
+          }
+          state.yardLine = punt.receivingYardLine;
+          result = 'Punt';
+        }
+        state.possession = receivingTeam;
+        state.down = 1;
+        state.distance = 10;
+        closeDrive(result);
+        if (finishPlay(prevLeadBeforeKick)) break;
+        continue;
+      }
+    }
 
     const offense = state.possession === 'home' ? payload.homeOffense : payload.awayOffense;
     const defense = state.possession === 'home' ? payload.awayDefense : payload.homeDefense;
@@ -750,6 +835,7 @@ export function simulateRichGame(payload: RichMatchupPayload): RichGameSummary {
       pressureOpportunityDelta: defensePrep.blitzPressureDelta ?? 0,
       coverageExposureDelta: defensePrep.blitzCoverageExposureDelta ?? 0,
       explosiveRiskDelta: defensePrep.blitzExplosiveRiskDelta ?? 0,
+      redZoneCompression: RICH_RED_ZONE_COMPRESSION,
     }, rng);
 
     offenseStats.plays += 1;
@@ -866,52 +952,14 @@ export function simulateRichGame(payload: RichMatchupPayload): RichGameSummary {
       state.distance = 10;
       state.yardLine = 25;
       closeDrive('TD');
-    } else if (wasFourthDown && !result.success) {
-      const fieldGoalRange = result.nextYardLine >= 68;
-      // Honour the late-game playbook: 'go' = turnover on downs, 'field_goal'/'punt'
-      // force that choice; 'normal' falls back to the range-based heuristic.
-      const choice = late.fourthDownChoice;
-      const goForIt = choice === 'go';
-      const attemptFg = !goForIt && (choice === 'field_goal' || (choice === 'normal' && fieldGoalRange && rng() <= (result.nextYardLine >= 82 ? 0.92 : 0.7)));
-      if (attemptFg) {
-        offenseStats.fieldGoalsAttempted += 1;
-        const fgMade = fieldGoalRange ? rng() <= (result.nextYardLine >= 82 ? 0.95 : 0.75) : rng() <= 0.4;
-        if (fgMade) {
-          offenseStats.fieldGoalsMade += 1;
-          if (state.possession === 'home') {
-            state.homeScore += 3;
-            quarterScores.home[Math.max(0, priorQuarter - 1)] += 3;
-          } else {
-            state.awayScore += 3;
-            quarterScores.away[Math.max(0, priorQuarter - 1)] += 3;
-          }
-          if (wasRedZone) offenseStats.redZoneScores += 1;
-          pushDigest(digest, { quarter: state.quarter, clockSec: state.clockSec, team: state.possession, type: 'field_goal', text: `${state.possession === 'home' ? 'Home' : 'Away'} cashes in a field goal.` }, state);
-        }
-        state.possession = state.possession === 'home' ? 'away' : 'home';
-        state.down = 1;
-        state.distance = 10;
-        state.yardLine = 25;
-        closeDrive(fgMade ? 'FG' : 'Downs');
-      } else if (goForIt) {
-        state.possession = state.possession === 'home' ? 'away' : 'home';
-        state.down = 1;
-        state.distance = 10;
-        state.yardLine = clamp(100 - result.nextYardLine, 20, 90);
-        closeDrive('Downs');
-      } else {
-        offenseStats.punts += 1;
-        offenseStats.puntYards += Math.max(34, Math.round(40 + rng() * 18));
-        const returnStats = state.possession === 'home' ? stats.away : stats.home;
-        const puntReturned = rng() < 0.55 ? 1 : 0;
-        returnStats.puntReturns += puntReturned;
-        returnStats.puntReturnYards += puntReturned ? Math.max(0, Math.round(rng() * 18)) : 0;
-        state.possession = state.possession === 'home' ? 'away' : 'home';
-        state.down = 1;
-        state.distance = 10;
-        state.yardLine = clamp(100 - result.nextYardLine, 20, 90);
-        closeDrive('Punt');
-      }
+    } else if (wasFourthDown && !result.firstDown) {
+      // A snapped 4th down that falls short is a turnover on downs at the spot
+      // (never a repeated 4th down; kicks are decided before the snap).
+      state.possession = state.possession === 'home' ? 'away' : 'home';
+      state.down = 1;
+      state.distance = 10;
+      state.yardLine = clamp(100 - result.nextYardLine, 1, 99);
+      closeDrive('Downs');
     } else {
       state.down = result.nextDown;
       state.distance = result.nextDistance;
@@ -922,26 +970,7 @@ export function simulateRichGame(payload: RichMatchupPayload): RichGameSummary {
       offenseStats.redZoneTrips += 1;
     }
 
-    const nextLead = state.homeScore - state.awayScore;
-    if ((prevLead <= 0 && nextLead > 0) || (prevLead >= 0 && nextLead < 0)) {
-      pushDigest(digest, { quarter: state.quarter, clockSec: state.clockSec, team: 'neutral', type: 'lead_change', text: 'Lead changed hands.' }, state);
-    }
-
-    if (state.quarter === 4 && state.clockSec <= 120 && Math.abs(nextLead) <= 8 && Math.abs(prevLead - nextLead) >= 3) {
-      pushDigest(digest, { quarter: state.quarter, clockSec: state.clockSec, team: 'neutral', type: 'swing', text: 'Late-game swing tightened the finish.' }, state);
-    }
-
-    // Sudden-death overtime: OT periods start level, so the first lead wins.
-    if (state.quarter > 4 && state.homeScore !== state.awayScore) {
-      const otWinner = state.homeScore > state.awayScore ? 'home' : 'away';
-      otDecidedBy = 'score';
-      pushDigest(digest, { quarter: state.quarter, clockSec: state.clockSec, team: otWinner, type: 'overtime', text: `OT — ${otWinner === 'home' ? 'Home' : 'Away'} wins in overtime.` }, state);
-      break;
-    }
-
-    if (state.clockSec <= 0) {
-      if (handlePeriodEnd()) break;
-    }
+    if (finishPlay(prevLead)) break;
   }
 
   // Covers exits that never reach a Q4 clock expiry (play-cap safety valve);

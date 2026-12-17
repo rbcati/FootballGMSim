@@ -40,6 +40,19 @@ describe('buildBoxScoreViewModel', () => {
     expect(vm.detailWarning).toBe('Score-only archive: no detailed Game Book sections were recorded.');
   });
 
+  it('labels a rich-engine MissedFG drive as "Missed FG" and never as a scoring key drive', () => {
+    const vm = buildBoxScoreViewModel({
+      game: { played: true, homeId: 1, awayId: 2, homeScore: 0, awayScore: 3, driveSummary: [
+        { team: 'home', result: 'MissedFG', plays: 7, yards: 38 },
+        { team: 'away', result: 'Punt', plays: 3, yards: 4 },
+      ] },
+    });
+    expect(vm.driveSummaryRows.map((row) => row.result)).toEqual(['Missed FG', 'Punt']);
+    const story = buildGameBookStory(vm).join(' ');
+    expect(story).not.toContain('Missed FG');
+    expect(story).not.toContain('MissedFG');
+  });
+
   it('classifies final score plus drive summary as partial detail', () => {
     const vm = buildBoxScoreViewModel({
       game: { played: true, homeId: 1, awayId: 2, homeScore: 10, awayScore: 7, driveSummary: [{ teamId: 1, quarter: 4, result: 'FG', plays: 6, yards: 42, points: 3 }] },
