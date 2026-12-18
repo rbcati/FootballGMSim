@@ -216,7 +216,7 @@ describe('AiLogic.makeFreeAgencyOffers stale contract handling', () => {
     expect(updates).not.toContain(31);
   });
 
-  it('processFreeAgencyDay carries stale-contract offer into evaluation and signing path', async () => {
+  it('a stale-contract offer from makeFreeAgencyOffers is evaluated and signed by processFreeAgencyDay, which places no Day 1–5 bids itself', async () => {
     const releasedVeteran = {
       id: 21,
       name: 'Released Veteran QB',
@@ -250,22 +250,8 @@ describe('AiLogic.makeFreeAgencyOffers stale contract handling', () => {
       })),
     }));
 
-    const realMakeOffers = AiLogic.makeFreeAgencyOffers.bind(AiLogic);
-    const makeOffersSpy = vi
-      .spyOn(AiLogic, 'makeFreeAgencyOffers')
-      .mockImplementation((teamId, freeAgentsMap) => realMakeOffers(teamId, freeAgentsMap));
-    const evaluateSpy = vi.spyOn(AiLogic, 'evaluateOffers');
-
-    await AiLogic.processFreeAgencyDay(2);
-
-    // processFreeAgencyDay should build a shared freeAgentsMap and pass it to offer generation.
-    expect(makeOffersSpy).toHaveBeenCalledWith(
-      1,
-      expect.objectContaining({
-        QB: expect.arrayContaining([expect.objectContaining({ id: 21 })]),
-      }),
-    );
-    // Offer creation happened for stale-contract affordable demand.
+    // makeFreeAgencyOffers still builds the stale-contract offer when called…
+    await AiLogic.makeFreeAgencyOffers(1, { QB: [releasedVeteran] });
     expect(mockCache.updatePlayer).toHaveBeenCalledWith(
       21,
       expect.objectContaining({
@@ -278,7 +264,16 @@ describe('AiLogic.makeFreeAgencyOffers stale contract handling', () => {
         ]),
       }),
     );
-    // The later evaluation stage saw the generated offer.
+
+    // …but processFreeAgencyDay no longer calls it: injectAIFaBids (worker) is
+    // the only Day 1–5 AI bidder (PR G2).
+    const makeOffersSpy = vi.spyOn(AiLogic, 'makeFreeAgencyOffers');
+    const evaluateSpy = vi.spyOn(AiLogic, 'evaluateOffers');
+
+    await AiLogic.processFreeAgencyDay(2);
+
+    expect(makeOffersSpy).not.toHaveBeenCalled();
+    // The evaluation stage saw the standing offer.
     expect(evaluateSpy).toHaveBeenCalledWith(
       expect.objectContaining({
         id: 21,
@@ -532,7 +527,8 @@ describe('AiLogic.makeFreeAgencyOffers stale contract handling', () => {
       ovr: 77,
       age: 33,
       contract: { baseAnnual: 36, years: 1, yearsTotal: 1, signingBonus: 0 },
-      offers: [],
+      // A standing Day 1–5 bid (placed by injectAIFaBids in the worker).
+      offers: [{ teamId: 1, teamName: 'Signing Team', contract: { baseAnnual: 5.4, years: 1, yearsTotal: 1, signingBonus: 0 } }],
     };
     const team = { id: 1, name: 'Signing Team', capRoom: 15 };
     const userTeam = { id: 99, name: 'User Team', capRoom: 15 };

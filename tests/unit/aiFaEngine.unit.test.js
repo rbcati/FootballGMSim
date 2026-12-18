@@ -134,20 +134,16 @@ describe('computeAIOffer', () => {
     expect(years).toBe(1);
   });
 
-  it('caps amount at 35% of capSpace when ceiling is above the 85% floor', () => {
+  it('applies no cap-percentage ceiling (PR G2: the 35% ceiling is deleted)', () => {
     const team   = makeTeam();
     const player = makePlayer({ age: 28 });
-    // demand 10, capSpace 26 → ceil = 26*0.35 = 9.1, floor = 10*0.85 = 8.5
-    // raw = 10*1.05 = 10.5 → clamped to ceil 9.1 (ceil > floor, so ceil applies, raw > ceil)
+    // demand 10, capSpace 26: the old 35% ceiling (9.1) no longer applies;
+    // the bid is the full contender bid 10 × 1.05 = 10.5.
     const capSpace = 26;
     const demand   = 10;
     const { amount } = computeAIOffer(team, player, demand, { posture: 'contender', capSpace });
-    // amount must be at most the cap ceiling (with rounding tolerance)
-    expect(amount).toBeLessThanOrEqual(capSpace * 0.35 + 0.15);
-    // and at least the 85% floor
-    expect(amount).toBeGreaterThanOrEqual(demand * 0.85 - 0.001);
-    // and strictly below the raw bid (10.5) since cap ceiling clamped it
-    expect(amount).toBeLessThan(demand * 1.05 - 0.001);
+    expect(amount).toBe(10.5);
+    expect(amount).toBeGreaterThan(capSpace * 0.35);
   });
 
   it('floors amount at 85% of adjustedDemand', () => {
