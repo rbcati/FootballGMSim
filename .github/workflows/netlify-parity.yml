@@ -61,6 +61,13 @@ jobs:
         run: npm run durability:5 -- --collect-all --write-report --summary
 
       - name: Run 3-season dynasty identity/disposition/contract checks
+        # The in-memory test database grows every season, and this test also
+        # saves and reloads several times per season. It ran out of Node's
+        # default ~4 GB heap in season 3's offseason on the first nightly run
+        # (Dec 5). The runner has 16 GB of RAM, so give the forked test worker
+        # 8 GB. NODE_OPTIONS is inherited by Vitest's fork pool.
+        env:
+          NODE_OPTIONS: --max-old-space-size=8192
         run: npm run durability:dynasty3
 
   first-session-smoke:
