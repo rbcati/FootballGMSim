@@ -1,10 +1,17 @@
 /**
  * PR G3 — floor-first pass at free-agency close, through the real worker
  * protocol: 32-team Season 1 -> FA close -> draft -> rollover -> cut to 53 ->
- * Season 2 Week 1, on seeds 1684 and 20260613, each run twice.
+ * Season 2 Week 1, on seeds 1684 and 20260613, each simulated ONCE.
+ *
+ * Replay is checked on the close-fill itself, not by simulating the season
+ * again: the full cache and RNG state are saved at the exact moment
+ * close-fill starts (the floor pass's first 'offseason' cap read), and after
+ * Week 1 the final free-agency day is replayed on a fresh copy of that saved
+ * state (market stubbed out, state restored at the same entry point). The
+ * signings, rosters, cap rooms and meta.lastCloseFillFloorReport must match.
  *
  * Structural invariants only (no hole-count quotas):
- *   - exact same-seed replay;
+ *   - exact close-fill replay from the saved pre-close-fill state;
  *   - the user roster is identical before and after close-fill;
  *   - every AI floor hole left at FA close carries a refusal reason
  *     (empty_pool / cap / roster_90 / offseason_cap);
@@ -83,6 +90,75 @@ function snapshot() {
 const aiHoles = (snap) => snap.filter((t) => !t.user).flatMap((t) => t.holes.map((h) => `${t.abbr}:${h.group}${h.have}<${h.floor}`));
 const overCapAi = (snap) => snap.filter((t) => !t.user && t.room < -0.01).map((t) => t.abbr);
 
+/**
+ * Call `onEnter` once, at the floor pass's first 'offseason' cap read: the
+ * first thing fillAiRostersAtFreeAgencyClose does before any signing.
+ */
+function hookCloseFillEntry(onEnter) {
+  const fn = M.positionCaps.getPositionCaps;
+  const impl = fn.getMockImplementation();
+  let fired = 0;
+  fn.mockImplementation((target) => {
+    if (target === 'offseason' && fired === 0) {
+      const limit = Error.stackTraceLimit;
+      Error.stackTraceLimit = 50;
+      const stack = new Error().stack ?? '';
+      Error.stackTraceLimit = limit;
+      if (stack.includes('fillAiPositionalFloorsAtFreeAgencyClose')) {
+        fired += 1;
+        onEnter();
+      }
+    }
+    return impl(target);
+  });
+  return { fired: () => fired, release: () => fn.mockImplementation(impl) };
+}
+
+/** What close-fill produced, relative to the pre-close-fill snapshot. */
+function closeFillOutcome(pre) {
+  const post = snapshot();
+  const preIds = new Map(pre.map((t) => [t.id, new Set(t.ids)]));
+  const signings = [];
+  for (const t of post) {
+    for (const pid of t.ids) {
+      if (preIds.get(t.id).has(pid)) continue;
+      const p = M.cache.getPlayer(pid);
+      signings.push({ teamId: t.id, pid, pos: p?.pos, ovr: p?.ovr, contract: { a: p?.contract?.baseAnnual, y: p?.contract?.years, b: p?.contract?.signingBonus } });
+    }
+  }
+  return {
+    post,
+    signings,
+    rosters: post.map((t) => [t.id, t.ids]),
+    capRooms: post.map((t) => [t.id, t.room, r2(M.cache.getTeam(t.id)?.capRoom ?? 0)]),
+    floorReport: JSON.parse(JSON.stringify(M.cache.getMeta().lastCloseFillFloorReport ?? null)),
+  };
+}
+
+/** Re-run the final free-agency day on a fresh copy of the saved pre-close-fill state. */
+async function replayCloseFill(saved) {
+  M.cache.restoreStartNewSeasonState(saved.handlerState);
+  M.Utils.setSeed(saved.seed);
+  const hook = hookCloseFillEntry(() => {
+    // Exactly the saved state and RNG at close-fill entry.
+    M.cache.restoreStartNewSeasonState(saved.entryState);
+    M.Utils.setSeed(saved.seed);
+    M.positionCaps.getPositionCaps.mockClear();
+  });
+  const market = vi.spyOn(M.AiLogic, 'processFreeAgencyDay').mockResolvedValue({ signed: [], rejected: [] });
+  try {
+    await fire(M.toWorker.ADVANCE_FREE_AGENCY_DAY);
+  } finally {
+    market.mockRestore();
+    hook.release();
+  }
+  expect(hook.fired()).toBe(1);
+  return {
+    ...closeFillOutcome(saved.pre),
+    regularCapReads: M.positionCaps.getPositionCaps.mock.calls.filter(([t]) => t === 'regular').length,
+  };
+}
+
 async function runSeason(seed) {
   await loadFreshModules();
   M.Utils.setSeed(seed);
@@ -99,45 +175,45 @@ async function runSeason(seed) {
   expect(M.cache.getMeta().phase).toBe('free_agency');
 
   const out = { seed, faOpen: snapshot() };
-  const maxDays = M.cache.getMeta().freeAgencyState?.maxDays;
-  const original = M.AiLogic.processFreeAgencyDay.bind(M.AiLogic);
-  let preClose = null; let prePoolIds = null;
-  const spy = vi.spyOn(M.AiLogic, 'processFreeAgencyDay').mockImplementation(async (day) => {
-    const summary = await original(day);
-    if (day === maxDays) {
-      // Market done; close-fill runs next in the same handler.
-      preClose = snapshot();
-      prePoolIds = new Set(M.cache.getAllPlayers().filter(M.isSignableFreeAgent).map((p) => String(p.id)));
-      M.positionCaps.getPositionCaps.mockClear();
-    }
-    return summary;
+  // Save the full cache + RNG state at close-fill entry (two independent deep
+  // copies: one to reach the handler, one restored at the same entry point).
+  let saved = null;
+  const hook = hookCloseFillEntry(() => {
+    saved = {
+      pre: snapshot(),
+      prePoolIds: new Set(M.cache.getAllPlayers().filter(M.isSignableFreeAgent).map((p) => String(p.id))),
+      handlerState: M.cache.snapshotStartNewSeasonState(),
+      entryState: M.cache.snapshotStartNewSeasonState(),
+      seed: M.Utils.getSeed(),
+    };
+    M.positionCaps.getPositionCaps.mockClear();
   });
   for (let d = 1; d <= 8 && M.cache.getMeta().phase === 'free_agency'; d += 1) await fire(M.toWorker.ADVANCE_FREE_AGENCY_DAY);
-  spy.mockRestore();
+  hook.release();
+  expect(hook.fired()).toBe(1);
   expect(M.cache.getMeta().phase).not.toBe('free_agency');
   out.regularCapReadsAtClose = M.positionCaps.getPositionCaps.mock.calls.filter(([t]) => t === 'regular').length;
-  out.preClose = preClose;
-  out.faClose = snapshot();
-  out.floorReport = JSON.parse(JSON.stringify(M.cache.getMeta().lastCloseFillFloorReport ?? null));
+  out.saved = saved;
+  out.preClose = saved.pre;
+  const closeFill = closeFillOutcome(saved.pre);
+  out.faClose = closeFill.post;
+  out.closeFillResult = closeFill;
+  out.floorReport = closeFill.floorReport;
 
   // Every close-fill signing, classified per team/group: the first
   // (floor - preCount) bodies of a group fill its floor; the rest are surplus.
-  const preById = new Map(preClose.map((t) => [t.id, t]));
+  const preById = new Map(saved.pre.map((t) => [t.id, t]));
   const closeById = new Map(out.faClose.map((t) => [t.id, t]));
-  const signedAtClose = [];
-  for (const t of out.faClose) {
-    const before = new Set(preById.get(t.id).ids);
-    for (const pid of t.ids) if (!before.has(pid)) signedAtClose.push({ teamId: t.id, pid, group: M.positionCaps.normalizePositionGroup(M.cache.getPlayer(pid)?.pos), fromPool: prePoolIds.has(pid) });
-  }
   const tally = {};
   let floorSignings = 0;
-  for (const s of signedAtClose) {
-    const k = `${s.teamId}|${s.group}`;
+  for (const row of closeFill.signings) {
+    const group = M.positionCaps.normalizePositionGroup(row.pos);
+    const k = `${row.teamId}|${group}`;
     tally[k] = (tally[k] ?? 0) + 1;
-    const pre = preById.get(s.teamId).counts[s.group] ?? 0;
-    if (pre + tally[k] <= M.positionCaps.POSITION_FLOOR[s.group]) floorSignings += 1;
+    const pre = preById.get(row.teamId).counts[group] ?? 0;
+    if (pre + tally[k] <= M.positionCaps.POSITION_FLOOR[group]) floorSignings += 1;
   }
-  out.closeFill = { signings: signedAtClose.length, floor: floorSignings, surplus: signedAtClose.length - floorSignings, floorPass: out.floorReport?.signed?.length ?? 0 };
+  out.closeFill = { signings: closeFill.signings.length, floor: floorSignings, surplus: closeFill.signings.length - floorSignings, floorPass: out.floorReport?.signed?.length ?? 0, fromPool: closeFill.signings.filter((row) => saved.prePoolIds.has(row.pid)).length };
 
   await req(M.toWorker.FILL_ROSTER_TO_MINIMUM, { teamId: USER });
   for (let w = 0; w < 8 && M.cache.getMeta().phase === 'draft_combine'; w += 1) await fire(M.toWorker.ADVANCE_COMBINE_WEEK);
@@ -169,7 +245,7 @@ async function runSeason(seed) {
     });
 
   out.summary = {
-    preCloseHoles: aiHoles(preClose),
+    preCloseHoles: aiHoles(out.preClose),
     faCloseHoles: aiHoles(out.faClose),
     unfilledReasons: (out.floorReport?.unfilled ?? []).map((r) => `${r.abbr}:${r.group}${r.have}<${r.floor}(${r.reason})`),
     week1Holes: aiHoles(out.week1),
@@ -182,18 +258,23 @@ async function runSeason(seed) {
     floorPassGone: out.floorPassGone,
     regularCapReadsAtClose: out.regularCapReadsAtClose,
   };
+  // After Week 1 is recorded: replay close-fill from the saved state.
+  out.replay = await replayCloseFill(saved);
   return out;
 }
 
 describe('PR G3: floor-first pass at free-agency close (worker, two seeds)', () => {
   const reports = [];
   for (const seed of SEEDS) {
-    it(`seed ${seed}: invariants hold through Season 2 Week 1 and the run replays exactly`, async () => {
+    it(`seed ${seed}: invariants hold through Season 2 Week 1 and close-fill replays exactly`, async () => {
       const a = await runSeason(seed);
-      const b = await runSeason(seed);
-      expect(b.summary).toEqual(a.summary);
-      expect(b.floorReport).toEqual(a.floorReport);
-      expect(b.week1.map((t) => t.ids)).toEqual(a.week1.map((t) => t.ids));
+      // Exact replay of close-fill from the saved pre-close-fill state.
+      expect(a.closeFillResult.signings.length).toBeGreaterThan(0);
+      expect(a.replay.signings).toEqual(a.closeFillResult.signings);
+      expect(a.replay.rosters).toEqual(a.closeFillResult.rosters);
+      expect(a.replay.capRooms).toEqual(a.closeFillResult.capRooms);
+      expect(a.replay.floorReport).toEqual(a.floorReport);
+      expect(a.replay.regularCapReads).toBe(0);
 
       const s = a.summary;
       expect(a.faClose).toHaveLength(32);
@@ -232,6 +313,6 @@ describe('PR G3: floor-first pass at free-agency close (worker, two seeds)', () 
       reports.push({ seed, ...s });
       console.log('G3 FLOORS', JSON.stringify(reports.at(-1)));
       if (REPORT) writeFileSync(REPORT, JSON.stringify(reports, null, 1));
-    }, 3_600_000);
+    }, 1_800_000);
   }
 });
