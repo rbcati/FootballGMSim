@@ -31,6 +31,7 @@ import {
 } from '../../core/contracts/negotiationModifiers.js';
 import { getCoachingInstabilityPenalty } from '../../core/coaching/coachingEngine.js';
 import { buildDisplayedFreeAgentAsk } from '../../core/freeAgency/displayedAsk.js';
+import { faPriceDiscoveryDay } from '../../core/freeAgency/faMarketPricing.js';
 import { getFreeAgencyDecisionState } from '../../core/freeAgency/decisionState.js';
 import {
   computeRookieCapReserve,
@@ -126,6 +127,8 @@ export async function handleGetFreeAgents(payload, id, ctx) {
   // Per-request invariants: computed once, not once per free agent (the pool
   // grows every offseason, and these each walk the whole league).
   const faCurrentSeason = Number(meta?.season ?? 0);
+  // Free agency Days 2–5: the card shows the day's softened ask (PR G2).
+  const faAskDay = faPriceDiscoveryDay(meta);
   const faUserTeam = cache.getTeam(Number(userTeamId ?? 0));
   const faInstability = getCoachingInstabilityPenalty(faUserTeam?.coachHistory ?? [], 3);
   const fReputation = computeFranchiseReputation(meta, { userTeamId: Number(userTeamId ?? 0), currentSeason: faCurrentSeason, coachingInstabilityPenalty: faInstability });
@@ -166,6 +169,7 @@ export async function handleGetFreeAgents(payload, id, ctx) {
           teamSuccess: userWinPct,
           franchiseReputation: fReputation,
           currentSeason: faCurrentSeason,
+          faDay: faAskDay,
         });
         const pNegCtx = getNegotiationContext(p, meta, { moraleSummary: pMoraleSummary, awardSummary: pAwardSummary, currentSeason: faCurrentSeason, userTeamId: Number(userTeamId ?? 0) });
         const reSignInsight = evaluateReSignPriority(p, {

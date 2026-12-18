@@ -15,6 +15,7 @@
 import { stableIdCompare } from '../referenceIntegrity.js';
 import { classifyDeadlinePosture, DEADLINE_POSTURE } from '../trades/tradeDeadlinePressure.js';
 import { isSignableFreeAgent } from './membership.js';
+import { checkFaRosterGuard } from './faRosterGuard.js';
 
 // ── Bid factor constants per posture ──────────────────────────────────────────
 
@@ -114,7 +115,7 @@ function isFaSchemeMisfit(position, scheme) {
  * @returns {boolean}
  */
 export function shouldAITeamPursuePlayer(team, player, adjustedDemand, capSpace, context = {}) {
-  const { posture = 'middle', season = 0, week = 0, scheme = 'BALANCED' } = context;
+  const { posture = 'middle' } = context;
 
   // Sellers never pursue
   if (posture === 'seller') return false;
@@ -123,6 +124,26 @@ export function shouldAITeamPursuePlayer(team, player, adjustedDemand, capSpace,
   const demand = safeNum(adjustedDemand);
   const capRequired = demand * 1.05;
   if (safeNum(capSpace) < capRequired) return false;
+
+  return isAIPursuitCandidate(team, player, context);
+}
+
+/**
+ * Football side of the pursuit decision, with no cap test: posture, OVR
+ * threshold, rebuilder age limit and the seeded scheme-misfit roll. The live
+ * free-agency bid path (injectAIFaBids) tests cap against the bid it would
+ * actually place (see buildAIBidFromAsk), not against the full ask.
+ *
+ * @param {object} team
+ * @param {object} player
+ * @param {object} context – { posture, season, week, scheme }
+ * @returns {boolean}
+ */
+export function isAIPursuitCandidate(team, player, context = {}) {
+  const { posture = 'middle', season = 0, week = 0, scheme = 'BALANCED' } = context;
+
+  // Sellers never pursue
+  if (posture === 'seller') return false;
 
   // OVR threshold by posture
   const factors = AI_POSTURE_BID_FACTORS[posture] ?? AI_POSTURE_BID_FACTORS.middle;
@@ -148,6 +169,10 @@ export function shouldAITeamPursuePlayer(team, player, adjustedDemand, capSpace,
 
 /**
  * Compute the AI team's offer amount and years for a free agent.
+ *
+ * @deprecated Legacy annual-only bid (age-table term, no bonus, 0.85× floor
+ * that overrides the 35% clamp). The live free-agency path builds bids with
+ * buildAIBidFromAsk instead; this is kept for existing callers and tests.
  *
  * @param {object} team           – team data (reads team.id)
  * @param {object} player         – player data (reads player.age)
@@ -187,6 +212,70 @@ export function computeAIOffer(team, player, adjustedDemand, context = {}) {
     years,
     teamId: Number(team?.id),
   };
+}
+
+// ── buildAIBidFromAsk ─────────────────────────────────────────────────────────
+
+/** No AI team commits more than this share of its spendable cap to one player. */
+export const AI_BID_CAP_CONCENTRATION = 0.35;
+
+/** League minimum annual salary ($M). */
+const AI_BID_MIN_ANNUAL = 0.75;
+
+const round1 = (n) => Math.round(Number(n) * 10) / 10;
+const floor1 = (n) => Math.floor(Number(n) * 10 + 1e-9) / 10;
+
+/**
+ * Build an AI free-agent bid from the player's ask (PR G2).
+ *
+ * The bid takes the ask's term, and scales the ask's annual salary AND signing
+ * bonus by the posture multiplier, so the bid's total value is the same share
+ * of the ask's total value the player judges offers by. A bid whose cap hit
+ * exceeds 35% of the team's spendable cap is scaled down to that ceiling; if
+ * the scaled bid would fall below the acceptable floor (`floorRatio` of the
+ * floor ask's total value) the team skips the player instead of overriding the
+ * clamp.
+ *
+ * @param {object} team
+ * @param {object} player
+ * @param {object} ask      { baseAnnual, yearsTotal, signingBonus } the bid is built from
+ * @param {object} context
+ * @param {string} context.posture
+ * @param {number} context.spendableCap   cap the team can spend now (after reserves)
+ * @param {number} context.floorRatio     share of the floor ask total the bid must reach
+ * @param {object} [context.floorAsk]     ask the floor is measured against (defaults to `ask`)
+ * @returns {{ skipped: boolean, reason: string|null, amount: number, years: number, signingBonus: number,
+ *             capHit: number, totalValue: number, clamped: boolean, teamId: number }}
+ */
+export function buildAIBidFromAsk(team, player, ask, context = {}) {
+  const { posture = 'middle', spendableCap = 0, floorRatio = 0, floorAsk = ask } = context;
+  const factors = AI_POSTURE_BID_FACTORS[posture] ?? AI_POSTURE_BID_FACTORS.middle;
+  const teamId = Number(team?.id);
+  const years = Math.max(1, Math.round(safeNum(ask?.yearsTotal ?? ask?.years, 1)));
+  let amount = round1(safeNum(ask?.baseAnnual) * factors.bidMultiplier);
+  let signingBonus = round1(safeNum(ask?.signingBonus) * factors.bidMultiplier);
+  let clamped = false;
+
+  const capHitOf = () => amount + signingBonus / years;
+  const ceiling = Math.max(0, safeNum(spendableCap)) * AI_BID_CAP_CONCENTRATION;
+  if (capHitOf() > ceiling + 1e-9) {
+    const scale = ceiling > 0 ? ceiling / capHitOf() : 0;
+    amount = floor1(amount * scale);
+    signingBonus = floor1(signingBonus * scale);
+    clamped = true;
+  }
+
+  // League minimum salary (a clamp never produces an illegal contract).
+  amount = Math.max(AI_BID_MIN_ANNUAL, amount);
+
+  const totalValue = amount * years + signingBonus;
+  const floorYears = Math.max(1, safeNum(floorAsk?.yearsTotal ?? floorAsk?.years, 1));
+  const floorTotal = safeNum(floorAsk?.baseAnnual) * floorYears + safeNum(floorAsk?.signingBonus);
+  const bid = { amount, years, signingBonus, capHit: capHitOf(), totalValue, clamped, teamId };
+  if (floorTotal > 0 && totalValue + 1e-9 < floorTotal * safeNum(floorRatio)) {
+    return { ...bid, skipped: true, reason: clamped ? 'clamp_below_floor' : 'below_floor' };
+  }
+  return { ...bid, skipped: false, reason: null };
 }
 
 // ── resolvePlayerChoice ───────────────────────────────────────────────────────
@@ -271,9 +360,13 @@ export function resolvePlayerChoice(player, offers, context = {}) {
  * @param {object} meta             – league meta: { userTeamId }
  * @param {number} season
  * @param {number} week
+ * @param {object} [opts]
+ * @param {Map}    [opts.rosterByTeamId] teamId → roster; when given, players the
+ *                 team cannot add under the 'offseason' caps / 90-man limit
+ *                 (checkFaRosterGuard) are not targeted
  * @returns {Map<number, object[]>} teamId → player[] candidates
  */
-export function getAIFaTargets(allTeams, availablePlayers, meta, season = 1, week = 0) {
+export function getAIFaTargets(allTeams, availablePlayers, meta, season = 1, week = 0, { rosterByTeamId = null } = {}) {
   const userTeamId = Number(meta?.userTeamId ?? -1);
   const result = new Map();
 
@@ -300,6 +393,7 @@ export function getAIFaTargets(allTeams, availablePlayers, meta, season = 1, wee
     if (capRoom <= 0) continue;
 
     const factors = AI_POSTURE_BID_FACTORS[posture] ?? AI_POSTURE_BID_FACTORS.middle;
+    const roster = rosterByTeamId instanceof Map ? (rosterByTeamId.get(Number(team.id)) ?? []) : null;
 
     const targets = safeFA.filter((player) => {
       if (!player?.id) return false;
@@ -307,6 +401,8 @@ export function getAIFaTargets(allTeams, availablePlayers, meta, season = 1, wee
       if (safeNum(player.ovr, 0) < factors.impactThreshold) return false;
       // Rebuilder: skip veterans
       if (posture === DEADLINE_POSTURE.REBUILD && safeNum(player.age, 30) > 27) return false;
+      // Hard 'offseason' position caps and the 90-man limit
+      if (roster && !checkFaRosterGuard(roster, player).allowed) return false;
       return true;
     }).sort((a, b) => (safeNum(b?.ovr, 0) - safeNum(a?.ovr, 0)) || stableIdCompare(a?.id, b?.id));
 

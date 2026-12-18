@@ -198,11 +198,13 @@ import { isSignableFreeAgent, isFreeAgentPoolMember } from '../core/freeAgency/m
 import { buildDisplayedFreeAgentAsk } from '../core/freeAgency/displayedAsk.js';
 import { stableIdCompare } from '../core/referenceIntegrity.js';
 import {
-  shouldAITeamPursuePlayer,
-  computeAIOffer,
+  isAIPursuitCandidate,
+  buildAIBidFromAsk,
   resolvePlayerChoice,
   getAIFaTargets,
 } from '../core/freeAgency/aiFaEngine.js';
+import { buildFaDecisionAsk, faPriceDiscoveryDay, faWeakFloorRatio } from '../core/freeAgency/faMarketPricing.js';
+import { checkFaRosterGuard } from '../core/freeAgency/faRosterGuard.js';
 import {
   calculateLegacyOffensiveSchemeFit as calculateOffensiveSchemeFit, calculateLegacyDefensiveSchemeFit as calculateDefensiveSchemeFit,
   computeTeamSchemeFits, schemeOvrBonus, recalcTeamSchemeFit,
@@ -8057,6 +8059,7 @@ function buildDemandSnapshotForOffer(player, team) {
     teamSuccess,
     franchiseReputation: franchiseRep,
     currentSeason,
+    faDay: faPriceDiscoveryDay(meta),
   });
   const negCtx = getNegotiationContext(player, meta, { moraleSummary, awardSummary, currentSeason, userTeamId });
 
@@ -8195,10 +8198,14 @@ async function finalizeFreeAgencySigning(player, rawOffer, liveMeta) {
 function evaluatePlayerOfferDecision(player, offers = [], liveMeta, memory = {}) {
   if (!player || !offers.length) return { status: 'pending', reason: 'No offers yet', bestOffer: null };
   const freeAgents = cache.getAllPlayers().filter((p) => isSignableFreeAgent(p));
-  const heat = computeMarketHeat(player.pos, freeAgents);
-  const profile = buildContractProfile(player);
-  const ask = buildDemandFromProfile(player, profile, { marketHeat: heat, morale: player.morale ?? 68, fit: 65, teamSuccess: 0.5 });
-  const askTotalValue = (ask.baseAnnual * ask.yearsTotal) + (ask.signingBonus || 0);
+  // The one AI market ask (PR G2). A user offer can resolve here during free
+  // agency (decision timing resolveNow), so it carries the same Day 1–5
+  // price-discovery softening as evaluateOffers and the displayed ask; outside
+  // free agency the day is null and the ask is unsoftened.
+  const { ask, profile, marketHeat: heat, askTotal: askTotalValue } = buildFaDecisionAsk(player, {
+    pool: freeAgents,
+    day: faPriceDiscoveryDay(liveMeta ?? cache.getMeta()),
+  });
   const directionCache = new Map();
 
   let bestOffer = null;
@@ -13941,44 +13948,58 @@ async function handleAdvanceOffseason(payload, id) {
 
 /**
  * For each AI team that wants to pursue a free agent, build an offer and
- * inject it into both player.offers and the pending ledger — the same path
- * the user's SUBMIT_OFFER takes.  Cap validation mirrors handleSubmitOffer.
+ * inject it into player.offers (AI bids never enter the user's pending ledger).
  *
  * Called once per FA day, before AiLogic.processFreeAgencyDay so the
- * existing market resolution picks up the AI bids.
+ * existing market resolution picks up the AI bids. PR G2: this is the only
+ * Day 1–5 AI bidder.
+ *   - Bids are built from the same ask the player decides with
+ *     (buildFaDecisionAsk, softened by the day's price-discovery step), with the
+ *     ask's term and a bonus scaled like the salary (buildAIBidFromAsk).
+ *   - The bid gate is the acceptance gate: AiLogic.aiFaSpendableCap (full
+ *     53-man roster-floor reserve) against the bid's own cap hit.
+ *   - Hard 'offseason' position caps and the 90-man limit (checkFaRosterGuard),
+ *     counting this pass's other bids as possible same-day signings.
+ *
+ * @returns {{ day: number, bids: Array }} the bids placed (for diagnostics)
  */
 async function injectAIFaBids(day) {
   const meta = ensureDynastyMeta(cache.getMeta());
   const userTeamId = Number(meta?.userTeamId ?? -1);
   const season = Number(meta?.season ?? meta?.year ?? 1);
   const week   = Number(meta?.currentWeek ?? 1);
+  const faDay  = Number(day ?? meta?.freeAgencyState?.day ?? 1);
+  const placed = { day: faDay, bids: [] };
 
   const allTeams   = cache.getAllTeams().slice().sort((a, b) => stableIdCompare(a?.id, b?.id));
   const allPlayers = cache.getAllPlayers().slice().sort((a, b) => stableIdCompare(a?.id, b?.id));
   const freeAgents = allPlayers.filter((p) => isSignableFreeAgent(p));
-  if (freeAgents.length === 0) return;
+  if (freeAgents.length === 0) return placed;
 
-  const userTeam = cache.getTeam(userTeamId);
-
-  // Pre-compute one demand snapshot per FA player using the user-team context.
-  // This is "the market price" — same for every bidding team.
-  const demandByPlayerId = new Map();
+  // One ask per FA player: the ask he judges offers against today. The bid is
+  // built from it (plus any holdout premium); the floor is measured against it.
+  const floorRatio = faWeakFloorRatio(faDay);
+  const askByPlayerId = new Map();
   for (const player of freeAgents) {
-    const snapshot = buildDemandSnapshotForOffer(player, userTeam);
+    const { ask } = buildFaDecisionAsk(player, { pool: freeAgents, day: faDay });
     const holdoutPremium = player?.holdout?.active ? Number(player.holdout.demandPremium ?? 0) : 0;
-    const adjustedAnnual = Math.round(snapshot.baseAnnual * (1 + holdoutPremium) * 10) / 10;
-    demandByPlayerId.set(player.id, { ...snapshot, baseAnnual: adjustedAnnual });
+    const bidAsk = holdoutPremium
+      ? { ...ask, baseAnnual: Math.round(ask.baseAnnual * (1 + holdoutPremium) * 10) / 10 }
+      : ask;
+    askByPlayerId.set(player.id, { ask, bidAsk });
   }
 
-  // For each AI team, identify candidates then run shouldAITeamPursuePlayer
-  const aiTargetMap = getAIFaTargets(allTeams, freeAgents, meta, season, week);
+  const rosterByTeamId = new Map(allTeams.map((t) => [Number(t.id), cache.getPlayersByTeam(t.id)]));
+
+  // For each AI team, identify candidates (hard 'offseason' caps already applied)
+  const aiTargetMap = getAIFaTargets(allTeams, freeAgents, meta, season, week, { rosterByTeamId });
 
   // Track AI cap reservations in-memory — AI bids are NOT written to the
   // pending ledger (which is for user offer tracking only). Adding AI offers
   // to the ledger would push it past MAX_LEDGER_ENTRIES and prune the user's
   // pending offer from the front of the list.
   const aiReservedCapByTeam = new Map(); // teamId → total $M reserved this pass
-  const aiBidCountByTeam = new Map(); // teamId → bids placed this pass (roster-floor reserve)
+  const aiBidPlayersByTeam = new Map(); // teamId → players bid on this pass (possible same-day signings)
 
   for (const [teamId, candidates] of aiTargetMap) {
     if (Number(teamId) === userTeamId) continue;
@@ -13999,41 +14020,48 @@ async function injectAIFaBids(day) {
       return 'rebuild';
     })();
     const scheme = team?.coach?.headCoach?.scheme ?? 'BALANCED';
+    const roster = rosterByTeamId.get(Number(teamId)) ?? [];
 
     for (const player of candidates) {
-      const demandSnapshot = demandByPlayerId.get(player.id);
-      if (!demandSnapshot) continue;
-      const adjustedDemand = demandSnapshot.baseAnnual;
-      if (!adjustedDemand || adjustedDemand <= 0) continue;
-
-      // Effective cap = team cap − AI reservations accumulated this pass −
-      // the league minimum for every OTHER open slot up to the 53-man floor.
-      // Without this reserve, a team emptied by expiring contracts could spend
-      // its whole cap on a few stars and be unable to field a legal roster.
-      const alreadyReserved = aiReservedCapByTeam.get(Number(teamId)) ?? 0;
-      const bidsThisPass = aiBidCountByTeam.get(Number(teamId)) ?? 0;
-      const capAfterReservations = Math.max(0, Number(team.capRoom ?? 0) - alreadyReserved);
-      const rosterFloorReserve = AiLogic.rosterFloorCapReserve(cache.getPlayersByTeam(teamId).length + bidsThisPass + 1, capAfterReservations);
-      const effectiveCap = Math.max(0, capAfterReservations - rosterFloorReserve);
+      const prices = askByPlayerId.get(player.id);
+      if (!prices || !(prices.ask.baseAnnual > 0)) continue;
 
       const context = { posture, season, week, scheme };
-      if (!shouldAITeamPursuePlayer(team, player, adjustedDemand, effectiveCap, context)) continue;
+      if (!isAIPursuitCandidate(team, player, context)) continue;
 
-      const { amount, years } = computeAIOffer(team, player, adjustedDemand, { posture, capSpace: effectiveCap });
-      const capHit = amount;
+      // Hard 'offseason' caps and 90-man limit, counting this pass's bids.
+      const bidPlayers = aiBidPlayersByTeam.get(Number(teamId)) ?? [];
+      if (!checkFaRosterGuard(roster, player, { pendingAdds: bidPlayers }).allowed) continue;
 
-      if (effectiveCap < capHit) continue;
+      // Spendable cap = the acceptance gate's: cap room − this pass's bid
+      // reservations − the league minimum for every other open slot to 53.
+      const alreadyReserved = aiReservedCapByTeam.get(Number(teamId)) ?? 0;
+      const spendable = AiLogic.aiFaSpendableCap(teamId, {
+        pendingRosterAdds: bidPlayers.length,
+        pendingCapReserved: alreadyReserved,
+      });
+      if (!(spendable > 0)) continue;
+
+      const bid = buildAIBidFromAsk(team, player, prices.bidAsk, {
+        posture,
+        spendableCap: spendable,
+        floorRatio,
+        floorAsk: prices.ask,
+      });
+      if (bid.skipped) continue;
+      // Bid gate: the bid's own cap hit must fit.
+      if (spendable - bid.capHit < -0.001) continue;
 
       const contract = {
-        baseAnnual:   amount,
-        yearsTotal:   years,
-        years,
-        signingBonus: 0,
+        baseAnnual:   bid.amount,
+        yearsTotal:   bid.years,
+        years:        bid.years,
+        signingBonus: bid.signingBonus,
       };
 
       // Update in-memory cap reservation for this AI team
-      aiReservedCapByTeam.set(Number(teamId), alreadyReserved + capHit);
-      aiBidCountByTeam.set(Number(teamId), bidsThisPass + 1);
+      aiReservedCapByTeam.set(Number(teamId), alreadyReserved + bid.capHit);
+      aiBidPlayersByTeam.set(Number(teamId), [...bidPlayers, player]);
 
       // Inject into player.offers only (not into the pending ledger)
       const freshPlayer = cache.getPlayer(player.id);
@@ -14045,8 +14073,10 @@ async function injectAIFaBids(day) {
         offers: [...withoutThisTeam, { teamId, teamName: team.name, contract, timestamp: deterministicTimestamp }]
           .sort((a, b) => stableIdCompare(a?.teamId, b?.teamId)),
       });
+      placed.bids.push({ playerId: player.id, teamId: Number(teamId), contract, capHit: bid.capHit, clamped: bid.clamped });
     }
   }
+  return placed;
 }
 
 /**

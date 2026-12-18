@@ -5,9 +5,6 @@ import { Transactions } from '../db/index.js';
 import { calculateExtensionDemand } from './player.js';
 import { calculateLegacyOffensiveSchemeFit as calculateOffensiveSchemeFit, calculateLegacyDefensiveSchemeFit as calculateDefensiveSchemeFit } from './scheme-core.js';
 import {
-    buildContractProfile,
-    buildDemandFromProfile,
-    computeMarketHeat,
     scoreOffer,
     inferTeamDirection,
     buildDecisionTiming,
@@ -17,6 +14,8 @@ import NewsEngine from './news-engine.js';
 import { getTeamContextForNegotiation } from './teamContext/negotiationContext.js';
 import { evaluateContractOffer } from './contracts/negotiation.js';
 import { isSignableFreeAgent } from './freeAgency/membership.js';
+import { buildFaDecisionAsk, faContractTotal, faWeakFloorRatio } from './freeAgency/faMarketPricing.js';
+import { checkFaRosterGuard } from './freeAgency/faRosterGuard.js';
 import { compareLedgerOfferToDisplayedAsk } from './freeAgency/pendingOffers.js';
 import { evaluateReSigningPriority } from './retention/reSigning.js';
 import { buildFreeAgencyMarketAnalysis } from './freeAgency/freeAgencyMarketAnalysis.js';
@@ -1087,6 +1086,31 @@ class AiLogic {
         const reserve = open * minimumRosterCapHit();
         if (!capAtHalfRoom) return reserve;
         return Math.max(0, Math.min(reserve, Math.max(0, Number(capRoom) || 0) * 0.5));
+    }
+
+    /**
+     * Cap an AI team can spend on one more free agent right now (PR G2). The
+     * free-agency bid gate (injectAIFaBids) and the signing acceptance gate
+     * (processFreeAgencyDay) both call this, so a bid is only placed when its
+     * signing would also be accepted. In the offseason roster-floor window it
+     * is the lower of the team's cap snapshot and its authoritative cap room,
+     * less the full league-minimum reserve for every other open slot up to 53
+     * (the acceptance gate's existing reserve); outside it, plain cap room.
+     *
+     * @param {number} teamId
+     * @param {object} [opts]
+     * @param {number} [opts.pendingRosterAdds]  bids already placed this pass (each would fill a slot)
+     * @param {number} [opts.pendingCapReserved] cap hits of those bids ($M)
+     */
+    static aiFaSpendableCap(teamId, { pendingRosterAdds = 0, pendingCapReserved = 0 } = {}) {
+        const team = cache.getTeam(teamId);
+        if (!team) return 0;
+        const capRoom = Number(team.capRoom ?? 0);
+        if (!AiLogic.isRosterFloorWindow()) return capRoom - Number(pendingCapReserved || 0);
+        const room = Math.min(capRoom, AiLogic.authoritativeCapRoom(teamId));
+        const rosterAfter = cache.getPlayersByTeam(teamId).length + Number(pendingRosterAdds || 0) + 1;
+        const reserve = AiLogic.rosterFloorCapReserve(rosterAfter, capRoom, { capAtHalfRoom: false });
+        return room - Number(pendingCapReserved || 0) - reserve;
     }
 
     /**
@@ -2293,134 +2317,157 @@ class AiLogic {
 
     /**
      * Process one "Day" of Free Agency.
-     * 1. AI Teams make offers.
-     * 2. Players evaluate offers and decide.
+     *
+     * Day 1–5 AI bids are placed by the worker's injectAIFaBids before this
+     * runs (PR G2: it is the sole Day 1–5 AI bidder; makeFreeAgencyOffers no
+     * longer bids here). Each free agent with offers decides
+     * (evaluateOffers); when he signs, his acceptable offers are tried in score
+     * order: an AI team that fails the cap check (aiFaSpendableCap, the same
+     * spendable cap its bid passed) or the offseason roster guard (90-man
+     * limit, 'offseason' position caps) is skipped for the next valid bidder.
+     * Every rejected offer is removed from the player and persisted, so it
+     * cannot be evaluated again on a later day.
+     *
+     * @returns {Promise<{ day: number, signed: Array, rejected: Array }>}
      */
     static async processFreeAgencyDay(day) {
         const meta = cache.getMeta();
-        const userTeamId = meta.userTeamId;
+        const summary = { day, signed: [], rejected: [] };
 
-        // OPTIMIZATION: Build freeAgentsMap once for all AI teams
         const allPlayers = cache.getAllPlayers().slice().sort((a, b) => stableIdCompare(a.id, b.id));
-        const freeAgentsMap = buildSortedFreeAgentsMapForOffers(allPlayers);
 
-        // 1. AI Teams Make Offers
-        const allTeams = cache.getAllTeams().slice().sort((a, b) => stableIdCompare(a.id, b.id));
-        for (const team of allTeams) {
-            if (team.id !== userTeamId) {
-                await this.makeFreeAgencyOffers(team.id, freeAgentsMap);
-            }
-        }
-
-        // 2. Players Evaluate Offers
+        // Players Evaluate Offers
         const freeAgents = allPlayers.filter(p => isSignableFreeAgent(p) && p.offers && p.offers.length > 0);
 
         const txsToCommit = [];
         for (const player of freeAgents) {
             const decision = this.evaluateOffers(player, day);
+            if (!decision.signed || !decision.offer) continue; // player waits for more offers
 
-            if (decision.signed && decision.offer) {
+            // The accepted best offer first, then every other acceptable
+            // (not clearly weak) offer in score order.
+            const ranked = Array.isArray(decision.rankedOffers) ? decision.rankedOffers : [];
+            const candidates = [decision.offer, ...ranked
+                .filter((row) => !row.weak && row.offer !== decision.offer)
+                .map((row) => row.offer)];
+
+            for (const candidate of candidates) {
                 // SIGN PLAYER
                 // An unsigned UDFA commits his 3-year undrafted rookie contract;
                 // everyone else commits the offer with any rookie schedule removed.
-                const signing = resolveFreeAgentSigning(player, decision.offer.contract, { meta: cache.getMeta?.() ?? null });
-                const offer = { ...decision.offer, contract: signing.contract };
+                const signing = resolveFreeAgentSigning(player, candidate.contract, { meta: cache.getMeta?.() ?? null });
+                const offer = { ...candidate, contract: signing.contract };
                 const teamId = offer.teamId;
-
-                // Verify team still has cap space (race condition check)
                 const team = cache.getTeam(teamId);
                 const capHit = offer.contract.baseAnnual + (offer.contract.signingBonus / offer.contract.yearsTotal);
+                const isAiTeam = !!team && !sameEntityId(teamId, cache.getMeta()?.userTeamId);
 
-                const isAiTeam = team && Number(teamId) !== Number(cache.getMeta()?.userTeamId) && AiLogic.isRosterFloorWindow();
-                const acceptFloorReserve = isAiTeam
-                    ? AiLogic.rosterFloorCapReserve(cache.getPlayersByTeam(teamId).length + 1, team.capRoom, { capAtHalfRoom: false })
-                    : 0;
-                const acceptRoom = isAiTeam ? Math.min(Number(team.capRoom ?? 0), AiLogic.authoritativeCapRoom(teamId)) : Number(team?.capRoom ?? 0);
-                if (team && acceptRoom - capHit >= acceptFloorReserve - 0.001) {
-                    const oldTeamId = player.teamId;
-                    const priorContract = player.contract;
-                    const priorTeamId = player.teamId;
-                    const priorStatus = player.status;
-                    const priorUdfaStatus = player.udfaStatus;
-                    cache.updatePlayer(player.id, {
-                        teamId,
-                        status: 'active',
-                        contract: offer.contract,
-                        ...signing.playerPatch,
-                        offers: [] // Clear offers
-                    });
-
-                    // Enforce the dead-cap floor: if committing this signing pushed
-                    // the team below the floor, roll the signing back and skip it.
-                    const capResult = AiLogic.updateTeamCap(teamId);
-                    if (!capResult.ok) {
-                        cache.updatePlayer(player.id, {
-                            teamId: priorTeamId,
-                            status: priorStatus,
-                            contract: priorContract,
-                            ...(signing.playerPatch.udfaStatus ? { udfaStatus: priorUdfaStatus } : {}),
-                        });
-                        AiLogic.updateTeamCap(teamId);
-                        player.offers = (player.offers || []).filter(o => o.teamId !== teamId);
-                        continue;
-                    }
-
-                    const metaSnapshot = cache.getMeta() ?? {};
-                    if (metaSnapshot.phase === 'free_agency' && oldTeamId != null && Number(oldTeamId) !== Number(teamId)) {
-                        const existing = Array.isArray(metaSnapshot?.offseasonFaMovements) ? metaSnapshot.offseasonFaMovements : [];
-                        const years = Math.max(1, Number(offer?.contract?.yearsTotal ?? offer?.contract?.years ?? 1) || 1);
-                        const aav = Number(offer?.contract?.baseAnnual ?? 0) + (Number(offer?.contract?.signingBonus ?? 0) / years);
-                        const qualifies = aav >= 2.5 && years >= 2 && Number(player?.ovr ?? 0) >= 66;
-                        cache.setMeta({
-                            offseasonFaMovements: [...existing, {
-                                id: `${metaSnapshot.year}-${player.id}-${teamId}-${Date.now()}`,
-                                playerId: Number(player.id),
-                                playerName: player.name,
-                                pos: player.pos,
-                                prevTeamId: Number(oldTeamId),
-                                newTeamId: Number(teamId),
-                                contract: {
-                                    yearsTotal: years,
-                                    years: Number(offer?.contract?.years ?? years),
-                                    baseAnnual: Number(offer?.contract?.baseAnnual ?? 0),
-                                    signingBonus: Number(offer?.contract?.signingBonus ?? 0),
-                                },
-                                aav,
-                                years,
-                                ovrAtDeparture: Number(player?.ovr ?? 65),
-                                qualifying: qualifies,
-                                externalSigning: true,
-                                source: 'ai_fa_signing',
-                                compSeason: Number(metaSnapshot?.year ?? 0),
-                            }].slice(-260),
-                        });
-                    }
-
-                    this.updateTeamCap(teamId);
-
-                    txsToCommit.push({
-                        type: 'SIGN',
-                        seasonId: meta.currentSeasonId,
-                        week: meta.currentWeek,
-                        teamId,
-                        details: { playerId: player.id, contract: offer.contract }
-                    });
-
-                    // Broadcast FA signing news: "[Player] signs a [X]-year, $[Y]M deal with the [Team]"
-                    const signingTeam = cache.getTeam(teamId);
-                    const totalDealValue = Math.round(((offer.contract.baseAnnual * offer.contract.yearsTotal) + (offer.contract.signingBonus || 0)) * 10) / 10;
-                    const signingText = `${player.name} signs a ${offer.contract.yearsTotal}-year, $${totalDealValue}M deal with the ${signingTeam ? signingTeam.name : 'Unknown'}.`;
-                    await NewsEngine.logNews('TRANSACTION', signingText, teamId, {
-                        playerId: player.id,
-                        priority: (player.ovr ?? 0) >= 80 ? 'high' : undefined,
-                    });
-                } else {
-                    // Offer rejected due to cap change (team spent money elsewhere)
-                    // Remove this offer
-                    player.offers = player.offers.filter(o => o.teamId !== teamId);
+                // Verify the team can still take him (cap and roster may have
+                // changed since the bid: earlier signings today, other moves).
+                let rejectReason = null;
+                if (!team) {
+                    rejectReason = 'missing_team';
+                } else if (isAiTeam) {
+                    const guard = checkFaRosterGuard(cache.getPlayersByTeam(teamId), player);
+                    if (!guard.allowed) rejectReason = guard.reason;
+                    else if (AiLogic.aiFaSpendableCap(teamId) - capHit < -0.001) rejectReason = 'cap';
+                } else if (Number(team.capRoom ?? 0) - capHit < -0.001) {
+                    rejectReason = 'cap';
                 }
+                if (rejectReason) {
+                    const remaining = (player.offers || []).filter((o) => !sameEntityId(o?.teamId, teamId));
+                    player.offers = remaining;
+                    cache.updatePlayer(player.id, { offers: remaining });
+                    summary.rejected.push({ playerId: player.id, teamId, reason: rejectReason, day });
+                    continue;
+                }
+
+                const oldTeamId = player.teamId;
+                const priorContract = player.contract;
+                const priorTeamId = player.teamId;
+                const priorStatus = player.status;
+                const priorUdfaStatus = player.udfaStatus;
+                // cache.updatePlayer mutates the live record: keep the offer
+                // list so a rollback can restore the other bidders.
+                const priorOffers = Array.isArray(player.offers) ? player.offers : [];
+                cache.updatePlayer(player.id, {
+                    teamId,
+                    status: 'active',
+                    contract: offer.contract,
+                    ...signing.playerPatch,
+                    offers: [] // Clear offers
+                });
+
+                // Enforce the dead-cap floor: if committing this signing pushed
+                // the team below the floor, roll the signing back and skip it.
+                const capResult = AiLogic.updateTeamCap(teamId);
+                if (!capResult.ok) {
+                    const remaining = priorOffers.filter((o) => !sameEntityId(o?.teamId, teamId));
+                    cache.updatePlayer(player.id, {
+                        teamId: priorTeamId,
+                        status: priorStatus,
+                        contract: priorContract,
+                        offers: remaining,
+                        ...(signing.playerPatch.udfaStatus ? { udfaStatus: priorUdfaStatus } : {}),
+                    });
+                    AiLogic.updateTeamCap(teamId);
+                    player.offers = remaining;
+                    summary.rejected.push({ playerId: player.id, teamId, reason: 'dead_cap_floor', day });
+                    continue;
+                }
+
+                const metaSnapshot = cache.getMeta() ?? {};
+                if (metaSnapshot.phase === 'free_agency' && oldTeamId != null && Number(oldTeamId) !== Number(teamId)) {
+                    const existing = Array.isArray(metaSnapshot?.offseasonFaMovements) ? metaSnapshot.offseasonFaMovements : [];
+                    const years = Math.max(1, Number(offer?.contract?.yearsTotal ?? offer?.contract?.years ?? 1) || 1);
+                    const aav = Number(offer?.contract?.baseAnnual ?? 0) + (Number(offer?.contract?.signingBonus ?? 0) / years);
+                    const qualifies = aav >= 2.5 && years >= 2 && Number(player?.ovr ?? 0) >= 66;
+                    cache.setMeta({
+                        offseasonFaMovements: [...existing, {
+                            id: `${metaSnapshot.year}-${player.id}-${teamId}-${Date.now()}`,
+                            playerId: Number(player.id),
+                            playerName: player.name,
+                            pos: player.pos,
+                            prevTeamId: Number(oldTeamId),
+                            newTeamId: Number(teamId),
+                            contract: {
+                                yearsTotal: years,
+                                years: Number(offer?.contract?.years ?? years),
+                                baseAnnual: Number(offer?.contract?.baseAnnual ?? 0),
+                                signingBonus: Number(offer?.contract?.signingBonus ?? 0),
+                            },
+                            aav,
+                            years,
+                            ovrAtDeparture: Number(player?.ovr ?? 65),
+                            qualifying: qualifies,
+                            externalSigning: true,
+                            source: 'ai_fa_signing',
+                            compSeason: Number(metaSnapshot?.year ?? 0),
+                        }].slice(-260),
+                    });
+                }
+
+                this.updateTeamCap(teamId);
+
+                txsToCommit.push({
+                    type: 'SIGN',
+                    seasonId: meta.currentSeasonId,
+                    week: meta.currentWeek,
+                    teamId,
+                    details: { playerId: player.id, contract: offer.contract }
+                });
+
+                // Broadcast FA signing news: "[Player] signs a [X]-year, $[Y]M deal with the [Team]"
+                const signingTeam = cache.getTeam(teamId);
+                const totalDealValue = Math.round(((offer.contract.baseAnnual * offer.contract.yearsTotal) + (offer.contract.signingBonus || 0)) * 10) / 10;
+                const signingText = `${player.name} signs a ${offer.contract.yearsTotal}-year, $${totalDealValue}M deal with the ${signingTeam ? signingTeam.name : 'Unknown'}.`;
+                await NewsEngine.logNews('TRANSACTION', signingText, teamId, {
+                    playerId: player.id,
+                    priority: (player.ovr ?? 0) >= 80 ? 'high' : undefined,
+                });
+                summary.signed.push({ playerId: player.id, teamId, day });
+                break;
             }
-            // else: player waits for more offers
         }
 
         if (txsToCommit.length > 0) {
@@ -2432,6 +2479,7 @@ class AiLogic {
                 }
             }
         }
+        return summary;
     }
 
     /**
@@ -2452,24 +2500,29 @@ class AiLogic {
     static evaluateOffers(player, day = 1) {
         if (!player.offers || player.offers.length === 0) return { signed: false, offer: null };
         const allFreeAgents = cache.getAllPlayers().filter((p) => isSignableFreeAgent(p) && p.pos === player.pos);
-        const heat = computeMarketHeat(player.pos, allFreeAgents);
-        const profile = buildContractProfile(player);
-        const ask = buildDemandFromProfile(player, profile, {
-            marketHeat: heat,
-            morale: player.morale ?? 68,
-            fit: 65,
-            teamSuccess: 0.5,
-        });
-        const askTotal = (ask.baseAnnual * ask.yearsTotal) + (ask.signingBonus || 0);
+        // The one AI market ask (PR G2): the same ask AI bids are built from,
+        // softened by the Day 1–5 price-discovery curve.
+        const { ask, profile, marketHeat: heat, askTotal } = buildFaDecisionAsk(player, { pool: allFreeAgents, day });
+        const floorRatio = faWeakFloorRatio(day);
+        const userTeamId = cache.getMeta()?.userTeamId;
 
-        let bestScore = -1;
-        let bestOffer = null;
+        // Clearly below the ask (the player holds out on it). Ask parity: the
+        // user's own offer that meets the ask the user was shown (the
+        // pending-offer ledger snapshot: annual and term) is never weak.
+        const isWeak = (offer) => {
+            const weak = faContractTotal(offer.contract) < askTotal * floorRatio;
+            if (!weak || !sameEntityId(offer?.teamId, userTeamId)) return weak;
+            const userAskCheck = compareLedgerOfferToDisplayedAsk(
+                cache.getMeta()?.pendingOffers, player.id, offer.teamId, offer.contract,
+            );
+            return !userAskCheck?.meetsDisplayedAsk;
+        };
 
+        const scored = [];
         for (const offer of player.offers) {
             const team = cache.getTeam(offer.teamId);
             if (!team) continue;
 
-            const c = offer.contract;
             const fitScore = ['QB','RB','WR','TE','OL','K'].includes(player.pos)
                 ? calculateOffensiveSchemeFit(player, team?.staff?.headCoach?.offScheme || 'Balanced')
                 : calculateDefensiveSchemeFit(player, team?.staff?.headCoach?.defScheme || '4-3');
@@ -2493,42 +2546,31 @@ class AiLogic {
                 franchiseDirectionScore: direction === 'contender' ? 78 : direction === 'rebuilding' ? 44 : 58,
             }, offer, { profile, askTotalValue: askTotal, askAnnual: ask.baseAnnual, askYears: ask.yearsTotal });
             const score = legacyScore * 55 + (offerEval.score / 100) * 45;
-
-            if (score > bestScore || (score === bestScore && (!bestOffer || stableIdCompare(offer?.teamId, bestOffer?.teamId) < 0))) {
-                bestScore = score;
-                bestOffer = offer;
-            }
+            scored.push({ offer, score });
         }
 
-        if (!bestOffer) return { signed: false, offer: null };
-        const bestValue = (bestOffer.contract.baseAnnual * bestOffer.contract.yearsTotal) + (bestOffer.contract.signingBonus || 0);
+        if (scored.length === 0) return { signed: false, offer: null };
+        // Best score first; equal scores break to the lower team id.
+        scored.sort((a, b) => (b.score - a.score) || stableIdCompare(a.offer?.teamId, b.offer?.teamId));
+        const rankedOffers = scored.map((row) => ({ ...row, weak: isWeak(row.offer) }));
+        const bestOffer = rankedOffers[0].offer;
+        const weakOffer = rankedOffers[0].weak;
         const waitCycles = Math.max(0, Number(day) - 1);
         const timing = buildDecisionTiming(player, heat, player.offers.length, 'free_agency', { waitCycles });
-        const coolingDrop = Math.min(0.14, waitCycles * 0.07);
-        const threshold = askTotal * Math.max(0.7, 0.88 - coolingDrop);
-        let weakOffer = bestValue < threshold * 0.84;
-        // Ask parity: the user's own offer that meets the ask the user was
-        // shown (the pending-offer ledger snapshot: annual and term) is never
-        // held out as weak. AI-vs-AI decisions are unchanged.
-        if (weakOffer && sameEntityId(bestOffer?.teamId, cache.getMeta()?.userTeamId)) {
-            const userAskCheck = compareLedgerOfferToDisplayedAsk(
-                cache.getMeta()?.pendingOffers, player.id, bestOffer.teamId, bestOffer.contract,
-            );
-            if (userAskCheck?.meetsDisplayedAsk) weakOffer = false;
-        }
+
         if (!weakOffer && (timing.resolveNow || day >= 2)) {
-            return { signed: true, offer: bestOffer };
+            return { signed: true, offer: bestOffer, rankedOffers };
         }
 
         if (timing.atWaitCap || day >= 3) {
             // Market V2: clearly-below-demand offers no longer auto-sign when
             // patience runs out — the player keeps waiting and the offer is
             // rejected/expired by the pending-offer ledger instead.
-            if (weakOffer) return { signed: false, offer: bestOffer, heldOutWeak: true };
-            return { signed: true, offer: bestOffer };
+            if (weakOffer) return { signed: false, offer: bestOffer, heldOutWeak: true, rankedOffers };
+            return { signed: true, offer: bestOffer, rankedOffers };
         }
 
-        return { signed: false, offer: bestOffer }; // Short review window
+        return { signed: false, offer: bestOffer, rankedOffers }; // Short review window
     }
 }
 
