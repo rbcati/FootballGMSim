@@ -72,17 +72,36 @@ const offseasonCaps = () => M.positionCaps.getPositionCaps('offseason');
 const overCapGroups = (roster) => Object.entries(groupCounts(roster))
   .filter(([g, n]) => offseasonCaps()[g] != null && n > offseasonCaps()[g]).map(([g]) => g);
 
-/** Teams that can place a floor-meeting bid on any 80+ FA under the 35% clamp today. */
+/** The worker's bid posture for a team (mirrors injectAIFaBids). */
+function bidPosture(team) {
+  const wins = Number(team.wins ?? 0); const losses = Number(team.losses ?? 0); const ties = Number(team.ties ?? 0);
+  const total = wins + losses + ties;
+  if (total < 4) return 'middle';
+  const wp = (wins + ties * 0.5) / total;
+  if (wp >= 0.60) return 'contender';
+  if (wp >= 0.45) return 'playoff_hunt';
+  if (wp >= 0.38) return 'middle';
+  return 'rebuild';
+}
+
+/**
+ * AI teams whose bid on the cheapest 80+ FA today passes the bid gate: the
+ * bid built from today's ask at the team's posture (buildAIBidFromAsk) has a
+ * cap hit within the team's spendable cap. No cap-percentage ceiling.
+ */
 function teamsAbleToBidOn80Plus(day) {
   const pool = M.cache.getAllPlayers().filter(M.isSignableFreeAgent);
-  const elite = pool.filter((p) => Number(p.ovr) >= 80).map((p) => {
-    const { ask } = M.buildFaDecisionAsk(p, { pool, day });
-    return ask.baseAnnual + ask.signingBonus / Math.max(1, ask.yearsTotal);
-  });
+  const elite = pool.filter((p) => Number(p.ovr) >= 80);
   if (!elite.length) return 0;
-  const cheapest = Math.min(...elite);
-  return M.cache.getAllTeams().filter((t) => Number(t.id) !== USER)
-    .filter((t) => M.AiLogic.aiFaSpendableCap(t.id) * M.AI_BID_CAP_CONCENTRATION >= cheapest * M.faWeakFloorRatio(day)).length;
+  const asks = elite.map((p) => M.buildFaDecisionAsk(p, { pool, day }).ask);
+  return M.cache.getAllTeams().filter((t) => Number(t.id) !== USER).filter((t) => {
+    const spendable = M.AiLogic.aiFaSpendableCap(t.id);
+    const posture = bidPosture(t);
+    return asks.some((ask) => {
+      const bid = M.buildAIBidFromAsk(t, null, ask, { posture, spendableCap: spendable, floorRatio: M.faWeakFloorRatio(day) });
+      return !bid.skipped;
+    });
+  }).length;
 }
 
 async function runSeasonToFaClose(seed) {

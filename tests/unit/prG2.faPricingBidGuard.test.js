@@ -7,7 +7,8 @@
  *     ask the player accepts that day, and an offer at or above it is not weak
  *     (compareLedgerOfferToDisplayedAsk is unchanged).
  *   - buildAIBidFromAsk: ask term, bonus scaled like salary, every posture at or
- *     above the day's floor, 35% clamp below the floor skips the bid.
+ *     above the day's floor; the only cap check is capHit ≤ spendableCap (no
+ *     cap-percentage ceiling); a bid below the floor is skipped, never raised.
  *   - checkFaRosterGuard: positionCaps.js normalizer + 'offseason' row only,
  *     hard caps for every group, 90-man limit, same-day pending adds.
  */
@@ -34,7 +35,6 @@ const { buildDisplayedFreeAgentAsk } = await import('../../src/core/freeAgency/d
 const { createPendingOffer, compareLedgerOfferToDisplayedAsk } = await import('../../src/core/freeAgency/pendingOffers.js');
 const {
   AI_POSTURE_BID_FACTORS,
-  AI_BID_CAP_CONCENTRATION,
   buildAIBidFromAsk,
   isAIPursuitCandidate,
   shouldAITeamPursuePlayer,
@@ -176,28 +176,57 @@ describe('buildAIBidFromAsk: bid/ask parity', () => {
     }
   });
 
-  it('35% clamp that stays above the floor is respected (cap hit ≤ 35% of spendable)', () => {
-    const ask = { baseAnnual: 10, yearsTotal: 3, signingBonus: 3 }; // cap hit 11
-    const spendable = 25; // ceiling 8.75 → scale ≈ 0.80 of a contender bid
-    const bid = buildAIBidFromAsk(team, fa(), ask, { posture: 'contender', spendableCap: spendable, floorRatio: faWeakFloorRatio(3) });
-    expect(bid.clamped).toBe(true);
-    expect(bid.skipped).toBe(false);
-    expect(bid.capHit).toBeLessThanOrEqual(spendable * AI_BID_CAP_CONCENTRATION + 1e-9);
+  it('a bid whose cap hit exceeds the spendable cap is skipped (not scaled down)', () => {
+    const ask = { baseAnnual: 10, yearsTotal: 3, signingBonus: 3 }; // contender bid: 10.5 + 3.2/3 ≈ 11.57
+    const bid = buildAIBidFromAsk(team, fa(), ask, { posture: 'contender', spendableCap: 11.5, floorRatio: faWeakFloorRatio(1) });
+    expect(bid.capHit).toBeGreaterThan(11.5);
+    expect(bid.skipped).toBe(true);
+    expect(bid.reason).toBe('over_spendable_cap');
+    // Full ask-scaled terms: nothing was shrunk to fit.
+    expect(bid.amount).toBe(10.5);
+    expect(bid.signingBonus).toBe(3.2);
     expect(bid.years).toBe(3);
   });
 
-  it('35% clamp below the acceptable floor skips the bid instead of overriding the clamp', () => {
+  it('a bid whose cap hit fits the spendable cap is allowed even above 35% of it', () => {
     const ask = { baseAnnual: 10, yearsTotal: 3, signingBonus: 3 };
-    const bid = buildAIBidFromAsk(team, fa(), ask, { posture: 'contender', spendableCap: 15, floorRatio: faWeakFloorRatio(1) });
-    expect(bid.clamped).toBe(true);
+    for (const spendable of [11.6, 15, 25]) {
+      const bid = buildAIBidFromAsk(team, fa(), ask, { posture: 'contender', spendableCap: spendable, floorRatio: faWeakFloorRatio(1) });
+      expect(bid.capHit).toBeLessThanOrEqual(spendable);
+      expect(bid.capHit).toBeGreaterThan(spendable * 0.35);
+      expect(bid.skipped).toBe(false);
+      expect(bid.reason).toBeNull();
+      expect(bid.amount).toBe(10.5);
+      expect(bid.signingBonus).toBe(3.2);
+    }
+    // Exactly at the spendable cap is allowed.
+    const exact = buildAIBidFromAsk(team, fa(), { baseAnnual: 10, yearsTotal: 2, signingBonus: 0 }, { posture: 'middle', spendableCap: 9.6, floorRatio: faWeakFloorRatio(1) });
+    expect(exact.capHit).toBeCloseTo(9.6, 9);
+    expect(exact.skipped).toBe(false);
+  });
+
+  it('a bid below the acceptable floor is skipped, never raised by a 0.85× override', () => {
+    // The bid ask is below the floor ask (e.g. a floor measured on a dearer ask):
+    // middle 0.96 × 6.0 × 2 = 11.6 total < 0.7392 × 20 = 14.8 → skipped.
+    const bidAsk = { baseAnnual: 6, yearsTotal: 2, signingBonus: 0 };
+    const floorAsk = { baseAnnual: 10, yearsTotal: 2, signingBonus: 0 };
+    const bid = buildAIBidFromAsk(team, fa(), bidAsk, { posture: 'middle', spendableCap: 1000, floorRatio: faWeakFloorRatio(1), floorAsk });
     expect(bid.skipped).toBe(true);
-    expect(bid.reason).toBe('clamp_below_floor');
+    expect(bid.reason).toBe('below_floor');
+    expect(bid.amount).toBe(5.8); // round1(6 × 0.96): not lifted to 0.85 × 10
+    expect(bid.amount).toBeLessThan(0.85 * floorAsk.baseAnnual);
+    // No 0.85× floor and no percentage clamp in the bid builder's source.
+    const engine = read('src/core/freeAgency/aiFaEngine.js');
+    const builder = engine.slice(engine.indexOf('export function buildAIBidFromAsk('), engine.indexOf('// ── resolvePlayerChoice'));
+    expect(builder).not.toMatch(/0\.85/);
+    expect(builder).not.toMatch(/0\.35|CAP_CONCENTRATION/);
+    expect(engine).not.toMatch(/AI_BID_CAP_CONCENTRATION|\* 0\.35/);
   });
 
   it('bid gate uses the bid cap hit, not 1.05× the full ask', () => {
     // Full ask annual 10 → the old gate needed 10.5 of cap space. The day-5
-    // softened ask (7.5) bid at a middle posture fits a 25.0 spendable cap
-    // under the clamp, and the gate compares 25.0 with the bid's own cap hit.
+    // softened ask (7.5) bid at a middle posture fits a 25.0 spendable cap,
+    // and the gate compares 25.0 with the bid's own cap hit.
     const day1Ask = { baseAnnual: 10, yearsTotal: 2, signingBonus: 0 };
     const day5Ask = { baseAnnual: 7.5, yearsTotal: 2, signingBonus: 0 };
     const bid = buildAIBidFromAsk(team, fa(), day5Ask, { posture: 'middle', spendableCap: 25, floorRatio: faWeakFloorRatio(5) });

@@ -14049,7 +14049,8 @@ async function injectAIFaBids(day) {
         floorAsk: prices.ask,
       });
       if (bid.skipped) continue;
-      // Bid gate: the bid's own cap hit must fit.
+      // Bid gate: the bid's own cap hit must fit (the only cap check; no
+      // cap-percentage ceiling).
       if (spendable - bid.capHit < -0.001) continue;
 
       const contract = {
@@ -14073,7 +14074,7 @@ async function injectAIFaBids(day) {
         offers: [...withoutThisTeam, { teamId, teamName: team.name, contract, timestamp: deterministicTimestamp }]
           .sort((a, b) => stableIdCompare(a?.teamId, b?.teamId)),
       });
-      placed.bids.push({ playerId: player.id, teamId: Number(teamId), contract, capHit: bid.capHit, clamped: bid.clamped });
+      placed.bids.push({ playerId: player.id, teamId: Number(teamId), contract, capHit: bid.capHit });
     }
   }
   return placed;

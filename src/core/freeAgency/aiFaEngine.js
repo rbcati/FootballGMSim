@@ -170,27 +170,24 @@ export function isAIPursuitCandidate(team, player, context = {}) {
 /**
  * Compute the AI team's offer amount and years for a free agent.
  *
- * @deprecated Legacy annual-only bid (age-table term, no bonus, 0.85× floor
- * that overrides the 35% clamp). The live free-agency path builds bids with
- * buildAIBidFromAsk instead; this is kept for existing callers and tests.
+ * @deprecated Legacy annual-only bid (age-table term, no bonus, 0.85× floor).
+ * The live free-agency path builds bids with buildAIBidFromAsk instead; this
+ * is kept for existing callers and tests. It applies no cap-percentage
+ * ceiling: cap room is checked by the caller's bid gate.
  *
  * @param {object} team           – team data (reads team.id)
  * @param {object} player         – player data (reads player.age)
  * @param {number} adjustedDemand – baseAnnual of the adjusted demand
- * @param {object} context        – { posture, capSpace }
+ * @param {object} context        – { posture }
  * @returns {{ amount: number, years: number, teamId: number }}
  */
 export function computeAIOffer(team, player, adjustedDemand, context = {}) {
-  const { posture = 'middle', capSpace = 0 } = context;
+  const { posture = 'middle' } = context;
   const factors = AI_POSTURE_BID_FACTORS[posture] ?? AI_POSTURE_BID_FACTORS.middle;
   const demand = safeNum(adjustedDemand);
 
   // Base: demand × posture multiplier
   let amount = Math.round(demand * factors.bidMultiplier * 10) / 10;
-
-  // Cap at 35% of capSpace (no team spends > 35% cap on one player)
-  const capCeil = Math.round(safeNum(capSpace) * 0.35 * 10) / 10;
-  if (capCeil > 0) amount = Math.min(amount, capCeil);
 
   // Floor: AI never low-balls by more than 15%
   const floor = Math.round(demand * 0.85 * 10) / 10;
@@ -216,25 +213,21 @@ export function computeAIOffer(team, player, adjustedDemand, context = {}) {
 
 // ── buildAIBidFromAsk ─────────────────────────────────────────────────────────
 
-/** No AI team commits more than this share of its spendable cap to one player. */
-export const AI_BID_CAP_CONCENTRATION = 0.35;
-
 /** League minimum annual salary ($M). */
 const AI_BID_MIN_ANNUAL = 0.75;
 
 const round1 = (n) => Math.round(Number(n) * 10) / 10;
-const floor1 = (n) => Math.floor(Number(n) * 10 + 1e-9) / 10;
 
 /**
  * Build an AI free-agent bid from the player's ask (PR G2).
  *
  * The bid takes the ask's term, and scales the ask's annual salary AND signing
  * bonus by the posture multiplier, so the bid's total value is the same share
- * of the ask's total value the player judges offers by. A bid whose cap hit
- * exceeds 35% of the team's spendable cap is scaled down to that ceiling; if
- * the scaled bid would fall below the acceptable floor (`floorRatio` of the
- * floor ask's total value) the team skips the player instead of overriding the
- * clamp.
+ * of the ask's total value the player judges offers by. The bid is never
+ * scaled down to fit a cap-percentage ceiling. The only cap check is
+ * capHit ≤ spendableCap: a bid whose cap hit exceeds the team's spendable cap
+ * is skipped. A bid below the acceptable floor (`floorRatio` of the floor
+ * ask's total value) is skipped too; it is never raised to meet it.
  *
  * @param {object} team
  * @param {object} player
@@ -244,36 +237,29 @@ const floor1 = (n) => Math.floor(Number(n) * 10 + 1e-9) / 10;
  * @param {number} context.spendableCap   cap the team can spend now (after reserves)
  * @param {number} context.floorRatio     share of the floor ask total the bid must reach
  * @param {object} [context.floorAsk]     ask the floor is measured against (defaults to `ask`)
- * @returns {{ skipped: boolean, reason: string|null, amount: number, years: number, signingBonus: number,
- *             capHit: number, totalValue: number, clamped: boolean, teamId: number }}
+ * @returns {{ skipped: boolean, reason: 'over_spendable_cap'|'below_floor'|null, amount: number, years: number,
+ *             signingBonus: number, capHit: number, totalValue: number, teamId: number }}
  */
 export function buildAIBidFromAsk(team, player, ask, context = {}) {
   const { posture = 'middle', spendableCap = 0, floorRatio = 0, floorAsk = ask } = context;
   const factors = AI_POSTURE_BID_FACTORS[posture] ?? AI_POSTURE_BID_FACTORS.middle;
   const teamId = Number(team?.id);
   const years = Math.max(1, Math.round(safeNum(ask?.yearsTotal ?? ask?.years, 1)));
-  let amount = round1(safeNum(ask?.baseAnnual) * factors.bidMultiplier);
-  let signingBonus = round1(safeNum(ask?.signingBonus) * factors.bidMultiplier);
-  let clamped = false;
-
-  const capHitOf = () => amount + signingBonus / years;
-  const ceiling = Math.max(0, safeNum(spendableCap)) * AI_BID_CAP_CONCENTRATION;
-  if (capHitOf() > ceiling + 1e-9) {
-    const scale = ceiling > 0 ? ceiling / capHitOf() : 0;
-    amount = floor1(amount * scale);
-    signingBonus = floor1(signingBonus * scale);
-    clamped = true;
-  }
-
-  // League minimum salary (a clamp never produces an illegal contract).
-  amount = Math.max(AI_BID_MIN_ANNUAL, amount);
-
+  // League minimum salary.
+  const amount = Math.max(AI_BID_MIN_ANNUAL, round1(safeNum(ask?.baseAnnual) * factors.bidMultiplier));
+  const signingBonus = round1(safeNum(ask?.signingBonus) * factors.bidMultiplier);
+  const capHit = amount + signingBonus / years;
   const totalValue = amount * years + signingBonus;
+  const bid = { amount, years, signingBonus, capHit, totalValue, teamId };
+
+  // The only cap check: the bid's own cap hit must fit the spendable cap.
+  if (capHit - safeNum(spendableCap) > 0.001) {
+    return { ...bid, skipped: true, reason: 'over_spendable_cap' };
+  }
   const floorYears = Math.max(1, safeNum(floorAsk?.yearsTotal ?? floorAsk?.years, 1));
   const floorTotal = safeNum(floorAsk?.baseAnnual) * floorYears + safeNum(floorAsk?.signingBonus);
-  const bid = { amount, years, signingBonus, capHit: capHitOf(), totalValue, clamped, teamId };
   if (floorTotal > 0 && totalValue + 1e-9 < floorTotal * safeNum(floorRatio)) {
-    return { ...bid, skipped: true, reason: clamped ? 'clamp_below_floor' : 'below_floor' };
+    return { ...bid, skipped: true, reason: 'below_floor' };
   }
   return { ...bid, skipped: false, reason: null };
 }
