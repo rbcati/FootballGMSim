@@ -6,7 +6,7 @@ import { buildGameFlowSummary } from '../../src/core/sim/gameFlowSummary.js';
 // Wave 3: richGameSimulator now tracks per-drive data and gameFlowSummary emits
 // it (previously a permanently-deferred stub).
 
-const VALID_RESULTS = new Set(['TD', 'FG', 'Punt', 'INT', 'Fumble', 'Downs']);
+const VALID_RESULTS = new Set(['TD', 'FG', 'MissedFG', 'Punt', 'INT', 'Fumble', 'Downs']);
 
 function buildGame(seed = 11) {
   return simulateRichGame({

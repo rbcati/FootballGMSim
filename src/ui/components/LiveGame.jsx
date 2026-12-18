@@ -1268,7 +1268,7 @@ export default function LiveGame({
                 )}
                 {!!recapDrives.length && (
                   <div style={{ fontSize: "var(--text-xs)", color: "var(--text-subtle)", marginTop: 4 }}>
-                    Key drives: {recapDrives.map((d) => `${d.teamAbbr ?? "Drive"} ${d.result ?? d.summary ?? `${d.plays ?? 0}p/${d.yards ?? 0}y`}`).join(" · ")}
+                    Key drives: {recapDrives.map((d) => `${d.teamAbbr ?? "Drive"} ${(d.result === "MissedFG" ? "Missed FG" : d.result) ?? d.summary ?? `${d.plays ?? 0}p/${d.yards ?? 0}y`}`).join(" · ")}
                   </div>
                 )}
               </div>

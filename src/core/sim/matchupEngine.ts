@@ -22,6 +22,13 @@ export interface PlayContext {
   pressureOpportunityDelta?: number;
   coverageExposureDelta?: number;
   explosiveRiskDelta?: number;
+  /**
+   * Opt-in red-zone compression (default 0 = no effect). Inside the opponent 20
+   * the defense defends a shorter field: success odds drop linearly with depth
+   * (full value at the goal line, runs at 60% of the pass penalty). Success
+   * probability only — yardage is never scaled.
+   */
+  redZoneCompression?: number;
 }
 
 export interface PlayAttributionEvent {
@@ -219,7 +226,9 @@ export function resolveMatchup(
     ? clamp(ctx.pressureOpportunityDelta ?? 0, -0.06, 0.14) * Math.max(0.35, (defense.passRush ?? 50) / 75)
     : 0;
   const coverageExposure = playType === 'pass' ? clamp(ctx.coverageExposureDelta ?? 0, -0.04, 0.12) : 0;
-  const input = base + (matchupDelta * 2 * normalization) + (ctx.formBias ?? 0) - pressurePenalty - pressureOpportunity + coverageExposure - fatiguePenalty - downDistancePenalty + weatherAdjustment(ctx.weather);
+  const redZoneDepth = ctx.yardLine >= 80 ? clamp((ctx.yardLine - 80) / 20, 0, 1) : 0;
+  const redZonePenalty = clamp(ctx.redZoneCompression ?? 0, 0, 1) * redZoneDepth * (playType === 'pass' ? 1 : 0.6);
+  const input = base + (matchupDelta * 2 * normalization) + (ctx.formBias ?? 0) - pressurePenalty - pressureOpportunity + coverageExposure - fatiguePenalty - downDistancePenalty + weatherAdjustment(ctx.weather) - redZonePenalty;
   const schemeDelta = playType === 'pass' && Number.isFinite(ctx.schemeExecutionDelta)
     ? clamp(ctx.schemeExecutionDelta ?? 0, -MAX_SCHEME_EXECUTION_DELTA, MAX_SCHEME_EXECUTION_DELTA) : 0;
   const successProbability = clamp(sigmoid(input) * (1 + schemeDelta), 0.03, 0.97);

@@ -35,4 +35,26 @@ describe('rich simulator workload + kicking determinism', () => {
       }
     }
   });
+
+  it('replays pre-snap punts, field goals and missed field goals identically', () => {
+    const results = new Set<string>();
+    for (let seed = 7001; seed <= 7024; seed += 1) {
+      const first = simulateRichGame(payload(seed));
+      const again = simulateRichGame(payload(seed));
+      expect([again.homeScore, again.awayScore]).toEqual([first.homeScore, first.awayScore]);
+      expect(again.boxScore).toEqual(first.boxScore);
+      expect(again.driveSummary).toEqual(first.driveSummary);
+      expect(again).toEqual(first);
+      for (const drive of first.driveSummary) results.add(drive.result);
+      for (const side of ['home', 'away'] as const) {
+        const line = first.teamStats[side];
+        const kicker = first.boxScore[side][`${side[0]}-K-1`];
+        expect(kicker?.stats.fieldGoalsAttempted ?? 0).toBe(line.fieldGoalsAttempted);
+        expect(kicker?.stats.fieldGoalsMade ?? 0).toBe(line.fieldGoalsMade);
+        expect(first.driveSummary.filter((d) => d.team === side && d.result === 'MissedFG'))
+          .toHaveLength(line.fieldGoalsAttempted - line.fieldGoalsMade);
+      }
+    }
+    for (const result of ['Punt', 'FG', 'MissedFG', 'TD']) expect(results.has(result)).toBe(true);
+  });
 });
