@@ -1143,10 +1143,24 @@ class AiLogic {
         source = 'ai_roster_floor',
         veteranMinimumFallback = false,
         rosterTarget = null,
+        // PR G3 (both default off; omitted = unchanged behaviour):
+        // positionGroups — only shop free agents in these normalized groups.
+        // reserveSlots   — after the signing, keep the league minimum for this
+        //                  many open slots (instead of reserving the cheapest
+        //                  offers for the remaining deficit), measured against
+        //                  the lower of the cap snapshot, the authoritative
+        //                  room and team.capRoom (as aiFaSpendableCap does).
+        positionGroups = null,
+        reserveSlots = null,
     } = {}) {
         const meta = cache.getMeta();
         const fillTarget = resolveFillRosterTarget(meta, rosterTarget);
         const minHit = minimumRosterCapHit();
+        const groupFilter = Array.isArray(positionGroups) && positionGroups.length > 0
+            ? new Set(positionGroups.map((group) => normalizeRosterGroup(group)))
+            : null;
+        const fixedReserveSlots = reserveSlots == null ? null : Math.max(0, Math.floor(Number(reserveSlots) || 0));
+        const fixedReserve = fixedReserveSlots == null ? null : fixedReserveSlots * minHit;
         let signed = 0;
         const tried = new Set();
         for (let guard = 0; guard < minimum * 3; guard += 1) {
@@ -1157,14 +1171,19 @@ class AiLogic {
             if (deficit <= 0) break;
             const legalCap = resolveFillCap(team, meta);
             const cap = buildTeamCapSnapshot({ team, roster, salaryCap: legalCap });
-            const capRoom = Math.min(Number(cap.capRoom ?? 0), AiLogic.authoritativeCapRoom(teamId));
+            let capRoom = Math.min(Number(cap.capRoom ?? 0), AiLogic.authoritativeCapRoom(teamId));
+            if (fixedReserve != null) {
+                const teamCapRoom = Number(team.capRoom);
+                if (Number.isFinite(teamCapRoom)) capRoom = Math.min(capRoom, teamCapRoom);
+            }
             if (capRoom + 0.01 < minHit) break;
             const needs = AiLogic.calculateTeamNeedsFromRoster(team, roster, meta);
             const positionOrder = buildFillPositionOrder(needs, roster);
             const strategy = buildAiTeamStrategy({ team, roster, league: { year: meta?.year, phase: meta?.phase }, phase: meta?.phase, year: meta?.year });
             const capGate = makePositionCapGate(roster, fillTarget);
             const pool = cache.getAllPlayers()
-                .filter((player) => isSignableFreeAgent(player) && !tried.has(String(player.id)) && capGate.allowed(player))
+                .filter((player) => isSignableFreeAgent(player) && !tried.has(String(player.id)) && capGate.allowed(player)
+                    && (!groupFilter || groupFilter.has(normalizeRosterGroup(player?.pos))))
                 .sort((a, b) => ((capGate.capped(a) ? 1 : 0) - (capGate.capped(b) ? 1 : 0))
                     || (positionRank(normalizeRosterGroup(a?.pos), positionOrder) - positionRank(normalizeRosterGroup(b?.pos), positionOrder))
                     || (Number(b?.ovr ?? 0) - Number(a?.ovr ?? 0))
@@ -1182,6 +1201,7 @@ class AiLogic {
             // take the league minimum, and the pool can run out of them).
             const cheapest = [...offers].sort((a, b) => (a.hit - b.hit) || stableIdCompare(a.player?.id, b.player?.id));
             const reserveExcluding = (offer) => {
+                if (fixedReserve != null) return fixedReserve;
                 let sum = 0;
                 let taken = 0;
                 for (const row of cheapest) {
@@ -1207,7 +1227,9 @@ class AiLogic {
             // depth veterans (OVR < 75, never an elite player) take a one-year
             // league-minimum deal — the cheapest way to keep every slot
             // fillable — before falling back to the cheapest market offer.
-            const minimumDealFits = capRoom + 0.01 >= minHit * deficit || capRoom + 0.01 >= minHit;
+            const minimumDealFits = fixedReserve != null
+                ? capRoom + 0.01 >= minHit + fixedReserve
+                : capRoom + 0.01 >= minHit * deficit || capRoom + 0.01 >= minHit;
             if (!pick && veteranMinimumFallback && minimumDealFits) {
                 const depth = pool.filter((player) => Number(player?.ovr ?? 0) < 75);
                 if (depth.length) {
@@ -1226,7 +1248,8 @@ class AiLogic {
             }
             // Last market fallback keeps the league minimum for every other
             // open slot, so a later replacement-level signing can still fit.
-            if (!pick) pick = cheapest.find((offer) => offer.hit + minHit * (deficit - 1) <= capRoom + 0.01) ?? null;
+            const otherSlotsReserve = fixedReserve != null ? fixedReserve : minHit * (deficit - 1);
+            if (!pick) pick = cheapest.find((offer) => offer.hit + otherSlotsReserve <= capRoom + 0.01) ?? null;
             if (!pick) break;
             tried.add(String(pick.player.id));
             const beforePlayer = JSON.parse(JSON.stringify(pick.player));
@@ -1235,7 +1258,9 @@ class AiLogic {
             const capResult = AiLogic.updateTeamCap(teamId);
             // The team's own recalculated cap is the authority: a projection
             // that disagrees must never take the team over its real cap.
-            if (capResult?.ok === false || AiLogic.authoritativeCapRoom(teamId) < -0.01) {
+            const signedRoom = AiLogic.authoritativeCapRoom(teamId);
+            if (capResult?.ok === false || signedRoom < -0.01
+                || (fixedReserve != null && signedRoom < fixedReserve - 0.01)) {
                 cache.updatePlayer(pick.player.id, restoreMinimumRosterPlayerPatch(beforePlayer));
                 cache.updateTeam(teamId, beforeTeam);
                 AiLogic.updateTeamCap(teamId);
