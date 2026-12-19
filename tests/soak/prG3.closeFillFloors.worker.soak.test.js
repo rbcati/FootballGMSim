@@ -21,6 +21,11 @@
  *   - the floor pass never signs a team above POSITION_FLOOR for a group;
  *   - no floor-pass signing is cut at 53 in a way that re-opens that hole.
  *
+ * Soak tier: ~6-8 min of real-worker simulation, so it runs under
+ * `npm run test:soak` (vitest.soak.config.ts: tests/soak, *.soak.test.js),
+ * not the per-PR `test:unit` gate. The mocked close-fill unit tests stay in
+ * tests/unit/prG3.closeFillFloors.test.js.
+ *
  * Set G3_REPORT=<path> to write the measured outcome as JSON.
  */
 import 'fake-indexeddb/auto';
