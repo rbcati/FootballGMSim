@@ -25,7 +25,10 @@
 
 import { cache }        from '../db/cache.js';
 import { Transactions } from '../db/index.js';
-import { contractRemainingYears } from './contracts/contractYears.js';
+import { contractRemainingYears, getContractSchedule } from './contracts/contractYears.js';
+import { getPlayerCapHit } from './teamValidation.js';
+import { normalizeLeagueEconomy } from './economy.js';
+import { normalizeLeagueSettings } from './leagueSettings.js';
 import NewsEngine       from './news-engine.js';
 import { Constants }    from './constants.js';
 import { Utils as U }   from './utils.js';
@@ -242,6 +245,110 @@ async function executeTrade(teamAId, playerA, teamBId, playerB) {
   });
 }
 
+// ── Hard-Cap Guard ────────────────────────────────────────────────────────────
+//
+// The weekly pre-advance legality gate (worker runLegalityValidation →
+// validateLeagueTeamLegality) blocks advancing while ANY team's
+//   Σ getPlayerCapHit(roster) + team.deadCap  >  salaryCap
+// so an AI-to-AI swap that pushes a team over the cap deadlocks the save.
+// These helpers reproduce that accounting exactly so runAIToAITrades can
+// refuse such a swap before anything is mutated.
+
+/** Conservative float tolerance ($1, in $M): a swap must clear the cap by it. */
+const AI_TRADE_CAP_EPSILON = 1e-6;
+
+/**
+ * The hard cap the legality gate enforces: worker getLeagueSetting('salaryCap')
+ * reads getSafeMeta(), which overrides settings.salaryCap with the normalized
+ * economy's currentSalaryCap before normalizeLeagueSettings clamps it.
+ */
+export function resolveAiTradeHardCap(meta = {}) {
+  const economy = normalizeLeagueEconomy(meta?.economy ?? {}, { year: meta?.year });
+  const settings = normalizeLeagueSettings({
+    ...(meta?.settings ?? {}),
+    salaryCap: economy.currentSalaryCap,
+  });
+  const cap = Number(settings?.salaryCap);
+  return Number.isFinite(cap) ? cap : Constants.SALARY_CAP.HARD_CAP;
+}
+
+/**
+ * Current-year dead cap charged to the team that trades this player away.
+ * Mirrors worker accrueReleaseDeadCap (shared by the release and user-trade
+ * paths): the unamortized signing-bonus proration accelerates; post-June-1
+ * phases (incl. 'regular') charge one year's proration now and defer the rest
+ * to deadMoneyNextYear, otherwise every remaining year lands now. Only the
+ * current-year share counts toward team.deadCap, which is what the gate reads.
+ */
+export function getTradeDeadCapThisYear(player, phase) {
+  const contract = player?.contract;
+  if (!contract || typeof contract !== 'object') return 0;
+  const schedule = getContractSchedule(contract);
+  const scheduled = schedule.status === 'scheduled';
+  const yearsRemaining = scheduled
+    ? Math.max(schedule.bonusProrationYears - schedule.index, 0)
+    : Math.max(contract.years ?? 1, 1);
+  const yearsTotal = scheduled
+    ? schedule.bonusProrationYears
+    : Math.max(contract.yearsTotal ?? yearsRemaining, 1);
+  const annualBonus = Number(contract.signingBonus ?? 0) / yearsTotal;
+  if (!Number.isFinite(annualBonus) || annualBonus <= 0 || !(yearsRemaining > 0)) return 0;
+  const isPostJune1 = Constants.SALARY_CAP.POST_JUNE1_PHASES.includes(phase);
+  return isPostJune1 && yearsRemaining > 1 ? annualBonus : annualBonus * yearsRemaining;
+}
+
+/** Cap used exactly as validateLeagueTeamLegality computes it. */
+export function computeLegalityCapUsed(team, roster = []) {
+  const payroll = roster.reduce(
+    (sum, p) => (p?.status === 'free_agent' ? sum : sum + getPlayerCapHit(p)),
+    0,
+  );
+  return payroll + Number(team?.deadCap ?? 0);
+}
+
+function projectSwapSide({ team, roster, outgoing, incoming, hardCap, phase }) {
+  const outgoingKey = String(outgoing?.id);
+  const capBefore = computeLegalityCapUsed(team, roster);
+  const deadCapAcceleration = getTradeDeadCapThisYear(outgoing, phase);
+  const postRoster = [...roster.filter((p) => String(p?.id) !== outgoingKey), incoming];
+  const capAfter = computeLegalityCapUsed(
+    { deadCap: Number(team?.deadCap ?? 0) + deadCapAcceleration },
+    postRoster,
+  );
+  const overBefore = capBefore > hardCap;
+  // A team at/under the cap must stay under it; a team somehow already over
+  // may only trade if the swap does not deepen its overage.
+  const ok = overBefore
+    ? capAfter <= capBefore
+    : capAfter <= hardCap - AI_TRADE_CAP_EPSILON;
+  return {
+    teamId: team?.id ?? null,
+    capBefore,
+    capAfter,
+    outgoingCapHit: getPlayerCapHit(outgoing),
+    incomingCapHit: getPlayerCapHit(incoming),
+    deadCapAcceleration,
+    overBefore,
+    ok,
+  };
+}
+
+/**
+ * Exact post-trade hard-cap check for a 1-for-1 AI swap, for BOTH teams:
+ *   capAfter = Σ capHit(roster − outgoing + incoming) + team.deadCap + deadCapThisYear(outgoing)
+ * Pure: reads its inputs only and mutates nothing.
+ */
+export function evaluateAiTradeCapLegality({
+  teamA, rosterA = [], playerFromA,
+  teamB, rosterB = [], playerFromB,
+  hardCap, phase,
+}) {
+  const cap = Number(hardCap);
+  const sideA = projectSwapSide({ team: teamA, roster: rosterA, outgoing: playerFromA, incoming: playerFromB, hardCap: cap, phase });
+  const sideB = projectSwapSide({ team: teamB, roster: rosterB, outgoing: playerFromB, incoming: playerFromA, hardCap: cap, phase });
+  return { ok: Number.isFinite(cap) && sideA.ok && sideB.ok, hardCap: cap, teamA: sideA, teamB: sideB };
+}
+
 // ── Main Entry Point ──────────────────────────────────────────────────────────
 
 /**
@@ -260,6 +367,7 @@ export async function runAIToAITrades() {
 
   const userTeamId  = meta.userTeamId;
   const allTeams    = cache.getAllTeams().filter(t => t.id !== userTeamId);
+  const hardCap     = resolveAiTradeHardCap(meta);
 
   // Randomise order so the same teams don't always trade first.
   const shuffled = U.shuffle([...allTeams]);
@@ -430,7 +538,22 @@ export async function runAIToAITrades() {
 
       if (shouldBlockCpuUniformPlayerSwap(playerFromA, playerFromB)) continue;
 
-      // Trade is fair — execute it.
+      // Hard-cap guard: skip any swap that would leave either team over the cap
+      // the pre-advance legality gate enforces (incl. outgoing bonus dead cap).
+      // Rosters/teams are read fresh so earlier trades this run are reflected.
+      const capCheck = evaluateAiTradeCapLegality({
+        teamA: cache.getTeam(teamA.id) ?? teamA,
+        rosterA: cache.getPlayersByTeam(teamA.id),
+        playerFromA,
+        teamB: cache.getTeam(teamB.id) ?? teamB,
+        rosterB: cache.getPlayersByTeam(teamB.id),
+        playerFromB,
+        hardCap,
+        phase: meta.phase,
+      });
+      if (!capCheck.ok) continue;
+
+      // Trade is fair and cap-legal — execute it.
       await executeTrade(teamA.id, playerFromA, teamB.id, playerFromB);
       tradedTeams.add(teamA.id);
       tradedTeams.add(teamB.id);
