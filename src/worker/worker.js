@@ -343,7 +343,7 @@ import {
   summarizeWhyTeamWon,
 } from '../core/gameSummary.js';
 import { getScoutingRangeFromProfile, scoreDraftBoardEntry } from '../core/draft/draftScouting.js';
-import { countByPositionGroup, normalizePositionGroup as normalizeRosterGroup, POSITION_FLOOR as ROSTER_POSITION_FLOOR } from '../core/roster/positionCaps.js';
+import { countByPositionGroup, normalizePositionGroup as normalizeRosterGroup, POSITION_FLOOR as ROSTER_POSITION_FLOOR, getPositionCaps } from '../core/roster/positionCaps.js';
 import {
   DraftPickInventoryError,
   applyPickOwnershipRepairs,
@@ -14354,8 +14354,145 @@ function generateUndraftedFreeAgents(count, meta) {
   return pool.length;
 }
 
+// ── AI positional floors at free-agency close (PR G3) ────────────────────────
+const CLOSE_FILL_FLOOR_SOURCE = 'ai_close_fill_floor';
+const CLOSE_FILL_FLOOR_GROUPS = Object.keys(ROSTER_POSITION_FLOOR);
+
+/** Lower is worse; teams with the worst record get a scarce floor player first. */
+function closeFillTeamWinPct(team) {
+  const wins = Number(team?.wins ?? 0);
+  const losses = Number(team?.losses ?? 0);
+  const ties = Number(team?.ties ?? 0);
+  const games = wins + losses + ties;
+  return games > 0 ? (wins + ties * 0.5) / games : 0.5;
+}
+
+/**
+ * Sign ONE free agent of `group` for an AI team, up to its POSITION_FLOOR only.
+ * Refuses (with the reason) rather than break the 90-man limit, the
+ * 'offseason' position cap or the 53-slot cap reserve (aiFaSpendableCap).
+ * Never generates, cuts or restructures anyone.
+ */
+async function signCloseFillFloorPlayer(team, group, { transactionSink, offseasonCaps }) {
+  const roster = cache.getPlayersByTeam(team.id);
+  if (roster.length >= Constants.ROSTER_LIMITS.OFFSEASON) return { reason: 'roster_90' };
+  const have = countByPositionGroup(roster)[group] ?? 0;
+  if (have >= ROSTER_POSITION_FLOOR[group]) return { reason: null };
+  if (have >= (offseasonCaps[group] ?? Number.POSITIVE_INFINITY)) return { reason: 'offseason_cap' };
+  const inGroup = cache.getAllPlayers().filter((p) => isSignableFreeAgent(p) && normalizeRosterGroup(p?.pos) === group);
+  if (inGroup.length === 0) return { reason: 'empty_pool' };
+  // The PR G2 acceptance gate: room left after the league minimum for every
+  // other open slot up to 53. Nothing affordable within it is a cap refusal.
+  if (AiLogic.aiFaSpendableCap(team.id) <= 0) return { reason: 'cap' };
+  const rosterAfter = roster.length + 1;
+  const before = new Set(roster.map((p) => String(p.id)));
+  const result = await AiLogic.fillRosterToMinimumGreedy(team.id, {
+    minimum: rosterAfter,
+    transactionSink,
+    source: CLOSE_FILL_FLOOR_SOURCE,
+    veteranMinimumFallback: true,
+    rosterTarget: 'offseason',
+    positionGroups: [group],
+    reserveSlots: Math.max(0, Constants.ROSTER_LIMITS.REGULAR_SEASON - rosterAfter),
+  });
+  if (!result?.signed) return { reason: 'cap' };
+  const added = cache.getPlayersByTeam(team.id).find((p) => !before.has(String(p.id)));
+  return { reason: null, playerId: added?.id ?? null };
+}
+
+/**
+ * Floor-first pass before the 46-body count fill: AI teams below a
+ * POSITION_FLOOR group (QB 2, K 1, P 1, ...) sign up to that floor and never
+ * beyond it. Round robin — at most one player per team per short group per
+ * round — scarcest groups first (lowest pool-supply / floor-demand ratio),
+ * deeper holes first, then worst record, then team id. The user team is
+ * excluded unconditionally, also in headless batch sims.
+ *
+ * @returns {{ signed: Array<{teamId, playerId, group, round}>, unfilled: Array<{teamId, abbr, group, have, floor, reason}> }}
+ */
+export async function fillAiPositionalFloorsAtFreeAgencyClose({ transactionSink = null } = {}) {
+  const meta = cache.getMeta();
+  const offseasonCaps = getPositionCaps('offseason');
+  const aiTeams = cache.getAllTeams()
+    .filter((team) => !sameEntityId(team?.id, meta?.userTeamId))
+    .sort((a, b) => stableIdCompare(a?.id, b?.id));
+  const holeKey = (teamId, group) => `${teamId}|${group}`;
+  const blocked = new Map();
+  const signed = [];
+  const openHoles = () => {
+    const holes = [];
+    for (const team of aiTeams) {
+      const counts = countByPositionGroup(cache.getPlayersByTeam(team.id));
+      for (const group of CLOSE_FILL_FLOOR_GROUPS) {
+        const floor = ROSTER_POSITION_FLOOR[group];
+        const have = counts[group] ?? 0;
+        if (have < floor) holes.push({ team, group, have, floor, deficit: floor - have });
+      }
+    }
+    return holes;
+  };
+  const maxRounds = Math.max(...Object.values(ROSTER_POSITION_FLOOR));
+  for (let round = 1; round <= maxRounds; round += 1) {
+    const holes = openHoles().filter((hole) => !blocked.has(holeKey(hole.team.id, hole.group)));
+    if (holes.length === 0) break;
+    const supply = {};
+    for (const p of cache.getAllPlayers()) {
+      if (!isSignableFreeAgent(p)) continue;
+      const group = normalizeRosterGroup(p?.pos);
+      supply[group] = (supply[group] ?? 0) + 1;
+    }
+    const demand = {};
+    for (const hole of holes) demand[hole.group] = (demand[hole.group] ?? 0) + hole.deficit;
+    const ratio = (group) => (supply[group] ?? 0) / demand[group];
+    const groups = Object.keys(demand).sort((a, b) => (ratio(a) - ratio(b))
+      || (CLOSE_FILL_FLOOR_GROUPS.indexOf(a) - CLOSE_FILL_FLOOR_GROUPS.indexOf(b)));
+    let progressed = false;
+    for (const group of groups) {
+      const queue = holes.filter((hole) => hole.group === group)
+        .sort((a, b) => (b.deficit - a.deficit) || (a.have - b.have)
+          || (closeFillTeamWinPct(a.team) - closeFillTeamWinPct(b.team))
+          || stableIdCompare(a.team.id, b.team.id));
+      for (const hole of queue) {
+        const outcome = await signCloseFillFloorPlayer(hole.team, group, { transactionSink, offseasonCaps });
+        if (outcome.playerId != null) {
+          signed.push({ teamId: hole.team.id, playerId: outcome.playerId, group, round });
+          progressed = true;
+        } else if (outcome.reason) {
+          blocked.set(holeKey(hole.team.id, group), outcome.reason);
+        }
+      }
+    }
+    if (!progressed) break;
+  }
+  const unfilled = openHoles().map((hole) => {
+    let reason = blocked.get(holeKey(hole.team.id, hole.group)) ?? null;
+    if (!reason) {
+      // Not refused in a round (rounds ran out): classify the hole as it stands.
+      const roster = cache.getPlayersByTeam(hole.team.id);
+      if (roster.length >= Constants.ROSTER_LIMITS.OFFSEASON) reason = 'roster_90';
+      else if (hole.have >= (offseasonCaps[hole.group] ?? Number.POSITIVE_INFINITY)) reason = 'offseason_cap';
+      else if (!cache.getAllPlayers().some((p) => isSignableFreeAgent(p) && normalizeRosterGroup(p?.pos) === hole.group)) reason = 'empty_pool';
+      else reason = 'cap';
+    }
+    return { teamId: hole.team.id, abbr: hole.team.abbr ?? null, group: hole.group, have: hole.have, floor: hole.floor, reason };
+  });
+  return { signed, unfilled };
+}
+
 // ── AI roster floor at free-agency close ─────────────────────────────────────
 async function fillAiRostersAtFreeAgencyClose() {
+  // PR G3: positional floors first (AI teams only, up to POSITION_FLOOR), then
+  // the 46-body count fill below, unchanged.
+  try {
+    const floorReport = await fillAiPositionalFloorsAtFreeAgencyClose();
+    cache.setMeta({ lastCloseFillFloorReport: { year: cache.getMeta()?.year ?? null, ...floorReport } });
+    if (floorReport.unfilled.length > 0) {
+      console.info(`[Worker] FA close floor pass: signed ${floorReport.signed.length}; unfilled ${floorReport.unfilled
+        .map((row) => `${row.abbr ?? row.teamId}:${row.group}${row.have}<${row.floor}(${row.reason})`).join(', ')}`);
+    }
+  } catch (err) {
+    console.warn('[Worker] AI positional floor pass at free-agency close failed (non-fatal):', err?.message);
+  }
   try {
     // Before the draft, fill only to 53 minus the draft allowance: rookies take
     // the remaining spots, and filling to 53 first would leave no cap room for
