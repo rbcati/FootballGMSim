@@ -225,9 +225,9 @@ import { processPlayerProgression } from '../core/progression-logic.js';
 import { getZeroStats as getZeroSeasonStatsSchema } from '../state/statsSchema.js';
 import { getDevelopmentRateModifier } from '../core/coaching-philosophy-effects.js';
 import { normalizeTeamStaff } from '../core/staff/staffPhilosophy.js';
-import { processOffseasonEvolution, processWeeklyEvolution } from '../core/progression/evolutionEngine.ts';
+import { processOffseasonEvolution, processWeeklyEvolution, capPositiveAttributeGainsAtPotential } from '../core/progression/evolutionEngine.ts';
 import { buildTeamDevelopmentFocusMap as buildCanonicalDevelopmentFocusMap } from './developmentFocus.js';
-import { derivePlayerVisibleRatingsPatch } from './playerDerivedRatings.js';
+import { derivePlayerVisibleRatingsPatch, calculateOverallFromAttributesV2, computeV2OvrOffset } from './playerDerivedRatings.js';
 import { evaluateRetirements }     from '../core/retirement-system.js';
 import { runAIToAITrades, evaluateCounterOffer } from '../core/trade-logic.js';
 import { runWeeklyAIToAITrading, TRADING_WEEKS, DEADLINE_CONFIG, isRival } from '../core/trades/aiToAiTradeEngine.js';
@@ -4012,7 +4012,12 @@ async function handleAdvanceWeek(payload, id, operationScope = null) {
     for (const migrated of migratedPlayers) {
       const player = cache.getPlayer(migrated.id);
       if (!player?.attributesV2) {
-        cache.updatePlayer(migrated.id, { attributesV2: migrated.attributesV2 });
+        // PR J1: calibrate once, at conversion, so the displayed overall does
+        // not jump when attributesV2 first drive it.
+        cache.updatePlayer(migrated.id, {
+          attributesV2: migrated.attributesV2,
+          v2OvrOffset: computeV2OvrOffset(player, migrated.attributesV2),
+        });
       }
     }
   }
@@ -5806,6 +5811,8 @@ function applyWeeklyEvolution({ week, seasonId, results, metaObj }) {
     seasonId,
     seed: buildDeterministicSeed(buildEvolutionSeedKey(Number(metaObj?.year ?? 2025), week, 'weekly_evolution_v1')),
     teamFocusByTeamId: buildTeamDevelopmentFocusMap(metaObj),
+    // PR J1: growth stops at potential, judged on the displayed overall.
+    overallForAttributes: calculateOverallFromAttributesV2,
   });
 
   const gameFlashByPlayer = new Map();
@@ -13554,6 +13561,7 @@ async function handleAdvanceOffseason(payload, id) {
     seasonId: Number(meta?.year ?? 2025),
     seed: buildDeterministicSeed(buildEvolutionSeedKey(Number(meta?.year ?? 2025), 0, 'offseason_evolution_v1')),
     teamFocusByTeamId: focusByTeamId,
+    overallForAttributes: calculateOverallFromAttributesV2,
   });
   const touchedAttrTeamIds = new Set();
   // An attributesV2 player with no net change gets no update: clear last
@@ -13585,11 +13593,20 @@ async function handleAdvanceOffseason(payload, id) {
         attrV2 = patched;
       }
     }
+    // PR J1: the coaching multiplier can enlarge gains past potential; the
+    // same ceiling applies after it (gains only, declines untouched).
+    if (player.attributesV2) {
+      attrV2 = capPositiveAttributeGainsAtPotential(player, player.attributesV2, attrV2, calculateOverallFromAttributesV2);
+    }
     const history = Array.isArray(player?.growthHistory) ? player.growthHistory : [];
     // OVR before this offseason's evolution patch: progressionDelta is the
     // real OVR change. growthHistoryEntry.totalDelta stays the SUM of the
     // per-attribute deltas (15 attributes), which is not an OVR delta.
-    const ovrBeforeEvolution = Number(player.ovr);
+    // PR J1: measured on one formula (displayed V2 overall before -> after),
+    // so a conversion jump is never counted as development.
+    const ovrBeforeEvolution = player.attributesV2
+      ? Number(calculateOverallFromAttributesV2(player, player.attributesV2))
+      : Number(player.ovr);
     const visibleRatingsPatch = derivePlayerVisibleRatingsPatch(player, attrV2);
     const ovrAfterEvolution = Number(visibleRatingsPatch?.ovr ?? player.ovr);
     const offseasonOvrDelta = Number.isFinite(ovrBeforeEvolution) && Number.isFinite(ovrAfterEvolution)
@@ -17278,7 +17295,12 @@ async function handleWatchGame(payload, id) {
   );
   for (const migrated of migratedPlayers) {
     const player = cache.getPlayer(migrated.id);
-    if (!player?.attributesV2) cache.updatePlayer(migrated.id, { attributesV2: migrated.attributesV2 });
+    if (!player?.attributesV2) {
+      cache.updatePlayer(migrated.id, {
+        attributesV2: migrated.attributesV2,
+        v2OvrOffset: computeV2OvrOffset(player, migrated.attributesV2),
+      });
+    }
   }
 
   const useNewSimulationEngine = Boolean(getLeagueSetting('useNewSimulationEngine', false)) && matchups.length === 1;

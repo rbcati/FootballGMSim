@@ -12,7 +12,15 @@ export interface EvolutionPlayer {
   growthHistory?: Array<Record<string, unknown>>;
   lastEvolutionWeek?: string | null;
   isSchemeFit?: boolean;
+  potential?: number | null;
+  v2OvrOffset?: number | null;
 }
+
+/**
+ * Displayed (calibrated) overall a player would show with the given
+ * attributes. Supplied by the worker; without it the potential ceiling is off.
+ */
+export type OverallForAttributes = (player: EvolutionPlayer, attributes: AttributesV2) => number | null | undefined;
 
 export interface EvolutionGameResult {
   home?: number | string;
@@ -49,6 +57,7 @@ export interface WeeklyEvolutionInput {
   seasonId: number;
   seed: number;
   teamFocusByTeamId?: Record<string, TeamDevelopmentFocus>;
+  overallForAttributes?: OverallForAttributes;
 }
 
 export interface PlayerEvolutionUpdate {
@@ -361,6 +370,86 @@ function applyPositionXp(
   }
 }
 
+function applyDeltas(base: AttributesV2, deltas: Partial<Record<keyof AttributesV2, number>>, positiveCap: number): AttributesV2 {
+  const next = { ...base };
+  for (const key of ATTRIBUTE_KEYS) {
+    let delta = num(deltas[key]);
+    if (delta > 0) delta = Math.min(delta, positiveCap);
+    if (delta === 0) continue;
+    next[key] = clamp(num(next[key]) + delta, 25, 99);
+  }
+  return next;
+}
+
+/**
+ * Potential ceiling on growth (PR J1). Only positive deltas are ever reduced;
+ * negative deltas (decline) pass through untouched. With no finite potential,
+ * no overall function, or no positive delta, the deltas are returned as-is.
+ *
+ * Compares the displayed (calibrated) overall, never the raw attributesV2 one:
+ *  - at or above potential: every positive delta becomes 0;
+ *  - below potential: positive deltas share the largest common cap k that
+ *    keeps the resulting overall at or below potential.
+ */
+export function capPositiveGainsAtPotential(
+  player: EvolutionPlayer,
+  base: AttributesV2,
+  deltas: Partial<Record<keyof AttributesV2, number>>,
+  overallForAttributes?: OverallForAttributes,
+): Partial<Record<keyof AttributesV2, number>> {
+  if (typeof overallForAttributes !== 'function') return deltas;
+  if (player?.potential == null) return deltas;
+  const potential = Number(player.potential);
+  if (!Number.isFinite(potential)) return deltas;
+  let maxPositive = 0;
+  for (const key of ATTRIBUTE_KEYS) maxPositive = Math.max(maxPositive, num(deltas[key]));
+  if (maxPositive <= 0) return deltas;
+
+  const current = Number(overallForAttributes(player, base));
+  if (!Number.isFinite(current)) return deltas;
+
+  let cap = 0;
+  if (current < potential) {
+    for (let k = maxPositive; k > 0; k -= 1) {
+      const projected = Number(overallForAttributes(player, applyDeltas(base, deltas, k)));
+      if (Number.isFinite(projected) && projected <= potential) { cap = k; break; }
+    }
+  }
+  if (cap >= maxPositive) return deltas;
+
+  const capped: Partial<Record<keyof AttributesV2, number>> = { ...deltas };
+  for (const key of ATTRIBUTE_KEYS) {
+    if (num(capped[key]) > cap) capped[key] = cap;
+  }
+  return capped;
+}
+
+/**
+ * The same ceiling applied to a finished attribute set (e.g. after the
+ * worker's coaching multiplier enlarged the offseason gains): positive gains
+ * over `base` are capped, lower or unchanged attributes are kept as they are.
+ */
+export function capPositiveAttributeGainsAtPotential(
+  player: EvolutionPlayer,
+  base: AttributesV2,
+  next: AttributesV2,
+  overallForAttributes?: OverallForAttributes,
+): AttributesV2 {
+  const gains: Partial<Record<keyof AttributesV2, number>> = {};
+  for (const key of ATTRIBUTE_KEYS) {
+    const gain = num(next[key]) - num(base[key]);
+    if (gain > 0) gains[key] = gain;
+  }
+  const capped = capPositiveGainsAtPotential(player, base, gains, overallForAttributes);
+  if (capped === gains) return next;
+  const result = { ...next };
+  for (const key of ATTRIBUTE_KEYS) {
+    const gain = num(gains[key]);
+    if (gain > 0) result[key] = num(base[key]) + num(capped[key]);
+  }
+  return result;
+}
+
 type EvolutionDeltaRow = { playerId: string; attr: keyof AttributesV2; delta: number; earnedDelta?: number };
 
 function applyParityGuardrail(entries: EvolutionDeltaRow[], playerCount: number) {
@@ -478,10 +567,11 @@ export function processWeeklyEvolution(input: WeeklyEvolutionInput): WeeklyEvolu
   const updates: PlayerEvolutionUpdate[] = [];
   const developmentEvents: WeeklyEvolutionResult['developmentEvents'] = [];
 
-  for (const [playerId, deltas] of deltasByPlayer.entries()) {
+  for (const [playerId, earnedDeltas] of deltasByPlayer.entries()) {
     const player = playersById.get(playerId);
     if (!player?.attributesV2) continue;
 
+    const deltas = capPositiveGainsAtPotential(player, player.attributesV2, earnedDeltas, input.overallForAttributes);
     const nextAttributes = { ...player.attributesV2 };
     let totalDelta = 0;
     for (const key of ATTRIBUTE_KEYS) {
@@ -492,7 +582,7 @@ export function processWeeklyEvolution(input: WeeklyEvolutionInput): WeeklyEvolu
     }
 
     const acc = accumulators.get(playerId);
-    const consumedDeltas = consumedDeltasByPlayer.get(playerId) ?? deltas;
+    const consumedDeltas = consumedDeltasByPlayer.get(playerId) ?? earnedDeltas;
     const nextXp: Partial<Record<keyof AttributesV2, number>> = { ...(player.attributeXp ?? {}) };
     const ageCurve = getAgeCurve(player.age, player.pos);
     for (const key of ATTRIBUTE_KEYS) {
@@ -552,6 +642,7 @@ export interface OffseasonEvolutionInput {
   seasonId: number;
   seed: number;
   teamFocusByTeamId?: Record<string, TeamDevelopmentFocus>;
+  overallForAttributes?: OverallForAttributes;
 }
 
 export function processOffseasonEvolution(input: OffseasonEvolutionInput): WeeklyEvolutionResult {
@@ -570,6 +661,7 @@ export function processOffseasonEvolution(input: OffseasonEvolutionInput): Weekl
     const staffBonus = (num(teamFocus?.staffQuality) / 100) * 1.5;
     const seasonGains = weeklyGainsSinceLastOffseason(player);
 
+    const proposed: Partial<Record<keyof AttributesV2, number>> = {};
     for (const key of ATTRIBUTE_KEYS) {
       // Offseason is more aggressive based on age
       const baseGrowth = ageCurve.growth > 1.1 ? 3 : ageCurve.growth > 0.9 ? 1 : ageCurve.growth < 0.6 ? -4 : -1;
@@ -580,7 +672,18 @@ export function processOffseasonEvolution(input: OffseasonEvolutionInput): Weekl
       if (delta > 0) {
         delta = Math.min(delta, Math.max(0, SEASON_ATTRIBUTE_GAIN_CAP - num(seasonGains[key])));
       }
+      proposed[key] = delta;
+    }
+    const allowed = capPositiveGainsAtPotential(player, player.attributesV2, proposed, input.overallForAttributes);
+    // Whether the patch applies is decided on the proposed deltas, exactly as
+    // before the potential ceiling existed: a player whose proposed deltas net
+    // to 0 still gets no patch, so the ceiling never starts applying declines
+    // the base engine skipped.
+    let proposedTotal = 0;
+    for (const key of ATTRIBUTE_KEYS) proposedTotal += num(proposed[key]);
 
+    for (const key of ATTRIBUTE_KEYS) {
+      const delta = num(allowed[key]);
       if (delta !== 0) {
         nextAttributes[key] = clamp(num(nextAttributes[key]) + delta, 25, 99);
         deltas[key] = delta;
@@ -588,7 +691,7 @@ export function processOffseasonEvolution(input: OffseasonEvolutionInput): Weekl
       }
     }
 
-    if (totalDelta !== 0) {
+    if (proposedTotal !== 0) {
       updates.push({
         playerId: String(player.id),
         attributesV2: nextAttributes,
