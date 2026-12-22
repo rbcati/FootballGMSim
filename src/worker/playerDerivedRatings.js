@@ -156,7 +156,11 @@ function fallbackOverall(attributesV2) {
   return values.reduce((sum, value) => sum + value, 0) / values.length;
 }
 
-export function calculateOverallFromAttributesV2(player, attributesV2 = player?.attributesV2) {
+/**
+ * Overall from attributesV2 on the position weights alone, without the
+ * player's conversion calibration. Used to measure that calibration.
+ */
+export function calculateRawOverallFromAttributesV2(player, attributesV2 = player?.attributesV2) {
   if (!attributesV2 || typeof attributesV2 !== 'object') return null;
   const position = normalizePosition(player?.pos);
   const weights = POSITION_ATTRIBUTE_WEIGHTS[position] ?? [];
@@ -167,6 +171,41 @@ export function calculateOverallFromAttributesV2(player, attributesV2 = player?.
 
   const weighted = weights.reduce((sum, [key, weight]) => sum + (numeric(attributesV2[key], 50) * weight), 0);
   return clamp(Math.round(weighted), 25, 99);
+}
+
+/**
+ * The player's stored conversion calibration (PR J1). Players converted
+ * before it existed, or never converted, have none: 0.
+ */
+export function getV2OvrOffset(player) {
+  const offset = Number(player?.v2OvrOffset);
+  return Number.isFinite(offset) ? Math.round(offset) : 0;
+}
+
+/**
+ * One-time calibration taken when a player's attributesV2 are first created:
+ * the gap between the overall he showed before conversion and the raw
+ * attributesV2 overall of his new attributes. The migrator's fixed per-key
+ * offsets otherwise shift the displayed overall by up to about ±7 depending on
+ * position (OL/DL up, WR down) the first time attributesV2 drive it. The
+ * attributes themselves are never changed, so the game sim reads the same
+ * values it always did.
+ */
+export function computeV2OvrOffset(player, attributesV2 = player?.attributesV2) {
+  const before = Number(player?.ovr);
+  const raw = calculateRawOverallFromAttributesV2(player, attributesV2);
+  if (!Number.isFinite(before) || !Number.isFinite(raw)) return 0;
+  return Math.round(before) - raw;
+}
+
+/**
+ * Displayed overall from attributesV2: the raw position-weighted overall plus
+ * the player's conversion calibration (0 when he has none).
+ */
+export function calculateOverallFromAttributesV2(player, attributesV2 = player?.attributesV2) {
+  const raw = calculateRawOverallFromAttributesV2(player, attributesV2);
+  if (!Number.isFinite(raw)) return raw;
+  return clamp(raw + getV2OvrOffset(player), 25, 99);
 }
 
 export function derivePlayerVisibleRatingsPatch(player, attributesV2 = player?.attributesV2) {

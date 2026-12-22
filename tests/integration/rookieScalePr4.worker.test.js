@@ -20,7 +20,24 @@
  *     raw contract, and traded / legacy / legacy-'offseason' cases reload.
  */
 import 'fake-indexeddb/auto';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+
+// The rollover matrix follows two specific drafted rookies through three
+// offseasons. A random retirement roll (e.g. sudden_motivation) would remove
+// one of them and end the contract checks early, so only those two ids are
+// dropped from the retirement result. evaluateRetirements still runs for the
+// whole league with the same random draws; every other player retires as usual.
+const retirementExemptIds = vi.hoisted(() => new Set());
+vi.mock('../../src/core/retirement-system.js', async () => {
+  const actual = await vi.importActual('../../src/core/retirement-system.js');
+  return {
+    ...actual,
+    evaluateRetirements: (...args) => {
+      const result = actual.evaluateRetirements(...args);
+      return { ...result, retirements: result.retirements.filter((r) => !retirementExemptIds.has(String(r.id))) };
+    },
+  };
+});
 import { loadWorkerModule, dispatchWorker } from '../../src/testSupport/dynastySoakRunner.js';
 import { cache } from '../../src/db/cache.js';
 import { DEFAULT_TEAMS } from '../../src/data/default-teams.js';
@@ -198,6 +215,8 @@ describe.sequential('PR 4 rookie scale through the worker', () => {
       userRookieId: userPick.playerId, userRookiePick: userPick,
       aiRookieId: aiPick.playerId, aiRookiePick: aiPick, aiTeamId: Number(aiPick.teamId),
     });
+    retirementExemptIds.add(String(userPick.playerId));
+    retirementExemptIds.add(String(aiPick.playerId));
 
     // The final pick rolls the season over (UDFAs released, cap rolled).
     const best = cache.getAllPlayers().filter((p) => p.status === 'draft_eligible').sort((a, b) => (b.ovr ?? 0) - (a.ovr ?? 0))[0];

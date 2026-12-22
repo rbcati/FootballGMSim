@@ -412,6 +412,26 @@ export function buildPlayerGuid(player = {}) {
     return `${nameSlug}_${year}_${pos}_${token}`;
 }
 
+/**
+ * Largest Day-0 potential headroom (potential - ovr) for a player of this
+ * position and age (PR J1). Growth-window players keep room to develop, more
+ * the further they are from the end of that window; prime players have a
+ * little; players past their prime have almost none. Windows follow the same
+ * PEAK_AGES boundaries as progression (growth up to peak - 2, prime to
+ * peak + 2, decline after).
+ */
+export function dayZeroPotentialHeadroomMax(pos, age) {
+    const peak = Number(C?.PLAYER_CONFIG?.PEAK_AGES?.[String(pos ?? '').toUpperCase()] ?? 27);
+    const growthEnd = peak - 2;
+    const a = Number(age);
+    if (!Number.isFinite(a) || a <= growthEnd) {
+        const yearsLeft = Number.isFinite(a) ? growthEnd - a : 0;
+        return Math.min(24, 8 + 4 * yearsLeft);
+    }
+    if (a <= peak + 2) return 4;
+    return 1;
+}
+
 function makePlayer(pos, age = null, ovr = null, eliteNames = null) {
     if (!U || !C) throw new Error('Utils and Constants must be loaded');
 
@@ -420,7 +440,9 @@ function makePlayer(pos, age = null, ovr = null, eliteNames = null) {
     const playerOvr = calculateOvr(pos, ratings);
     const contractDetails = generateContract(playerOvr, pos);
 
-    const playerPotential = Math.min(99, playerOvr + U.rand(0, 30));
+    // One RNG draw, as before, so everything generated after it is unchanged.
+    const potentialHeadroom = U.rand(0, dayZeroPotentialHeadroomMax(pos, playerAge));
+    const playerPotential = Math.max(playerOvr, Math.min(99, playerOvr + potentialHeadroom));
     const college = generateCollege();
     const personalityProfile = generatePersonalityProfile({ college, age: playerAge });
     const combineResults = simulateCombineResults(pos, ratings);
