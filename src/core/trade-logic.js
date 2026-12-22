@@ -26,9 +26,11 @@
 import { cache }        from '../db/cache.js';
 import { Transactions } from '../db/index.js';
 import { contractRemainingYears, getContractSchedule } from './contracts/contractYears.js';
+import { accrueReleaseDeadCap } from './contracts/releaseDeadCap.js';
 import { getPlayerCapHit } from './teamValidation.js';
 import { normalizeLeagueEconomy } from './economy.js';
 import { normalizeLeagueSettings } from './leagueSettings.js';
+import AiLogic          from './ai-logic.js';
 import NewsEngine       from './news-engine.js';
 import { Constants }    from './constants.js';
 import { Utils as U }   from './utils.js';
@@ -211,9 +213,16 @@ async function executeTrade(teamAId, playerA, teamBId, playerB) {
   const teamB = cache.getTeam(teamBId);
   if (!teamA || !teamB) return;
 
+  // Trading a player away accelerates his unamortized signing bonus onto the
+  // team that sends him, so book it before he moves.
+  accrueReleaseDeadCap(teamAId, playerA.contract, meta);
+  accrueReleaseDeadCap(teamBId, playerB.contract, meta);
+
   // Swap team assignments in the cache.
   cache.updatePlayer(playerA.id, { teamId: teamBId });
   cache.updatePlayer(playerB.id, { teamId: teamAId });
+  AiLogic.updateTeamCap(teamAId);
+  AiLogic.updateTeamCap(teamBId);
 
   // Record transactions (one entry per team).
   const txBase = {

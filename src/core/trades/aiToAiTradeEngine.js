@@ -14,6 +14,7 @@ import { getAssetValue } from './assetValuation.js';
 import { applyTradePersonaModifier } from '../ai/frontOfficePersonaEngine.js';
 import { filterTradablePicks } from '../draft/pickTradability.js';
 import { sameEntityId } from '../referenceIntegrity.js';
+import { computeLegalityCapUsed, getTradeDeadCapThisYear } from '../trade-logic.js';
 
 // ── Constants ──────────────────────────────────────────────────────────────────
 
@@ -221,6 +222,41 @@ export function computeCapImpact(team, incomingPlayer, outgoingPlayer) {
   const outSalary = Number(outgoingPlayer?.contract?.baseAnnual ?? outgoingPlayer?.salary ?? 0);
   const postTradeCap = capSpace - inSalary + outSalary;
   return { postTradeCap, isLegal: postTradeCap >= 0 };
+}
+
+// ── evaluateAiTradePackageCap ──────────────────────────────────────────────────
+
+/** Same $1 tolerance (in $M) as the 1-for-1 guard in trade-logic. */
+const PACKAGE_CAP_EPSILON = 1e-6;
+
+function projectPackageSide({ team, roster, outgoing, incoming, hardCap, phase }) {
+  const outgoingIds = new Set(outgoing.map((p) => String(p.id)));
+  const capBefore = computeLegalityCapUsed(team, roster);
+  const deadCapAcceleration = outgoing.reduce((sum, p) => sum + getTradeDeadCapThisYear(p, phase), 0);
+  const capAfter = computeLegalityCapUsed(
+    { deadCap: Number(team?.deadCap ?? 0) + deadCapAcceleration },
+    [...roster.filter((p) => !outgoingIds.has(String(p?.id))), ...incoming],
+  );
+  // A team already over the cap may trade only if it does not go further over.
+  const ok = capBefore > hardCap ? capAfter <= capBefore : capAfter <= hardCap - PACKAGE_CAP_EPSILON;
+  return { capBefore, capAfter, deadCapAcceleration, ok };
+}
+
+/**
+ * Exact post-trade hard-cap check for a package of any size, for both teams.
+ * The player-for-pick counterpart of trade-logic's evaluateAiTradeCapLegality:
+ * same cap accounting (prorated bonus and this year's dead cap included) and
+ * the same over-the-cap rule. Picks carry no cap charge. Pure.
+ */
+export function evaluateAiTradePackageCap({
+  teamA, rosterA = [], playersFromA = [],
+  teamB, rosterB = [], playersFromB = [],
+  hardCap, phase,
+}) {
+  const cap = Number(hardCap);
+  const sideA = projectPackageSide({ team: teamA, roster: rosterA, outgoing: playersFromA, incoming: playersFromB, hardCap: cap, phase });
+  const sideB = projectPackageSide({ team: teamB, roster: rosterB, outgoing: playersFromB, incoming: playersFromA, hardCap: cap, phase });
+  return { ok: Number.isFinite(cap) && sideA.ok && sideB.ok, teamA: sideA, teamB: sideB };
 }
 
 // ── validateTradeBalance ───────────────────────────────────────────────────────

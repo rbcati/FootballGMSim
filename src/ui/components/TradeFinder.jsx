@@ -65,7 +65,7 @@ export default function TradeFinder({ league, actions, onPlayerSelect, onOpenTra
   const [targetAgeMax, setTargetAgeMax] = useState(35);
 
   useEffect(() => {
-    if (workspace?.partnerTeamId !== undefined && Number(workspace?.partnerTeamId) !== Number(selectedPartnerId)) {
+    if (workspace?.partnerTeamId !== undefined && canonicalIdKey(workspace.partnerTeamId) !== canonicalIdKey(selectedPartnerId)) {
       setSelectedPartnerId(workspace?.partnerTeamId ?? null);
     }
     if (Array.isArray(workspace?.outgoingPlayerIds) && JSON.stringify(workspace.outgoingPlayerIds) !== JSON.stringify(outgoingPlayers)) {
@@ -108,7 +108,7 @@ export default function TradeFinder({ league, actions, onPlayerSelect, onOpenTra
     needsSummary: computeTeamNeedsSummary(t),
   })), [teams, week]);
 
-  const selectedPartner = useMemo(() => teams.find((t) => Number(t.id) === Number(selectedPartnerId)), [teams, selectedPartnerId]);
+  const selectedPartner = useMemo(() => teams.find((t) => sameEntityId(t.id, selectedPartnerId)), [teams, selectedPartnerId]);
 
   const selectedOutgoingPlayers = useMemo(() => outgoingPlayers.map((id) => userRoster.find((p) => sameEntityId(p.id, id))).filter(Boolean), [outgoingPlayers, userRoster]);
   const selectedOutgoingPicks = useMemo(() => outgoingPicks.map((id) => userPicks.find((p) => String(p.id) === String(id))).filter(Boolean), [outgoingPicks, userPicks]);
@@ -236,8 +236,18 @@ export default function TradeFinder({ league, actions, onPlayerSelect, onOpenTra
     }
   }, [onOpenTradeCenter]);
 
+  // Incoming players belong to the current partner: a new partner starts empty.
+  const selectPartner = (teamId, incoming = []) => {
+    const samePartner = sameEntityId(teamId, selectedPartnerId);
+    setSelectedPartnerId(teamId);
+    setIncomingPlayers((prev) => {
+      const kept = samePartner ? prev : [];
+      return [...kept, ...incoming.filter((id) => !kept.some((keptId) => sameEntityId(keptId, id)))];
+    });
+  };
+
   const askWhatTheyOffer = useCallback((partnerId = selectedPartnerId) => {
-    const partner = teams.find((t) => Number(t.id) === Number(partnerId));
+    const partner = teams.find((t) => sameEntityId(t.id, partnerId));
     if (!partner) {
       setHelperReason('Select a partner team before requesting an offer.');
       setHelperContext({ status: 'error', reasons: ['No trade partner selected.'] });
@@ -256,12 +266,14 @@ export default function TradeFinder({ league, actions, onPlayerSelect, onOpenTra
     });
   }, [selectedPartnerId, teams, teamsWithIntel, outgoingValue]);
 
-  const makeDealWork = () => {
-    if (!selectedPartner) return;
-    const theirRoster = [...(selectedPartner.roster ?? [])].sort((a, b) => (b.ovr ?? 0) - (a.ovr ?? 0));
+  const makeDealWork = (partnerId) => {
+    const partner = teams.find((t) => sameEntityId(t.id, partnerId));
+    if (!partner) return;
+    selectPartner(partner.id);
+    const theirRoster = [...(partner.roster ?? [])].sort((a, b) => (b.ovr ?? 0) - (a.ovr ?? 0));
     const incoming = incomingPlayers.map((id) => theirRoster.find((p) => sameEntityId(p.id, id))).filter(Boolean);
     const adjustment = buildCounterAdjustment({
-      partnerTeam: teamsWithIntel.find((t) => Number(t.id) === Number(selectedPartner.id)) ?? selectedPartner,
+      partnerTeam: teamsWithIntel.find((t) => sameEntityId(t.id, partner.id)) ?? partner,
       outgoingPlayers: selectedOutgoingPlayers,
       outgoingPicks: selectedOutgoingPicks,
       incomingPlayers: incoming,
@@ -351,14 +363,14 @@ export default function TradeFinder({ league, actions, onPlayerSelect, onOpenTra
         <CardHeader><CardTitle>Likely Trade Partners</CardTitle></CardHeader>
         <CardContent style={{ display: 'grid', gap: 8 }}>
           {partnerRanks.slice(0, 8).map((row) => (
-            <div key={row.teamId} style={{ border: '1px solid var(--hairline)', borderRadius: 8, padding: 8, background: Number(selectedPartnerId) === Number(row.teamId) ? 'var(--accent-muted)' : 'var(--surface)' }}>
+            <div key={row.teamId} style={{ border: '1px solid var(--hairline)', borderRadius: 8, padding: 8, background: sameEntityId(selectedPartnerId, row.teamId) ? 'var(--accent-muted)' : 'var(--surface)' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}><strong>{row.teamName}</strong><Badge variant="outline">Fit {row.fitScore}</Badge></div>
               <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>{row.direction} · Record {(teams.find((t) => Number(t.id) === Number(row.teamId))?.wins ?? 0)}-{(teams.find((t) => Number(t.id) === Number(row.teamId))?.losses ?? 0)} · Need: {row.positionNeed} · Cap: {row.capAbility}</div>
               <div style={{ fontSize: 12 }}>{prefLabel[row.preference]}. {row.reasons[0] ?? 'Contextual fit available after selecting package.'}</div>
               <div style={{ display: 'flex', gap: 6, marginTop: 6, flexWrap: 'wrap' }}>
-                <Button className="btn" onClick={() => { setSelectedPartnerId(row.teamId); onOpenTradeCenter?.(); }}>Open in Builder</Button>
+                <Button className="btn" onClick={() => { selectPartner(row.teamId); onOpenTradeCenter?.(); }}>Open in Builder</Button>
                 <Button className="btn" onClick={() => askWhatTheyOffer(row.teamId)}>Ask what they would offer</Button>
-                <Button className="btn" onClick={() => { setSelectedPartnerId(row.teamId); makeDealWork(); }}>Make this deal work</Button>
+                <Button className="btn" onClick={() => makeDealWork(row.teamId)}>Make this deal work</Button>
               </div>
             </div>
           ))}
@@ -427,8 +439,7 @@ export default function TradeFinder({ league, actions, onPlayerSelect, onOpenTra
                 <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>{row.fitHint}</div>
                 <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                   <Button className="btn" onClick={() => {
-                    setSelectedPartnerId(row.teamId);
-                    setIncomingPlayers((prev) => prev.includes(row.playerId) ? prev : [...prev, row.playerId]);
+                    selectPartner(row.teamId, [row.playerId]);
                     onOpenTradeCenter?.();
                   }}>Prefill in Builder</Button>
                   <Button className="btn" onClick={() => onPlayerSelect?.(row.playerId)}>Player</Button>

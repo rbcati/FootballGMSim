@@ -59,11 +59,12 @@ import { resolveFreeAgencyLoadStatus } from "../utils/freeAgencyLoadStatus.js";
 import { resolveFreeAgencyDayView } from "../utils/freeAgencyDayView.js";
 import {
   buildFreeAgencyPendingCapContext,
+  computeFaCapBreakdown,
   computeFaCapPreview,
   contractAnnualCapHit,
   resolveFreeAgencyReservedCap,
   resolveFreeAgencyRookieReserve,
-  resolveFreeAgentAskCapHit,
+  resolveFreeAgentAskContract,
   resolveFreeAgentAskCost,
   resolveFreeAgentAskTerms,
 } from "../utils/freeAgencyCapContext.js";
@@ -667,9 +668,21 @@ export function SignInlineForm({ player, capRoom, rosterCount = 53, rosterLimit 
       teamId: pendingCapContext?.teamId ?? null,
       rookieReserve: pendingCapContext?.rookieReserve ?? 0,
       playerId: player?.id,
-      proposedCapHit: offerCapHit,
+      contract: offerContract,
     }) ?? (Number(capRoom) - offerCapHit)
     : proposedReservation.estimatedCapRoomAfterPending;
+  // The same figures as separate rows: what the team's cap room will actually
+  // be once he signs, then the money still set aside for other moves.
+  const rookieReserve = pendingCapContext?.rookieReserve ?? 0;
+  const capBreakdown = computeFaCapBreakdown({
+    capRoom,
+    contract: offerContract,
+    ledger: pendingCapContext?.pendingOffers ?? [],
+    teamId: pendingCapContext?.teamId ?? null,
+    playerId: player?.id,
+    rookieReserve,
+    otherPending: hasLedger || !proposedReservation ? null : capRoom - offerCapHit - postMoveCap,
+  });
   const postMoveRoster = Number(rosterCount) + 1;
   const projectedWarnings = proposedReservation?.warnings ?? [];
 
@@ -848,11 +861,17 @@ export function SignInlineForm({ player, capRoom, rosterCount = 53, rosterLimit 
       <div style={{ marginTop: "var(--space-3)", maxWidth: 360 }}>
         <CapImpactSummary
           title={`Sign ${player.name} · cap impact`}
-          currentRoom={capRoom}
-          incoming={offerCapHit}
+          currentRoom={capBreakdown?.capRoom ?? capRoom}
+          incoming={capBreakdown?.capHit ?? offerCapHit}
           outgoing={0}
-          projectedRoom={postMoveCap}
+          projectedRoom={capBreakdown?.roomAfterSigning}
           incomingLabel="This contract (annual)"
+          projectedLabel="Cap room after signing"
+          holds={[
+            { label: 'Other pending offers', amount: capBreakdown?.otherPending ?? 0 },
+            { label: 'Projected rookie reserve', amount: capBreakdown?.rookieReserve ?? 0 },
+          ]}
+          afterHoldsLabel="Left for other moves"
         />
       </div>
     </Wrapper>
@@ -1112,9 +1131,9 @@ export default function FreeAgency({
     const ledger = faState?.pendingOffers;
     if (!Array.isArray(ledger)) return null;
     return (player) => {
-      const askCapHit = resolveFreeAgentAskCapHit(player);
-      if (askCapHit == null) return null;
-      return computeFaCapPreview({ capRoom, ledger, teamId: activeTeamId, rookieReserve, playerId: player?.id, proposedCapHit: askCapHit });
+      const contract = resolveFreeAgentAskContract(player);
+      if (contract == null) return null;
+      return computeFaCapPreview({ capRoom, ledger, teamId: activeTeamId, rookieReserve, playerId: player?.id, contract });
     };
   }, [faState?.pendingOffers, capRoom, activeTeamId, rookieReserve]);
   const marketAnalysis = useMemo(() => buildFreeAgencyMarketAnalysis({
@@ -1365,7 +1384,9 @@ export default function FreeAgency({
                 <button type="button" onClick={() => onPlayerSelect?.(row._player)} style={{ width: "100%", textAlign: "left", background: "transparent", border: 0, padding: 0 }}>
                   <div style={{ fontWeight: 700 }}>{row.name} · {row.pos} · OVR {row.ovr}</div>
                   <div style={{ fontSize: "var(--text-xs)", color: "var(--text-muted)" }}>{row.recommendation} · fit {row.fitScore} · {row.capFit} · {row.replacementDeltaLabel}</div>
-                  <div data-testid={`fa-card-cap-after-${row.playerId}`} style={{ fontSize: "var(--text-xs)", color: "var(--text-subtle)" }}>{row.capImpactLabel}</div>
+                  <div data-testid={`fa-card-cap-after-${row.playerId}`} style={{ fontSize: "var(--text-xs)", color: "var(--text-subtle)" }}>
+                    {row.capImpactLabel}{cardCapPreview && rookieReserve > 0 ? ` (after ${formatMoneyM(rookieReserve)} rookie reserve)` : ""}
+                  </div>
                 </button>
                 <Button size="sm" variant="outline" onClick={() => setWatchlistIds((prev) => { const next = new Set(prev); if (next.has(row.playerId)) next.delete(row.playerId); else next.add(row.playerId); return next; })}>{watchlistIds.has(row.playerId) ? "Unwatch" : "Watch"}</Button>
               </div>

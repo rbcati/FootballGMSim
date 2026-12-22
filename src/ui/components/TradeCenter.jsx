@@ -1,4 +1,4 @@
-import { canonicalIdKey } from '../../core/referenceIntegrity.js';
+import { canonicalIdKey, sameEntityId } from '../../core/referenceIntegrity.js';
 /**
  * TradeCenter.jsx — Full premium trade interface
  * Zen GM + Pocket GM 3 + Madden 26 mobile style
@@ -430,6 +430,11 @@ export default function TradeCenter({ league, actions, initialTradeContext = nul
   const toAssetId = canonicalIdKey;
 
   const [targetId, setTargetId] = useState(initialTradeContext?.partnerTeamId ?? null);
+  // Team id 0 is a real partner; only null/undefined means none is chosen.
+  const hasPartner = targetId !== null && targetId !== undefined;
+  const targetIdRef = useRef(targetId);
+  targetIdRef.current = targetId;
+  const rosterRequestRef = useRef(0);
   const [myRoster, setMyRoster] = useState([]);
   const [theirRoster, setTheirRoster] = useState([]);
   const [myTeam, setMyTeam] = useState(null);
@@ -469,15 +474,29 @@ export default function TradeCenter({ league, actions, initialTradeContext = nul
 
   const fetchRosters = useCallback(async (tId) => {
     if (!actions?.getRoster || myTeamId == null) return;
+    const requestId = ++rosterRequestRef.current;
     setLoading(true);
     try {
       const [myResp, theirResp] = await Promise.all([actions.getRoster(myTeamId), tId != null ? actions.getRoster(tId) : Promise.resolve(null)]);
       if (myResp?.payload) { setMyRoster(myResp.payload.players ?? []); setMyTeam(myResp.payload.team); }
-      if (theirResp?.payload) { setTheirRoster(theirResp.payload.players ?? []); setTheirTeam(theirResp.payload.team); }
-    } catch (e) { console.error(e); } finally { setLoading(false); }
+      // A slow reply for a team the user has since left must not replace the current partner.
+      if (theirResp?.payload && sameEntityId(tId, targetIdRef.current)) { setTheirRoster(theirResp.payload.players ?? []); setTheirTeam(theirResp.payload.team); }
+    } catch (e) { console.error(e); } finally { if (requestId === rosterRequestRef.current) setLoading(false); }
   }, [myTeamId, actions]);
 
-  useEffect(() => { if (targetId) fetchRosters(targetId); }, [targetId, fetchRosters]);
+  // Never show the previous partner's players under a new partner.
+  useEffect(() => {
+    setTheirRoster((prev) => (prev.length > 0 ? [] : prev));
+    setTheirTeam(null);
+  }, [targetId]);
+  useEffect(() => { if (hasPartner) fetchRosters(targetId); }, [hasPartner, targetId, fetchRosters]);
+
+  const openTeam = (teamId) => {
+    if (!sameEntityId(teamId, targetId)) {
+      setReceiving(new Set()); setTheirPicks([]); setCounterOfferId(null); setTradeResult(null);
+    }
+    setTargetId(Number(teamId));
+  };
 
   const liveMyTeam = useMemo(() => league?.teams?.find(t => t.id === myTeamId) ?? myTeam, [league?.teams, myTeamId, myTeam]);
   const liveTheirTeam = useMemo(() => targetId != null ? (league?.teams?.find(t => t.id === targetId) ?? theirTeam) : theirTeam, [league?.teams, targetId, theirTeam]);
@@ -851,7 +870,7 @@ export default function TradeCenter({ league, actions, initialTradeContext = nul
       ]}
     />
     <StickySubnav title="Package actions">
-      {targetId && <Button className="btn btn-primary" onClick={handlePropose} disabled={!hasSelection || submitting || tradeLocked}>{submitting ? "Evaluating…" : counterOfferId ? "Send Counter" : "Propose Trade"}</Button>}
+      {hasPartner && <Button className="btn btn-primary" onClick={handlePropose} disabled={!hasSelection || submitting || tradeLocked}>{submitting ? "Evaluating…" : counterOfferId ? "Send Counter" : "Propose Trade"}</Button>}
       <Button className="btn" onClick={() => { setOffering(new Set()); setReceiving(new Set()); setMyPicks([]); setTheirPicks([]); setTradeResult(null); }}>Clear Trade</Button>
     </StickySubnav>
     <Card className="card-premium"><CardContent className="p-4 trade-center-v2">
@@ -967,7 +986,7 @@ export default function TradeCenter({ league, actions, initialTradeContext = nul
                       <Button size="sm" disabled={tradeLocked || isAccepting} title={tradeLocked ? "Trades locked until the offseason." : undefined} onClick={() => handleAcceptIncomingTrade(offer)}>{isAccepting ? "Accepting…" : "Accept"}</Button>
                       <Button size="sm" variant="secondary" disabled={tradeLocked} title={tradeLocked ? "Trades locked until the offseason." : undefined} onClick={() => actions?.rejectIncomingTrade?.(offer.id)}>Reject</Button>
                       <Button size="sm" variant="outline" disabled={tradeLocked} title={tradeLocked ? "Trades locked until the offseason." : undefined} onClick={() => startCounterOffer(offer)}>Counter</Button>
-                      <Button size="sm" variant="outline" onClick={() => setTargetId(Number(offer.offeringTeamId))}>Open Team</Button>
+                      <Button size="sm" variant="outline" onClick={() => openTeam(offer.offeringTeamId)}>Open Team</Button>
                     </div>
                   </div>
                 );
@@ -1026,7 +1045,7 @@ export default function TradeCenter({ league, actions, initialTradeContext = nul
                       <div style={{ marginBottom: 6, color: "var(--text-muted)" }}>Counter mode — submit with current target player for a quick counter, or open Trade Builder to customize your bundle.</div>
                       <div style={{ display: "flex", gap: 6 }}>
                         <Button size="sm" disabled={blockAction === 'countering'} onClick={() => handleSubmitBlockCounter(offer)}>{blockAction === 'countering' ? "Sending…" : "Quick Counter"}</Button>
-                        <Button size="sm" variant="outline" onClick={() => { setTargetId(Number(offer.aiTeamId)); setBlockCounterOfferId(null); }}>Open Builder</Button>
+                        <Button size="sm" variant="outline" onClick={() => { openTeam(offer.aiTeamId); setBlockCounterOfferId(null); }}>Open Builder</Button>
                         <Button size="sm" variant="ghost" onClick={() => setBlockCounterOfferId(null)}>Cancel</Button>
                       </div>
                     </div>
@@ -1036,7 +1055,7 @@ export default function TradeCenter({ league, actions, initialTradeContext = nul
                       <Button size="sm" disabled={tradeLocked || blockAction === 'accepting'} title={tradeLocked ? "Trades locked until the offseason." : undefined} onClick={() => handleAcceptBlockOffer(offer)}>{blockAction === 'accepting' ? "Accepting…" : "Accept"}</Button>
                       <Button size="sm" variant="secondary" disabled={!!blockAction} onClick={() => handleRejectBlockOffer(offer)}>Reject</Button>
                       <Button size="sm" variant="outline" disabled={tradeLocked} title={tradeLocked ? "Trades locked until the offseason." : undefined} onClick={() => handleCounterBlockOffer(offer)}>Counter</Button>
-                      <Button size="sm" variant="outline" onClick={() => setTargetId(Number(offer.aiTeamId))}>Open Team</Button>
+                      <Button size="sm" variant="outline" onClick={() => openTeam(offer.aiTeamId)}>Open Team</Button>
                     </div>
                   )}
                 </div>
@@ -1061,7 +1080,7 @@ export default function TradeCenter({ league, actions, initialTradeContext = nul
               })}
             </select>
           </div>
-          {targetId && liveTheirTeam && (
+          {hasPartner && liveTheirTeam && (
             <div className="trade-target-pill">
               <span className="trade-target-pill__label">Working with</span>
               <strong>{liveTheirTeam.name}</strong>
@@ -1079,7 +1098,7 @@ export default function TradeCenter({ league, actions, initialTradeContext = nul
               )}
             </div>
           )}
-          {targetId && <Button className="btn btn-primary" onClick={handlePropose} disabled={!hasSelection || submitting || tradeLocked}>{submitting ? "Evaluating…" : counterOfferId ? "Send Counter" : "Propose Trade"}</Button>}
+          {hasPartner && <Button className="btn btn-primary" onClick={handlePropose} disabled={!hasSelection || submitting || tradeLocked}>{submitting ? "Evaluating…" : counterOfferId ? "Send Counter" : "Propose Trade"}</Button>}
         </div>
         <div style={{ marginTop: 8, display: "grid", gap: 4 }}>
           <div style={{ fontSize: "var(--text-xs)", color: "var(--text-muted)" }}>{liveMyTeam?.abbr ?? "You"} · {formatNeedsLine(myNeedsSummary)}</div>

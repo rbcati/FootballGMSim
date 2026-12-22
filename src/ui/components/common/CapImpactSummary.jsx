@@ -24,6 +24,11 @@ import React from 'react';
  * @param {string} [props.outgoingLabel] Override label for the outgoing row.
  * @param {number} [props.warnThreshold] Projected room at/below this is flagged (default 0).
  * @param {string} [props.warningText]   Override the default warning copy.
+ * @param {string} [props.projectedLabel] Override label for the projected row.
+ * @param {{label: string, amount: number}[]} [props.holds] Money set aside but not
+ *                                        spent (e.g. a rookie reserve). Listed under
+ *                                        the projected room; never part of it.
+ * @param {string} [props.afterHoldsLabel] Label for the room left once holds are out.
  */
 export default function CapImpactSummary({
   currentRoom = 0,
@@ -35,6 +40,9 @@ export default function CapImpactSummary({
   outgoingLabel = 'Salary freed',
   warnThreshold = 0,
   warningText,
+  projectedLabel = 'Projected cap room',
+  holds = [],
+  afterHoldsLabel = 'Left after set-asides',
 }) {
   const current = Number(currentRoom) || 0;
   const inc = Number(incoming) || 0;
@@ -59,8 +67,14 @@ export default function CapImpactSummary({
     { key: 'current', label: 'Current cap room', value: fmt(current), color: 'var(--text)' },
     { key: 'outgoing', label: outgoingLabel, value: out > 0 ? `+${fmt(out)}` : fmt(0), color: out > 0 ? 'var(--success)' : 'var(--text-muted)' },
     { key: 'incoming', label: incomingLabel, value: inc > 0 ? `-${fmt(inc)}` : fmt(0), color: inc > 0 ? 'var(--warning)' : 'var(--text-muted)' },
-    { key: 'projected', label: 'Projected cap room', value: fmt(projected), color: projectedColor, strong: true },
+    { key: 'projected', label: projectedLabel, value: fmt(projected), color: projectedColor, strong: true },
   ];
+  const activeHolds = holds.filter((hold) => Number(hold.amount) > 0);
+  if (activeHolds.length > 0) {
+    const left = activeHolds.reduce((room, hold) => room - Number(hold.amount), projected);
+    activeHolds.forEach((hold) => rows.push({ key: `hold-${hold.label}`, label: hold.label, value: `-${fmt(hold.amount)}`, color: 'var(--text-muted)' }));
+    rows.push({ key: 'after-holds', label: afterHoldsLabel, value: fmt(left), color: left < 0 ? 'var(--danger)' : 'var(--text)', strong: true });
+  }
 
   return (
     <div
@@ -83,6 +97,7 @@ export default function CapImpactSummary({
         {rows.map((row) => (
           <div
             key={row.key}
+            data-row={row.key}
             style={{
               display: 'flex',
               justifyContent: 'space-between',

@@ -44,9 +44,11 @@ describe('Re-signing Center execution', () => {
     const { view, actions } = setup({ quote: { canCommit: false, terms, blockReason: 'Cap room short by $2.0M (extension adds $5.0M, room is $3.0M)' } });
     fireEvent.click(view.getAllByRole('button', { name: 'Extend', exact: true })[0]);
     await waitFor(() => expect(view.getByRole('alert').textContent).toContain('Cap room short by $2.0M'));
-    fireEvent.click(view.getByRole('button', { name: 'Confirm extension' }));
-    await waitFor(() => expect(view.getByRole('status').textContent).toContain('Cap room short by $2.0M'));
+    const confirm = view.getByRole('button', { name: 'Confirm extension' });
+    expect(confirm.disabled).toBe(true);
+    fireEvent.click(confirm);
     expect(actions.extendContract).not.toHaveBeenCalled();
+    expect(view.getByRole('alert').textContent).toContain('Cap room short by $2.0M');
   });
 
   it('keeps Confirm disabled until the worker quote for this player arrives', async () => {

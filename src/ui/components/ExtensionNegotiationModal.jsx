@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { formatMoneyM, safeRound, toFiniteNumber } from "../utils/numberFormatting.js";
 import { buildRouteRequestKey } from "../utils/requestLoopGuard.js";
 import useStableRouteRequest from "../hooks/useStableRouteRequest.js";
+import useExtensionQuote from "../hooks/useExtensionQuote.js";
 import { getAgentBadgeMeta, hydratePlayerAgent } from "../../core/contracts/agentNegotiationEngine.js";
 import { deriveNegotiationContext, NEGOTIATION_STANCES } from "../selectors/deriveNegotiationContext.js";
 import { evaluateReSignPriority, inferTeamDirection } from "../../core/contract-market.js";
@@ -22,6 +23,23 @@ const AGENT_TONE_CLASSES = {
   ring_chaser: 'bg-amber-100 text-amber-800 dark:bg-amber-950/40 dark:text-amber-400',
 };
 
+const annualCapHit = (contract) => toFiniteNumber(contract?.baseAnnual, 0)
+  + toFiniteNumber(contract?.signingBonus, 0) / Math.max(1, toFiniteNumber(contract?.yearsTotal ?? contract?.years, 1));
+
+/**
+ * Why the worker would refuse `offer`, or null. The quote says whether any deal
+ * can be committed; the offer on screen can still cost more than the quoted
+ * terms, so its extra cap hit is checked against the quote's cap room.
+ */
+function describeOfferBlock(quote, offer) {
+  if (!quote) return null;
+  if (!quote.canCommit) return quote.blockReason ?? 'The player will not extend right now.';
+  if (quote.capHitDelta == null || quote.capRoom == null || !quote.terms || !offer) return null;
+  const added = quote.capHitDelta + annualCapHit(offer) - annualCapHit(quote.terms);
+  const short = added - quote.capRoom;
+  return short > 1e-6 ? `Cap room short by $${short.toFixed(1)}M (extension adds $${added.toFixed(1)}M, room is $${quote.capRoom.toFixed(1)}M)` : null;
+}
+
 export default function ExtensionNegotiationModal({
   player,
   actions,
@@ -38,6 +56,9 @@ export default function ExtensionNegotiationModal({
   const [submitting, setSubmitting] = useState(false);
   const [offer, setOffer] = useState(null);
   const [response, setResponse] = useState(null);
+  const [submitCount, setSubmitCount] = useState(0);
+  // Asked again after each submission: a refusal can freeze negotiations.
+  const { quote, loading: quoteLoading } = useExtensionQuote({ actions, playerId: player?.id, teamId, refreshKey: submitCount });
   const requestKey = useMemo(() => buildRouteRequestKey("extension-ask", player?.id), [player?.id]);
   const fetchExtensionAsk = React.useCallback(async () => {
     const resp = await actions?.getExtensionAsk?.(player?.id);
@@ -111,8 +132,12 @@ export default function ExtensionNegotiationModal({
     [askYears, askBaseAnnual, askSigningBonus],
   );
 
+  const isAccepted = response?.status === 'accepted';
+  const blockReason = isAccepted ? null : describeOfferBlock(quote, offer);
+  const canSubmit = isAskValid && !!offer && !submitting && !quoteLoading && !isFrozen && !isAccepted && !blockReason;
+
   const handleAccept = async () => {
-    if (!isAskValid || submitting || !offer) return;
+    if (!canSubmit) return;
     setSubmitting(true);
     setResponse(null);
     try {
@@ -123,6 +148,7 @@ export default function ExtensionNegotiationModal({
       if (payload.status === 'counter' && payload.counter) setOffer(payload.counter);
     } finally {
       setSubmitting(false);
+      setSubmitCount((count) => count + 1);
     }
   };
 
@@ -295,6 +321,11 @@ export default function ExtensionNegotiationModal({
                   {Array.isArray(response.reasons) && response.reasons.length > 0 ? ` · ${response.reasons.join(', ')}` : ''}
                 </div>
               )}
+              {blockReason && (
+                <div role="alert" style={{ marginBottom: 10, fontSize: 12, fontWeight: 700, color: 'var(--danger)' }}>
+                  Cannot extend: {blockReason}
+                </div>
+              )}
               <div style={{ display: "flex", gap: "var(--space-3)" }}>
 
                 <Button className="btn" onClick={onClose} style={{ flex: 1 }}>
@@ -302,6 +333,7 @@ export default function ExtensionNegotiationModal({
                 </Button>
                 <Button
                   className="btn btn-primary"
+                  disabled={!canSubmit}
                   onClick={handleAccept}
                   style={{
                     flex: 1,

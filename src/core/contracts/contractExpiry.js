@@ -59,6 +59,34 @@ export function expiryReason(player) {
 }
 
 /**
+ * One contract with a season ticked off. Rookie-scale contracts move to next
+ * year's scheduled pay so every direct reader of baseAnnual sees the right
+ * contract year. An invalid schedule is reported and left alone: baseAnnual is
+ * never guessed. Only meaningful with more than one year left.
+ */
+function tickContractSeason(current, years) {
+  const nextYears = years - 1;
+  const contract = { ...current, years: nextYears };
+  if (current.yearsRemaining != null) contract.yearsRemaining = nextYears;
+  const schedule = getContractSchedule(current);
+  if (schedule.status === 'scheduled') contract.baseAnnual = schedule.byYear[schedule.index + 1];
+  return { contract, schedule };
+}
+
+/**
+ * The contract a player still has once the season just played is counted, for
+ * steps that run before the expiry plan is applied. Same rule as the plan: a
+ * re-committed deal describes the upcoming seasons and is returned as is.
+ * Returns null when no year is left.
+ */
+export function contractAfterPlayedSeason(player) {
+  const years = contractYears(player);
+  if (years == null || !player.contract) return null;
+  if (wasRecommitted(player)) return years > 0 ? player.contract : null;
+  return years > 1 ? tickContractSeason(player.contract, years).contract : null;
+}
+
+/**
  * Build the expiry plan for every player.
  *
  * @param {object[]} players
@@ -95,17 +123,9 @@ export function planContractExpiry(players = []) {
       });
       continue;
     }
-    const nextYears = years - 1;
-    const contract = { ...player.contract, years: nextYears };
-    if (player.contract.yearsRemaining != null) contract.yearsRemaining = nextYears;
-    // Rookie-scale contracts move to next year's scheduled pay so every
-    // direct reader of baseAnnual sees the right contract year. An invalid
-    // schedule is reported and left alone: baseAnnual is never guessed.
-    const schedule = getContractSchedule(player.contract);
+    const { contract, schedule } = tickContractSeason(player.contract, years);
     if (schedule.status === 'scheduled') {
-      const nextBase = schedule.byYear[schedule.index + 1];
-      const baseAnnualChanged = nextBase !== player.contract.baseAnnual;
-      contract.baseAnnual = nextBase;
+      const baseAnnualChanged = contract.baseAnnual !== player.contract.baseAnnual;
       decrements.push({ playerId: player.id, contract, teamId: player.teamId, baseAnnualChanged });
       continue;
     }

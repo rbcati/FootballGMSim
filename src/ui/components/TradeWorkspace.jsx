@@ -1,3 +1,4 @@
+import { sameEntityId } from '../../core/referenceIntegrity.js';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import TradeFinder from './TradeFinder.jsx';
 import TradeCenter from './TradeCenter.jsx';
@@ -39,7 +40,7 @@ export default function TradeWorkspace({ league, actions, onPlayerSelect, onNavi
     [league?.teams, league?.userTeamId],
   );
   const partnerTeam = useMemo(
-    () => (league?.teams ?? []).find((t) => Number(t.id) === Number(workspace.partnerTeamId)),
+    () => (league?.teams ?? []).find((t) => sameEntityId(t.id, workspace.partnerTeamId)),
     [league?.teams, workspace.partnerTeamId],
   );
   // Baseline cap snapshots (canonical worker fields; "—" when unavailable).
@@ -65,7 +66,10 @@ export default function TradeWorkspace({ league, actions, onPlayerSelect, onNavi
 
   useEffect(() => {
     if (initialPartnerTeamId == null) return;
-    setWorkspace((prev) => mergeTradeWorkspaceState(prev, { partnerTeamId: Number(initialPartnerTeamId) }));
+    setWorkspace((prev) => mergeTradeWorkspaceState(prev, {
+      partnerTeamId: Number(initialPartnerTeamId),
+      ...(sameEntityId(prev.partnerTeamId, initialPartnerTeamId) ? {} : { incomingPlayerIds: [] }),
+    }));
   }, [initialPartnerTeamId]);
 
   return (

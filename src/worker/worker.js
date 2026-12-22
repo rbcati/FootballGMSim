@@ -113,7 +113,8 @@ import {
 } from '../core/contract-market.js';
 import { getTeamContextForNegotiation } from '../core/teamContext/negotiationContext.js';
 import { evaluateContractOffer } from '../core/contracts/negotiation.js';
-import { planContractExpiry, RECOMMITTED_DECISIONS } from '../core/contracts/contractExpiry.js';
+import { planContractExpiry, contractAfterPlayedSeason, RECOMMITTED_DECISIONS } from '../core/contracts/contractExpiry.js';
+import { accrueReleaseDeadCap } from '../core/contracts/releaseDeadCap.js';
 import { buildNextPlayoffRound, resolveSuperBowlResult, PlayoffBracketError, PLAYOFF_WEEKS } from '../core/playoffs/playoffBracket.js';
 import { seedConferencePlayoffField } from '../core/playoffs/playoffSeeding.js';
 import { leaderTeamAbbr } from '../core/leaders/leaderTeamAbbr.js';
@@ -229,8 +230,8 @@ import { processOffseasonEvolution, processWeeklyEvolution, capPositiveAttribute
 import { buildTeamDevelopmentFocusMap as buildCanonicalDevelopmentFocusMap } from './developmentFocus.js';
 import { derivePlayerVisibleRatingsPatch, calculateOverallFromAttributesV2, computeV2OvrOffset } from './playerDerivedRatings.js';
 import { evaluateRetirements }     from '../core/retirement-system.js';
-import { runAIToAITrades, evaluateCounterOffer } from '../core/trade-logic.js';
-import { runWeeklyAIToAITrading, TRADING_WEEKS, DEADLINE_CONFIG, isRival } from '../core/trades/aiToAiTradeEngine.js';
+import { runAIToAITrades, evaluateCounterOffer, resolveAiTradeHardCap } from '../core/trade-logic.js';
+import { runWeeklyAIToAITrading, evaluateAiTradePackageCap, TRADING_WEEKS, DEADLINE_CONFIG, isRival } from '../core/trades/aiToAiTradeEngine.js';
 import { generateInboundOffersToUser } from '../core/trades/tradeBlockGenerator.js';
 import {
   buildAITradeOffer,
@@ -387,7 +388,7 @@ import {
   applyPositionalNeedModifiers,
 } from '../core/trades/tradePositionalNeeds.js';
 import { applyContractCapBurdenModifiers } from '../core/trades/tradeFinancialModifiers.js';
-import { signedContractWithLength, stripRookieSchedule, getContractSchedule, contractRemainingYears } from '../core/contracts/contractYears.js';
+import { signedContractWithLength, stripRookieSchedule, contractRemainingYears } from '../core/contracts/contractYears.js';
 import { captureRosterIdentity, buildDepartureLedger, formatDispositionNotice, playerRemainingYears } from '../core/roster/rosterDispositions.js';
 import {
   serializeLeagueDelta,
@@ -982,6 +983,57 @@ function isActivelyOnTeam(player, teamId) {
   if (!player) return false;
   if (NO_TEAM_PLAYER_STATUSES.has(String(player.status ?? ''))) return false;
   return sameEntityId(player.teamId, teamId);
+}
+
+/**
+ * Execute one deal from the weeks 1-10 AI-to-AI engine: team A sends offered
+ * players and/or picks, team B sends trade.playerId. Returns false, with
+ * nothing changed, when the deal can no longer be completed or would leave
+ * either team over the hard cap.
+ */
+export function executeAiTradePackage(trade, pickCtx) {
+  const { teamAId, teamBId } = trade;
+  // A pick named by stale legacy ownership fields that team A does not
+  // actually hold (or that is no longer tradable) would otherwise be
+  // "paid" but never moved: skip the whole trade instead.
+  const pickIds = (trade.offeredPicks ?? []).map((pk) => pk?.id).filter((pid) => pid != null);
+  if (!allPicksOnTeam(teamAId, pickIds, pickCtx)) return false;
+  // Every moved player must be actively rostered on the team sending
+  // him. A free agent, prospect or retiree (teamId null) is on no
+  // team; moving one would put an unsigned player on a roster.
+  // Skip the whole trade rather than execute an unbalanced part of it.
+  const playersFromB = [cache.getPlayer(trade.playerId)];
+  const playersFromA = (trade.offeredPlayers ?? []).filter((op) => op?.id != null).map((op) => cache.getPlayer(op.id));
+  if (!playersFromB.every((p) => isActivelyOnTeam(p, teamBId))) return false;
+  if (!playersFromA.every((p) => isActivelyOnTeam(p, teamAId))) return false;
+
+  // The engine only screens base salary. Check the real cap result (prorated
+  // bonus and the dead cap each side takes on) on fresh rosters, so earlier
+  // trades this week are counted.
+  const meta = cache.getMeta();
+  const capCheck = evaluateAiTradePackageCap({
+    teamA: cache.getTeam(teamAId), rosterA: cache.getPlayersByTeam(teamAId), playersFromA,
+    teamB: cache.getTeam(teamBId), rosterB: cache.getPlayersByTeam(teamBId), playersFromB,
+    hardCap: resolveAiTradeHardCap(meta), phase: meta?.phase,
+  });
+  if (!capCheck.ok) return false;
+
+  // Dead cap lands on the sending team, so book it before each player moves.
+  for (const player of playersFromB) {
+    accrueReleaseDeadCap(teamBId, player.contract, meta);
+    cache.updatePlayer(player.id, { teamId: teamAId });
+  }
+  for (const player of playersFromA) {
+    accrueReleaseDeadCap(teamAId, player.contract, meta);
+    cache.updatePlayer(player.id, { teamId: teamBId });
+  }
+  // Transfer picks from A to B by canonical pick id. Moving the record
+  // without rewriting currentOwner left B holding picks that still
+  // named A as their owner, so the draft board credited A.
+  transferPickOwnership(pickIds, teamAId, teamBId);
+  recalculateTeamCap(teamAId);
+  recalculateTeamCap(teamBId);
+  return true;
 }
 
 function repairRosterAndTeamLinks({ reason = 'load' } = {}) {
@@ -4380,34 +4432,7 @@ async function handleAdvanceWeek(payload, id, operationScope = null) {
         const executedTrades = runWeeklyAIToAITrading(ai2aiTeams, ai2aiRosters, ai2aiPicks, ai2aiSeason, week, ai2aiSeed, { pickTradability: ai2aiPickCtx });
 
         for (const trade of executedTrades) {
-          // A pick named by stale legacy ownership fields that team A does not
-          // actually hold (or that is no longer tradable) would otherwise be
-          // "paid" but never moved: skip the whole trade instead.
-          const ai2aiPickIds = (trade.offeredPicks ?? []).map((pk) => pk?.id).filter((pid) => pid != null);
-          if (!allPicksOnTeam(trade.teamAId, ai2aiPickIds, ai2aiPickCtx)) continue;
-          // Every moved player must be actively rostered on the team sending
-          // him. A free agent, prospect or retiree (teamId null) is on no
-          // team; moving one would put an unsigned player on a roster.
-          // Skip the whole trade rather than execute an unbalanced part of it.
-          if (!isActivelyOnTeam(cache.getPlayer(trade.playerId), trade.teamBId)) continue;
-          if ((trade.offeredPlayers ?? []).some((op) => op?.id != null && !isActivelyOnTeam(cache.getPlayer(op.id), trade.teamAId))) continue;
-          // Move player from B to A
-          const player = cache.getPlayer(trade.playerId);
-          if (player) {
-            cache.updatePlayer(trade.playerId, { teamId: trade.teamAId });
-          }
-          // Move offered players from A to B
-          for (const op of trade.offeredPlayers ?? []) {
-            if (op?.id) cache.updatePlayer(op.id, { teamId: trade.teamBId });
-          }
-          // Transfer picks from A to B by canonical pick id. Moving the record
-          // without rewriting currentOwner left B holding picks that still
-          // named A as their owner, so the draft board credited A.
-          transferPickOwnership(
-            (trade.offeredPicks ?? []).map((pk) => pk?.id).filter((pid) => pid != null),
-            trade.teamAId,
-            trade.teamBId,
-          );
+          if (!executeAiTradePackage(trade, ai2aiPickCtx)) continue;
 
           // Record in tradeOffers (history, not user inbox)
           const ai2aiMeta2 = cache.getMeta();
@@ -8463,47 +8488,6 @@ async function resolvePendingFreeAgencyOffers({ resolutionDay = 7, onlyPlayerId 
 }
 
 // ── Handler: RELEASE_PLAYER ───────────────────────────────────────────────────
-
-/**
- * Accrue dead cap onto a team when it parts with a player who still has
- * prorated signing-bonus money on the books. Shared by both the release path
- * and the trade path so the cap accounting stays identical. Post-June-1 splits
- * the acceleration between the current year and next year; otherwise the full
- * remaining proration hits the current year. Returns the total dead cap added.
- */
-function accrueReleaseDeadCap(teamId, contract, meta) {
-  const team = cache.getTeam(teamId);
-  if (!team || !contract) return 0;
-
-  // A rookie-scale bonus is prorated over bonusProrationYears; only the
-  // years left in that window accelerate. Every other contract: unchanged.
-  const schedule = getContractSchedule(contract);
-  const scheduled = schedule.status === 'scheduled';
-  const yearsRemaining = scheduled
-    ? Math.max(schedule.bonusProrationYears - schedule.index, 0)
-    : Math.max(contract.years ?? 1, 1);
-  const yearsTotal     = scheduled ? schedule.bonusProrationYears : Math.max(contract.yearsTotal ?? yearsRemaining, 1);
-  const totalBonus     = contract.signingBonus ?? 0;
-  const annualBonus    = totalBonus / yearsTotal;
-  if (annualBonus <= 0 || yearsRemaining <= 0) return 0;
-
-  const isPostJune1 = Constants.SALARY_CAP.POST_JUNE1_PHASES.includes(meta?.phase);
-
-  if (isPostJune1 && yearsRemaining > 1) {
-    const currentYearDead = annualBonus;
-    const futureYearsDead = annualBonus * (yearsRemaining - 1);
-    if (currentYearDead > 0) cache.updateTeam(teamId, { deadCap: (team.deadCap ?? 0) + currentYearDead });
-    if (futureYearsDead > 0) {
-      const freshTeam = cache.getTeam(teamId);
-      cache.updateTeam(teamId, { deadMoneyNextYear: (freshTeam.deadMoneyNextYear ?? 0) + futureYearsDead });
-    }
-    return currentYearDead + futureYearsDead;
-  }
-
-  const deadMoney = annualBonus * yearsRemaining;
-  if (deadMoney > 0) cache.updateTeam(teamId, { deadCap: (team.deadCap ?? 0) + deadMoney });
-  return deadMoney;
-}
 
 async function releasePlayerWithValidation({ playerId, teamId }) {
   const player = cache.getPlayer(playerId);
@@ -13359,6 +13343,49 @@ async function recordUserRosterDispositions(meta, rosterAtStart, { retirements =
   return entry;
 }
 
+/**
+ * Book the dead cap a retiring player leaves behind. Retirements run before
+ * executeContractExpiry ticks contracts, so the season just played is taken off
+ * here unless the deal was written this offseason; nothing is booked when no
+ * year is left. Must run while the player is still on the team.
+ * Returns the dead cap booked ($M).
+ */
+export function accrueRetirementDeadCap(player, meta) {
+  if (player?.teamId == null) return 0;
+  const remaining = contractAfterPlayedSeason(player);
+  return remaining ? accrueReleaseDeadCap(player.teamId, remaining, meta) : 0;
+}
+
+/**
+ * React to retirement dead cap once expiries and offseason cuts have settled.
+ * AI teams it left over the cap go through the existing cap-management pass;
+ * the user's roster is never touched, only told what was charged.
+ */
+export async function resolveRetirementDeadCap(rows, meta) {
+  if (!rows.length) return;
+  const isUserRow = (row) => sameEntityId(row.teamId, meta?.userTeamId);
+
+  const overCapTeamIds = [...new Set(rows.filter((row) => !isUserRow(row)).map((row) => row.teamId))]
+    .filter((teamId) => AiLogic.authoritativeCapRoom(teamId) < 0);
+  if (overCapTeamIds.length > 0) {
+    await AiLogic.executeAICapManagement({ teamIds: overCapTeamIds });
+    overCapTeamIds.forEach((teamId) => recalculateTeamCap(teamId));
+  }
+
+  const userRows = rows.filter(isUserRow);
+  if (!userRows.length) return;
+  const total = userRows.reduce((sum, row) => sum + row.deadCap, 0);
+  const room = AiLogic.authoritativeCapRoom(Number(meta.userTeamId));
+  const names = userRows.map((row) => `${row.name} (${row.pos}, $${row.deadCap.toFixed(1)}M)`).join(', ');
+  const status = room < 0
+    ? `You are $${Math.abs(room).toFixed(1)}M over the cap. No one was cut: release or restructure players to get back under.`
+    : `Cap room is now $${room.toFixed(1)}M.`;
+  post(toUI.NOTIFICATION, {
+    level: 'warn',
+    message: `Retirement dead cap: $${total.toFixed(1)}M in unpaid signing bonus counts against your cap this year: ${names}. ${status}`,
+  });
+}
+
 async function handleAdvanceOffseason(payload, id) {
   const meta = ensureDynastyMeta(cache.getMeta());
   // Accept both new 'offseason_resign' phase and legacy 'offseason' for save compatibility.
@@ -13748,12 +13775,19 @@ async function handleAdvanceOffseason(payload, id) {
   };
 
   const hofClass = [];
+  const retirementDeadCapRows = [];
   for (const ret of retirements) {
     const player = cache.getPlayer(ret.id);
     if (!player) continue;
 
     retired.push(ret);
-    if (player.teamId != null) recalculateTeamCap(player.teamId);
+    // Unamortized signing bonus becomes dead cap while he is still on the team.
+    const retirementTeamId = player.teamId;
+    const retirementDeadCap = accrueRetirementDeadCap(player, meta);
+    if (retirementDeadCap > 0) {
+      retirementDeadCapRows.push({ teamId: retirementTeamId, name: player.name ?? 'Unknown', pos: player.pos ?? '', deadCap: retirementDeadCap });
+    }
+    if (retirementTeamId != null) recalculateTeamCap(retirementTeamId);
 
     const lastTeamIdForTx = player.teamId != null ? Number(player.teamId) : null;
     const hofEval = evaluateHallOfFameCandidate(player, Number(meta?.year ?? 2025), hofEvalContext);
@@ -13775,6 +13809,7 @@ async function handleAdvanceOffseason(payload, id) {
           age: player.age ?? null,
           ovr: player.ovr ?? null,
           yearsRemaining: playerRemainingYears(player),
+          deadCap: Math.round(retirementDeadCap * 100) / 100,
           hof: Boolean(isHof),
           reason: ret.reason ?? null,
         },
@@ -13804,6 +13839,8 @@ async function handleAdvanceOffseason(payload, id) {
     } else {
       cache.updatePlayer(player.id, { status: 'retired', teamId: null, hof: false });
     }
+    // His own cap hit is off the books now that he has left the roster.
+    if (retirementTeamId != null) recalculateTeamCap(retirementTeamId);
   }
 
   if (retired.length > 0) {
@@ -13916,6 +13953,7 @@ async function handleAdvanceOffseason(payload, id) {
   // whose dead-cap penalty is less than their active cap hit.  Only runs for
   // AI-controlled teams; human roster is never touched.
   await AiLogic.executeOffseasonRosterCuts();
+  await resolveRetirementDeadCap(retirementDeadCapRows, meta);
 
   // ── Step 4c: User roster departure ledger (D9) ───────────────────────────
   // Every player who left the user roster in this transition gets exactly one
@@ -15560,14 +15598,14 @@ function rosterCompletionCandidateMap(reconciliation = {}) {
  * an operating expense) exceed the new season's cap. The user's team is only judged when the
  * rollover manages it (batch sim); otherwise the user owns that decision.
  */
-function rolloverOverCapTeams({ includeUserTeam }) {
+function rolloverOverCapTeams({ includeUserTeam, allowance = 0.01 }) {
   const userTeamId = Number(cache.getMeta()?.userTeamId);
   const over = [];
   for (const team of cache.getAllTeams()) {
     if (!includeUserTeam && Number(team.id) === userTeamId) continue;
     recalculateTeamCap(team.id);
     const fresh = cache.getTeam(team.id);
-    if (Number(fresh?.capRoom ?? 0) < -0.01) {
+    if (Number(fresh?.capRoom ?? 0) < -allowance) {
       over.push({
         teamId: Number(team.id),
         abbr: fresh?.abbr ?? null,
@@ -15588,7 +15626,7 @@ function rolloverOverCapTeams({ includeUserTeam }) {
  * rule; the caller refuses the rollover for them.
  */
 async function enforceRolloverCapCompliance({ includeUserTeam, allowUndraftedRescue = false, transactionSink, restructureProvenanceByTeam, releasedPlayerIdsByTeam }) {
-  const overCap = rolloverOverCapTeams({ includeUserTeam });
+  const overCap = rolloverOverCapTeams({ includeUserTeam, allowance: 0 });
   if (overCap.length === 0) return { failures: [], overCap: [] };
   const beforeRosters = new Map(overCap.map((row) => [row.teamId, new Set(cache.getPlayersByTeam(row.teamId).map((p) => String(p.id)))]));
   const sinkStart = Array.isArray(transactionSink) ? transactionSink.length : 0;
