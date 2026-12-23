@@ -4,6 +4,7 @@ import { buildLeagueCacheScopeKey } from "../utils/requestLoopGuard.js";
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import ExtensionNegotiationModal from './ExtensionNegotiationModal.jsx';
+import useExtensionQuote from '../hooks/useExtensionQuote.js';
 import FaceAvatar from './FaceAvatar.jsx';
 import { TeamWorkspaceHeader, TeamCapSummaryStrip, ContractStatusChip } from './TeamWorkspacePrimitives.jsx';
 import {
@@ -175,31 +176,8 @@ function ReSigningCenter({ league, team, actions, onNavigate, statusMessage, set
   const [previewPlayerId, setPreviewPlayerId] = useState(null);
   const [busyPlayerId, setBusyPlayerId] = useState(null);
   const [bulkBusy, setBulkBusy] = useState(false);
-  // Worker-authoritative terms for the open preview: { playerId, loading, data }
-  const [quote, setQuote] = useState(null);
+  const { quote: previewQuote, loading: previewQuoteLoading } = useExtensionQuote({ actions, playerId: previewPlayerId, teamId: team?.id });
   const previewRef = useRef(null);
-
-  useEffect(() => {
-    if (previewPlayerId == null || !actions?.getExtensionQuote || team?.id == null) {
-      setQuote(null);
-      return undefined;
-    }
-    let live = true;
-    setQuote({ playerId: previewPlayerId, loading: true, data: null });
-    Promise.resolve(actions.getExtensionQuote(previewPlayerId, team.id))
-      .then((response) => {
-        if (!live) return;
-        if (response?.type === 'ERROR' || !response?.payload) {
-          setQuote({ playerId: previewPlayerId, loading: false, data: { canCommit: false, blockReason: response?.payload?.message ?? 'Could not load extension terms. Close and retry.' } });
-          return;
-        }
-        setQuote({ playerId: previewPlayerId, loading: false, data: response.payload });
-      })
-      .catch((err) => {
-        if (live) setQuote({ playerId: previewPlayerId, loading: false, data: { canCommit: false, blockReason: err?.message ?? 'Could not load extension terms. Close and retry.' } });
-      });
-    return () => { live = false; };
-  }, [previewPlayerId, actions, team?.id]);
 
   useEffect(() => {
     if (previewPlayerId != null) previewRef.current?.scrollIntoView?.({ block: 'nearest' });
@@ -265,10 +243,9 @@ function ReSigningCenter({ league, team, actions, onNavigate, statusMessage, set
 
   const previewRow = sortedRows.find((row) => sameEntityId(row.player.id, previewPlayerId)) ?? null;
   // With a worker quote available, nothing is confirmable until the quote for
-  // THIS player has arrived (prevents a flash of client-estimated terms).
-  const previewQuoteLoading = !!(previewRow && actions?.getExtensionQuote
-    && (!quote || !sameEntityId(quote.playerId, previewRow.player.id) || quote.loading));
-  const previewQuote = previewRow && quote && sameEntityId(quote.playerId, previewRow.player.id) && !quote.loading ? quote.data : null;
+  // THIS player has arrived (prevents a flash of client-estimated terms), and a
+  // deal the worker would refuse is not confirmable at all.
+  const previewBlocked = previewQuote != null && !previewQuote.canCommit;
   const previewTerms = previewQuote?.terms ?? (previewRow ? previewRow.demand : null);
   const previewCapDelta = previewQuote?.capHitDelta != null
     ? Number(previewQuote.capHitDelta)
@@ -434,7 +411,7 @@ function ReSigningCenter({ league, team, actions, onNavigate, statusMessage, set
               <>{money(previewTerms.baseAnnual)} AAV · {previewTerms.yearsTotal ?? previewTerms.years} years · Total {money(previewTerms.baseAnnual * (previewTerms.yearsTotal ?? previewTerms.years))}.{previewQuote?.canCommit ? ' These are the terms his agent will sign.' : ''}</>
             )}
           </div>
-          {previewQuote && !previewQuote.canCommit ? (
+          {previewBlocked ? (
             <div role="alert" style={{ marginTop: 6, fontSize: 12, color: 'var(--danger)', fontWeight: 700 }}>
               Cannot extend: {previewQuote.blockReason}
             </div>
@@ -451,7 +428,7 @@ function ReSigningCenter({ league, team, actions, onNavigate, statusMessage, set
             <div style={{ marginTop: 4, fontSize: 12, color: 'var(--warning)' }}>Warning: letting this player walk could create a depth hole at {previewRow.player.pos}.</div>
           )}
           <div style={{ marginTop: 8, display: 'flex', gap: 6 }}>
-            <Button size="sm" disabled={busyPlayerId === previewRow.player.id || previewQuoteLoading} onClick={confirmExtension}>{busyPlayerId === previewRow.player.id ? 'Submitting…' : 'Confirm extension'}</Button>
+            <Button size="sm" disabled={busyPlayerId === previewRow.player.id || previewQuoteLoading || previewBlocked} onClick={confirmExtension}>{busyPlayerId === previewRow.player.id ? 'Submitting…' : 'Confirm extension'}</Button>
             <Button size="sm" variant="outline" onClick={() => setPreviewPlayerId(null)}>Close preview</Button>
           </div>
         </section>
@@ -461,7 +438,7 @@ function ReSigningCenter({ league, team, actions, onNavigate, statusMessage, set
         <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
           <thead>
             <tr style={{ background: 'var(--surface)', textAlign: 'left' }}>
-              <th style={{ padding: 8 }}>Player</th><th style={{ padding: 8 }}>Age</th><th style={{ padding: 8 }}>OVR</th><th style={{ padding: 8 }}>Status</th><th style={{ padding: 8 }}>Ask</th><th style={{ padding: 8 }}>Current hit</th><th style={{ padding: 8 }}>Projected hit</th><th style={{ padding: 8 }}>Scheme</th><th style={{ padding: 8 }}>Role</th><th style={{ padding: 8 }}>Replaceability</th><th style={{ padding: 8 }}>Decision</th><th style={{ padding: 8 }}>Actions</th>
+              <th style={{ padding: 8 }}>Player</th><th style={{ padding: 8 }}>Age</th><th style={{ padding: 8 }}>OVR</th><th style={{ padding: 8 }}>Status</th><th style={{ padding: 8 }}>Ask (estimate)</th><th style={{ padding: 8 }}>Current hit</th><th style={{ padding: 8 }}>Projected hit (estimate)</th><th style={{ padding: 8 }}>Scheme</th><th style={{ padding: 8 }}>Role</th><th style={{ padding: 8 }}>Replaceability</th><th style={{ padding: 8 }}>Decision</th><th style={{ padding: 8 }}>Actions</th>
             </tr>
           </thead>
           <tbody>
@@ -500,6 +477,9 @@ function ReSigningCenter({ league, team, actions, onNavigate, statusMessage, set
             ) : null}
           </tbody>
         </table>
+        <div data-testid="resign-estimate-note" style={{ padding: 8, fontSize: 11, color: 'var(--text-muted)' }}>
+          Ask and projected hit are estimates. Choose Extend to get the exact terms from the player's agent.
+        </div>
       </section>
     </div>
   );

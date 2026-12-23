@@ -186,7 +186,7 @@ function buildRosterReadySnapshot(team, roster, {
         : hasActualReserve
         ? Math.round((Number(rosterCompletionReserve) + releaseCreatedSlots * minimumRosterCapHit()) * 100) / 100
         : requiredMinimumRoom;
-    const rosterReadyCommitted = Math.round((cap.totalCommitted + requiredRosterCompletionRoom) * 100) / 100;
+    const rosterReadyCommitted = roster.reduce((sum, p) => sum + getActiveCapHit(p), 0) + cap.deadCap + requiredRosterCompletionRoom;
     return {
         ...cap,
         projectedRosterCount: roster.length,
@@ -197,8 +197,8 @@ function buildRosterReadySnapshot(team, roster, {
             : hasActualReserve ? 'actual_completion' : 'minimum_fallback',
         actualCompletionOfferCount: hasActualProjection ? actualCompletionProjection.candidateCount : null,
         rosterReadyCommitted,
-        isRosterReadyCompliant: rosterReadyCommitted <= Number(legalCap) + 0.001,
-        isRosterReadyWithinPlanningTarget: rosterReadyCommitted <= Number(cap.targetCommitted) + 0.001,
+        isRosterReadyCompliant: rosterReadyCommitted <= Number(legalCap),
+        isRosterReadyWithinPlanningTarget: rosterReadyCommitted <= Number(cap.targetCommitted),
     };
 }
 
