@@ -107,7 +107,8 @@ describe('executeTrade dead cap', () => {
     await runAIToAITrades();
 
     expect([teamOf(a), teamOf(b)]).toEqual([2, 1]);
-    expect(store.calls).toEqual([{ teamId: 1, booked: 9 }, { teamId: 2, booked: 2 }]);
+    // The weekly pass shuffles the teams, so either side can be booked first.
+    expect(store.calls.toSorted((x, y) => x.teamId - y.teamId)).toEqual([{ teamId: 1, booked: 9 }, { teamId: 2, booked: 2 }]);
     expect(store.teams.get(1)).toMatchObject({ deadCap: 3, deadMoneyNextYear: 6 });
     expect(store.teams.get(2)).toMatchObject({ deadCap: 3.5, deadMoneyNextYear: 0.5 });
     // Exactly what the guard predicted, in the cap totals and in the stored fields.
