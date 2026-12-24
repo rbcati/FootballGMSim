@@ -93,4 +93,50 @@ describe('PR J2b: a full position is not shopped while another has a player', ()
     expect(await fill(size + 1)).toMatchObject({ signed: 0, rosterCount: size });
     expect(counts()).toMatchObject({ K: CAPS.K, P: CAPS.P });
   });
+
+  describe('when every player at a non-full position is too expensive', () => {
+    const PLAN = { QB: 3, RB: 4, WR: 4, OL: 9, DL: 8, LB: 6, CB: 5, S: 4 };
+    /** Every rostered player costs $1M, so the cap leaves exactly `room` ($M). */
+    const leaveRoom = (size, room) => {
+      h.state.store.meta.economy.currentSalaryCap = size + room;
+      h.state.store.teams.get(TEAM).capTotal = size + room;
+    };
+
+    it.each([1, 6])('signs an affordable extra tight end instead of ending short ($%iM room)', async (room) => {
+      const size = roster({ ...PLAN, TE: CAPS.TE, K: 1, P: 1 });
+      add('teCheap', 'TE', 60);
+      add('wrDear', 'WR', 95);
+      leaveRoom(size, room);
+      expect(hitOf('wrDear')).toBeGreaterThan(room);
+      expect(await fill(size + 1)).toMatchObject({ signed: 1, rosterCount: size + 1 });
+      expect(signed('teCheap')).toBe(true);
+      expect(signed('wrDear')).toBe(false);
+      expect(AiLogic.authoritativeCapRoom(TEAM)).toBeGreaterThanOrEqual(-0.01);
+    });
+
+    it('still signs the affordable non-full player first, then falls back', async () => {
+      const size = roster({ ...PLAN, TE: CAPS.TE, K: 1, P: 1 });
+      add('teCheap', 'TE', 74);
+      add('wrCheap', 'WR', 60);
+      add('wrDear', 'WR', 95);
+      leaveRoom(size, 2);
+      expect(await fill(size + 1)).toMatchObject({ signed: 1 });
+      expect(signed('wrCheap')).toBe(true);
+      expect(signed('teCheap')).toBe(false);
+      expect(await fill(size + 2)).toMatchObject({ signed: 1, rosterCount: size + 2 });
+      expect(signed('teCheap')).toBe(true);
+    });
+
+    it('keeps an affordable kicker and punter blocked at the cap', async () => {
+      const size = roster({ ...PLAN, TE: 3, K: CAPS.K, P: CAPS.P });
+      add('kCheap', 'K', 60);
+      add('pCheap', 'P', 60);
+      add('wrDear', 'WR', 95);
+      leaveRoom(size, 1);
+      expect(hitOf('kCheap')).toBeLessThanOrEqual(1);
+      expect(hitOf('pCheap')).toBeLessThanOrEqual(1);
+      expect(await fill(size + 1)).toMatchObject({ signed: 0, rosterCount: size });
+      expect(counts()).toMatchObject({ K: CAPS.K, P: CAPS.P });
+    });
+  });
 });
