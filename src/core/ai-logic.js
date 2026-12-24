@@ -1181,11 +1181,14 @@ class AiLogic {
             const positionOrder = buildFillPositionOrder(needs, roster);
             const strategy = buildAiTeamStrategy({ team, roster, league: { year: meta?.year, phase: meta?.phase }, phase: meta?.phase, year: meta?.year });
             const capGate = makePositionCapGate(roster, fillTarget);
-            const pool = cache.getAllPlayers()
+            const eligible = cache.getAllPlayers()
                 .filter((player) => isSignableFreeAgent(player) && !tried.has(String(player.id)) && capGate.allowed(player)
-                    && (!groupFilter || groupFilter.has(normalizeRosterGroup(player?.pos))))
-                .sort((a, b) => ((capGate.capped(a) ? 1 : 0) - (capGate.capped(b) ? 1 : 0))
-                    || (positionRank(normalizeRosterGroup(a?.pos), positionOrder) - positionRank(normalizeRosterGroup(b?.pos), positionOrder))
+                    && (!groupFilter || groupFilter.has(normalizeRosterGroup(player?.pos))));
+            // Groups at their positional cap are left out while any other group
+            // still has a player, so the price sort below cannot pick them.
+            const underCap = eligible.filter((player) => !capGate.capped(player));
+            const pool = (underCap.length > 0 ? underCap : eligible)
+                .sort((a, b) => (positionRank(normalizeRosterGroup(a?.pos), positionOrder) - positionRank(normalizeRosterGroup(b?.pos), positionOrder))
                     || (Number(b?.ovr ?? 0) - Number(a?.ovr ?? 0))
                     || stableIdCompare(a?.id, b?.id));
             const offers = [];

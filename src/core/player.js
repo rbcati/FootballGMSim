@@ -10,6 +10,7 @@ import { generatePersonalityProfile, ensurePersonalityProfile, contractPersonali
 import { computeCollegeProductionScore, generateCollegeStats, generateInterviewReport, getScoutingRangeFromProfile, simulateCombineResults } from './draft/draftScouting.js';
 import { applyDraftHiddenVariance } from './draft/draftVariance.js';
 import { generateDeterministicAgentProfile } from './contracts/agentNegotiationEngine.js';
+import { getPositionalMultiplier } from './contractModel.js';
 
 const CONTRACT_DEFAULT = {
   salary: 2,
@@ -292,13 +293,40 @@ function calculateOvr(pos, ratings) {
   return U.clamp(Math.round(rawOvr), C.PLAYER_CONFIG.MIN_OVR, C.PLAYER_CONFIG.MAX_OVR);
 }
 
-function generateContract(ovr, pos) {
-  const byOvr = (elite, star, depth) => {
-    if (ovr >= 90) return elite;
-    if (ovr >= 80) return star;
-    return depth;
-  };
-  let range = [2, 6];
+const salaryBandByOvr = (ovr, elite, star, depth) => {
+  if (ovr >= 90) return elite;
+  if (ovr >= 80) return star;
+  return depth;
+};
+
+// Position-neutral market salary bands ($M): roughly the Day-0 bands below with
+// each position's multiplier divided out. Always multiplied by the shared
+// positional table (contractModel.js).
+const marketSalaryBand = (ovr) => salaryBandByOvr(ovr, [16.5, 23], [9.5, 15.5], [2, 8]);
+
+/** Longest Day-0 contract by age (PR J2b); under 30 keeps the full 1-5 range. */
+export function dayZeroMaxContractYears(age) {
+  const a = Number(age);
+  if (a >= 34) return 2;
+  if (a >= 32) return 3;
+  if (a >= 30) return 4;
+  return 5;
+}
+
+/** Three RNG draws, always in this order: salary, years, guarantee. */
+function drawContract(range, multiplier = 1, maxYears = 5) {
+  const salary = Math.round((U.rand(range[0] * 10, range[1] * 10) / 10) * multiplier * 10) / 10;
+  const years = Math.min(U.rand(1, 5), maxYears);
+  const guaranteedRatio = 0.3 + (U.random() * 0.4);
+  const guaranteed = Math.round((salary * years * guaranteedRatio) * 10) / 10;
+
+  return { salary, years, guaranteed, isFranchiseTagged: false };
+}
+
+function generateContract(ovr, pos, age = null) {
+  const byOvr = (elite, star, depth) => salaryBandByOvr(ovr, elite, star, depth);
+  // Positions without a band of their own (EDGE, OT, ...) use the market band.
+  let range = null;
   if (pos === 'QB') range = byOvr([35, 45], [20, 34], [3, 9]);
   else if (pos === 'WR' || pos === 'CB') range = byOvr([20, 28], [12, 19], [3, 11]);
   else if (pos === 'RB') range = byOvr([12, 16], [7, 11], [1, 6]);
@@ -307,12 +335,10 @@ function generateContract(ovr, pos) {
   else if (pos === 'K' || pos === 'P') range = [1, 4];
   else if (pos === 'S') range = byOvr([12, 18], [7, 12], [2, 8]);
 
-  const salary = Math.round((U.rand(range[0] * 10, range[1] * 10) / 10) * 10) / 10;
-  const years = U.rand(1, 5);
-  const guaranteedRatio = 0.3 + (U.random() * 0.4);
-  const guaranteed = Math.round((salary * years * guaranteedRatio) * 10) / 10;
-
-  return { salary, years, guaranteed, isFranchiseTagged: false };
+  const maxYears = dayZeroMaxContractYears(age);
+  return range
+    ? drawContract(range, 1, maxYears)
+    : drawContract(marketSalaryBand(ovr), getPositionalMultiplier(pos), maxYears);
 }
 
 function tagAbilities(player) {
@@ -438,7 +464,7 @@ function makePlayer(pos, age = null, ovr = null, eliteNames = null) {
     const playerAge = age || U.rand(C.PLAYER_CONFIG.MIN_AGE, C.PLAYER_CONFIG.MAX_AGE);
     const ratings = generatePlayerRatings(pos, ovr);
     const playerOvr = calculateOvr(pos, ratings);
-    const contractDetails = generateContract(playerOvr, pos);
+    const contractDetails = generateContract(playerOvr, pos, playerAge);
 
     // One RNG draw, as before, so everything generated after it is unchanged.
     const potentialHeadroom = U.rand(0, dayZeroPotentialHeadroomMax(pos, playerAge));
@@ -749,10 +775,10 @@ function calculateExtensionDemand(player, difficulty = 'Normal') {
     else if (age < 33) years = U.rand(2, 3);
     else years = 1;
 
-    // Use generateContract logic but override years
-    // generateContract uses U.rand heavily. Extension should be slightly higher (retention premium).
-    // We can call generateContract to get a baseline market value for their OVR.
-    const baseline = generateContract(player.ovr, player.pos);
+    // Baseline market value for their OVR at the shared positional price; only the
+    // salary is used (years are set by age above). Same RNG draws as a generated
+    // contract. Extension should be slightly higher (retention premium).
+    const baseline = drawContract(marketSalaryBand(player.ovr), getPositionalMultiplier(player.pos));
 
     // Apply Extension Premium & Difficulty Modifier
     let diffMult = 1.0;
@@ -763,7 +789,8 @@ function calculateExtensionDemand(player, difficulty = 'Normal') {
     const personalityProfile = ensurePersonalityProfile(player);
     const personality = contractPersonalityModifier(personalityProfile);
     const premiumMult = 1.15 * diffMult * (personality.annualDemandMultiplier || 1);
-    const baseAnnual = Math.round((baseline.baseAnnual || baseline.salary || 1) * premiumMult * 10) / 10;
+    // Never below the $0.8M floor a free-agent ask has (contract-market.js).
+    const baseAnnual = Math.max(0.8, Math.round(baseline.salary * premiumMult * 10) / 10);
 
     // Recalculate signing bonus based on new annual
     // Maintain similar bonus ratio as baseline

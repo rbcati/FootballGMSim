@@ -1,4 +1,5 @@
 import { buildPlayerMotivationProfile } from './mood/playerMood.js';
+import { getPositionalMultiplier } from './contractModel.js';
 
 const SCARCITY_BASELINE = {
   QB: 8,
@@ -80,8 +81,11 @@ function ageYearsRequest(age, securityPriority) {
 }
 
 export function buildDemandFromProfile(player, profile, { marketHeat = 1, morale = 70, fit = 65, teamSuccess = 0.5 } = {}) {
-  const baseAnnual = safeNum(player?.contract?.baseAnnual, 4);
-  const talentAnchor = Math.max(baseAnnual, Math.max(0.8, (safeNum(player.ovr, 65) - 58) * 0.65));
+  // The market price of the talent depends on the position; a salary the player
+  // has already signed for is his floor as it stands and is never rescaled.
+  const posMult = getPositionalMultiplier(player?.pos);
+  const baseAnnual = safeNum(player?.contract?.baseAnnual, 4 * posMult);
+  const talentAnchor = Math.max(baseAnnual, Math.max(0.8, (safeNum(player.ovr, 65) - 58) * 0.65 * posMult));
   const leverage = 1
     + (profile.moneyPriority - 0.5) * 0.18
     + (marketHeat - 1) * 0.2

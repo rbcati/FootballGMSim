@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { getPositionalMultiplier } from '../../src/core/contractModel.js';
 import { calculatePlayerValue } from '../../src/core/trade-logic.js';
 import { computeAIOfferValue, evaluateCounterOffer } from '../../src/core/trades/aiTradeEngine.js';
 import { getAssetValue, getPlayerAssetValue, getPickAssetValue } from '../../src/core/trades/assetValuation.js';
@@ -86,9 +87,9 @@ describe('trade valuation audit characterization v1', () => {
     const pickValue = getAssetValue(picks.second, null, { currentSeason: 2026 });
     const adjustedPackage = evaluateMultiAssetPackageValue([playerValue, pickValue]);
 
-    expect(Math.round(playerValue)).toBe(788);
+    expect(Math.round(playerValue)).toBe(753);
     expect(pickValue).toBe(360);
-    expect(adjustedPackage).toBe(1112);
+    expect(adjustedPackage).toBe(1077);
     expect(adjustedPackage).toBeLessThan(playerValue + pickValue);
   });
 
@@ -131,11 +132,12 @@ describe('trade valuation audit characterization v1', () => {
   });
 
   it('documents UI fairness scale disagreement with engine scale as characterization', () => {
-    const uiEstimate = Math.round(Math.pow(fixtures.eliteYoungQb.ovr, 1.8) * 2.0 * (1 + (26 - fixtures.eliteYoungQb.age) * 0.02));
+    // Both sides use the shared QB multiplier (PR J2b); the OVR curves still differ.
+    const uiEstimate = Math.round(Math.pow(fixtures.eliteYoungQb.ovr, 1.8) * getPositionalMultiplier('QB') * (1 + (26 - fixtures.eliteYoungQb.age) * 0.02));
     const engineValue = Math.round(getAssetValue(fixtures.eliteYoungQb));
 
-    expect(uiEstimate).toBe(7408);
-    expect(engineValue).toBe(2380);
-    expect(uiEstimate / engineValue).toBeGreaterThan(3);
+    expect(uiEstimate).toBe(6482);
+    expect(engineValue).toBe(2779);
+    expect(uiEstimate / engineValue).toBeGreaterThan(2);
   });
 });

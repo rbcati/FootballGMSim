@@ -271,8 +271,7 @@ import {
   getAssetValue,
   PREMIUM_POSITIONS,
   LOW_PREMIUM_POSITIONS,
-  POSITION_MARKET_WEIGHTS,
-  POSITION_PAY_SCALARS,
+  getExpectedTradeAav,
 } from '../core/trades/assetValuation.js';
 import { calculatePackageAdjustedValue } from '../core/trades/packageValuation.js';
 import { archiveCompletedSeasonIfNeeded, ensureLeagueHistoryContainer } from '../core/leagueHistory.js';
@@ -1768,9 +1767,9 @@ function updateTradeOfferMemory(metaObj, offers = []) {
   return next;
 }
 
-// PREMIUM_POSITIONS, LOW_PREMIUM_POSITIONS, POSITION_MARKET_WEIGHTS and
-// POSITION_PAY_SCALARS are imported from the shared asset-valuation module so
-// there is a single definition across every trade consumer.
+// PREMIUM_POSITIONS, LOW_PREMIUM_POSITIONS and getExpectedTradeAav are imported
+// from the shared asset-valuation module so there is a single definition across
+// every trade consumer.
 
 function ensureCompMeta(metaObj = ensureDynastyMeta(cache.getMeta())) {
   return {
@@ -9784,7 +9783,7 @@ async function handleTradeOffer({ fromTeamId, toTeamId, offering, receiving }, i
   const aiGivesPositions = tradePackagePositions(receiving?.playerIds ?? []);
   const incomingPlayers = (offering?.playerIds ?? []).map((pid) => cache.getPlayer(canonicalIdKey(pid))).filter(Boolean);
   const underwaterIncoming = incomingPlayers.find((p) => {
-    const expectedAav = Math.max(1.5, ((Number(p?.ovr ?? 70) - 58) * 0.72) * (POSITION_PAY_SCALARS[p?.pos] ?? 0.92));
+    const expectedAav = getExpectedTradeAav(p);
     const actualAav = getContractAav(p?.contract);
     return actualAav > expectedAav * 1.28;
   });
