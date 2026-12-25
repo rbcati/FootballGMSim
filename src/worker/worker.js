@@ -13155,11 +13155,11 @@ function aiExtensionKeepsRosterFloor(teamId, player, newCapHit) {
 /**
  * An AI roster that would collapse when its expiring contracts run out
  * re-signs its best expiring depth players with the canonical minimum-roster
- * offer, keeping enough room to fill every other slot at the league minimum,
- * up to 53 minus a draft allowance. Removes the re-signed rows from
- * plan.releases. The interactive user's own decisions are never overridden;
- * the user team is included only in headless batch mode, where it is already
- * auto-managed.
+ * offer (never above the player's Day-1 free-agency ask), keeping enough room
+ * to fill every other slot at the league minimum, up to 53 minus a draft
+ * allowance. Removes the re-signed rows from plan.releases. The interactive
+ * user's own decisions are never overridden; the user team is included only in
+ * headless batch mode, where it is already auto-managed.
  */
 const DRAFT_CLASS_ROSTER_ALLOWANCE = 7;
 /**
@@ -13182,7 +13182,38 @@ function rolloverCapDeltaByTeam(plan) {
   return deltas;
 }
 
-function retainAiDepthAtExpiry(plan, meta) {
+/** Year-1 cap hit of a deal or ask, unrounded; NaN when it has no years to spread the bonus over. */
+function year1Hit(deal) {
+  const years = Number(deal?.years);
+  return years > 0 ? Number(deal.baseAnnual) + Number(deal.signingBonus ?? 0) / years : NaN;
+}
+
+/**
+ * The depth re-sign deal, never dearer in Year 1 than what the player would ask
+ * for on the first day of free agency (PR J2d). Salary and bonus shrink by the
+ * same factor to $0.1M; the term and guarantee are kept. If rounding lands above
+ * the ask, the bonus and then the salary give back $0.1M at a time.
+ *
+ * `player` must still hold his expiring contract: its salary is the ask's floor.
+ */
+function capDepthResignAtAsk(contract, player, askPool) {
+  const askHit = year1Hit(buildFaDecisionAsk(player, { pool: askPool, day: 1 }).ask);
+  const marketHit = year1Hit(contract);
+  if (!(askHit > 0) || !(marketHit > askHit)) return contract;
+  const factor = askHit / marketHit;
+  // Whole $0.1M units, so the give-back steps stay exact.
+  let base = Math.round(Number(contract.baseAnnual) * factor * 10);
+  let bonus = Math.round(Number(contract.signingBonus ?? 0) * factor * 10);
+  const capped = () => ({ ...contract, baseAnnual: base / 10, signingBonus: bonus / 10 });
+  while (year1Hit(capped()) > askHit && base + bonus > 0) {
+    if (bonus > 0) bonus -= 1;
+    else base -= 1;
+  }
+  return capped();
+}
+
+// Exported for tests; executeContractExpiry is the only production caller.
+export function retainAiDepthAtExpiry(plan, meta) {
   const batch = typeof globalThis !== 'undefined' && !!globalThis.__FOOTBALL_GM_LITE_BATCH_SIM__;
   const minimum = Constants.ROSTER_LIMITS.REGULAR_SEASON;
   const target = minimum - DRAFT_CLASS_ROSTER_ALLOWANCE;
@@ -13193,6 +13224,12 @@ function retainAiDepthAtExpiry(plan, meta) {
     if (!byTeam.has(key)) byTeam.set(key, []);
     byTeam.get(key).push(row);
   }
+  // The Day-1 market these players would join: today's free agents plus everyone
+  // whose contract is running out now (still on a roster until the plan applies).
+  const askPool = [
+    ...cache.getAllPlayers().filter((p) => isSignableFreeAgent(p)),
+    ...plan.releases.map((r) => cache.getPlayer(r.playerId)).filter(Boolean),
+  ];
   const resigned = [];
   const kept = new Set();
   for (const [teamKey, rows] of byTeam) {
@@ -13217,8 +13254,9 @@ function retainAiDepthAtExpiry(plan, meta) {
       .sort((a, b) => (Number(b?.ovr ?? 0) - Number(a?.ovr ?? 0)) || stableIdCompare(a?.id, b?.id));
     for (const player of candidates) {
       if (rosterAfter >= target) break;
-      const contract = buildMinimumRosterContract(player, team, { year: meta?.year, capRoom: room });
-      if (!contract) continue;
+      const market = buildMinimumRosterContract(player, team, { year: meta?.year, capRoom: room });
+      if (!market) continue;
+      const contract = capDepthResignAtAsk(market, player, askPool);
       const hit = Number(getContractCapHit({ contract }) ?? 0);
       const reserve = AiLogic.rosterFloorCapReserve(rosterAfter + 1, room, { capAtHalfRoom: false });
       if (room - hit < reserve) continue;
