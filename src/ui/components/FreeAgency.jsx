@@ -53,6 +53,7 @@ import { formatDemandTier } from "../utils/offseasonActionCenter.js";
 import { buildFreeAgencyMarketAnalysis } from "../../core/freeAgency/freeAgencyMarketAnalysis.js";
 import { buildFreeAgencyProfileContext } from "../utils/playerProfileContext.js";
 import { buildContractOfferInsight, toneToContractInsightColor } from "../utils/contractOfferInsights.js";
+import { getPositionalMultiplier } from "../../core/contractModel.js";
 import { evaluatePendingOfferCapReservation } from "../../core/pendingOfferCapModel.js";
 import { buildShowingLabel, stableSortRows } from "../utils/dataBrowser.js";
 import { resolveFreeAgencyLoadStatus } from "../utils/freeAgencyLoadStatus.js";
@@ -77,18 +78,6 @@ import NegotiationStanceBadge from "./common/NegotiationStanceBadge.jsx";
 
 const POSITIONS = ["ALL", "QB", "WR", "RB", "TE", "OL", "DL", "LB", "CB", "S"];
 
-const POS_MULTIPLIERS = {
-  QB: 2.2,
-  WR: 1.15,
-  RB: 0.7,
-  TE: 1.0,
-  OL: 1.0,
-  DL: 1.0,
-  LB: 0.9,
-  CB: 1.0,
-  S: 0.85,
-};
-
 // ── Salary helpers ────────────────────────────────────────────────────────────
 
 function suggestedSalary(ovr, pos, age) {
@@ -106,7 +95,7 @@ function suggestedSalary(ovr, pos, age) {
         : isBackup
           ? 3
           : 0.8;
-  const mult = POS_MULTIPLIERS[pos] || 1.0;
+  const mult = getPositionalMultiplier(pos);
   let raw = base * mult;
 
   if (age > 32) raw *= 0.7;

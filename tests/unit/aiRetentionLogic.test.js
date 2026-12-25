@@ -52,7 +52,8 @@ function makeTeam({ capRoom = 30, wins = 8, losses = 9, ties = 0 } = {}) {
 describe('executeAIOffseasonExtensions — elite young QB extension', () => {
   it('extends a 25-year-old 90 OVR QB when cap space is available', () => {
     const qb = makePlayer({ id: 'p-qb-star', pos: 'QB', ovr: 90, age: 25, years: 1 });
-    const team = makeTeam({ capRoom: 40 });
+    // A 90 OVR QB with no other QB on the market costs about $55M a year, bonus included (PR J2b).
+    const team = makeTeam({ capRoom: 60 });
 
     const extensions = executeAIOffseasonExtensions(team, [qb], { freeAgents: [] });
 

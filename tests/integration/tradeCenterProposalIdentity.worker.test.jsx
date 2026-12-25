@@ -9,6 +9,7 @@ import { cache } from '../../src/db/cache.js';
 import { Transactions } from '../../src/db/index.js';
 import { DEFAULT_TEAMS } from '../../src/data/default-teams.js';
 import { toWorker } from '../../src/worker/protocol.js';
+import { getAssetValue } from '../../src/core/trades/assetValuation.js';
 
 afterEach(cleanup);
 describe.sequential('Trade Center proposal through real worker', () => {
@@ -16,8 +17,11 @@ describe.sequential('Trade Center proposal through real worker', () => {
   for (const source of ['normal', 'fallback']) for (const mode of ['proposal', 'incoming_counter']) it(`${source} ${mode} preserves selected IDs, context, rosters and history`, async () => {
     const boot = await dispatchWorker(source === 'normal' ? toWorker.NEW_LEAGUE : toWorker.USE_SAFE_STARTER_LEAGUE, { teams: DEFAULT_TEAMS, slotKey: 'save_slot_2', options: { year: 2026, rngSeed: 1807, userTeamId: 0, salaryCap: 500 } });
     await dispatchWorker(toWorker.LOAD_SAVE, { leagueId: boot.payload.activeLeagueId });
-    const outgoing = [...cache.getPlayersByTeam(0)].sort((a,b) => b.ovr-a.ovr)[0];
-    const incoming = [...cache.getPlayersByTeam(1)].sort((a,b) => a.ovr-b.ovr)[0];
+    // An offer the AI accepts: the user's most valuable non-QB for the partner's least valuable one.
+    // By trade value, not OVR: the fallback league's ratings are close enough for position to decide (PR J2b).
+    const byTradeValue = (teamId) => cache.getPlayersByTeam(teamId).filter((p) => p.pos !== 'QB').sort((a, b) => getAssetValue(b) - getAssetValue(a));
+    const outgoing = byTradeValue(0)[0];
+    const incoming = byTradeValue(1).at(-1);
     const offer = { id: 'identity-counter', offeringTeamId: 1, offeringTeamAbbr: cache.getTeam(1).abbr, offering: { playerIds: [incoming.id], pickIds: [] }, receiving: { playerIds: [outgoing.id], pickIds: [] }, status: 'pending', isBlockOffer: false, week: 1, season: 1 };
     cache.setMeta({ tradeOffers: mode === 'incoming_counter' ? [offer] : [] });
     let result;

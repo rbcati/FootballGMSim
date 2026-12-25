@@ -28,6 +28,7 @@ import { buildTradeAssetDisplay } from "../utils/tradeAssetDisplay.js";
 import { getTradeLockReason } from "../utils/tradeLockReason.js";
 import { getBudgetLabel, toneToCssColor } from "../utils/transactionMarket.js";
 import { logCompletedTradeAction, persistFranchiseChronicle } from "../utils/franchiseChronicle.js";
+import { getPositionalMultiplier } from "../../core/contractModel.js";
 import { getPickBaseValueFromMatrix } from "../../core/trades/tradeValuationModifiers.js";
 import FrontOfficeBadge from "./FrontOfficeBadge.jsx";
 import { getHotSeatStatus } from "../../core/meta/ownerPressureEngine.js";
@@ -46,13 +47,11 @@ function ovrColor(ovr) {
   return "#FF453A";
 }
 
-const POS_MULT = { QB: 2.0, WR: 1.2, RB: 0.9, TE: 1.1, OL: 1.0, DL: 1.0, LB: 0.95, CB: 1.05, S: 0.9 };
-
-function playerTradeValue(player) {
+export function playerTradeValue(player) {
   if (!player) return 0;
   const ovr = player.ovr ?? 70;
   const age = player.age ?? 27;
-  const pMult = POS_MULT[player.pos] ?? 1.0;
+  const pMult = getPositionalMultiplier(player.pos);
   const ageF = age <= 26 ? 1 + (26 - age) * 0.02 : age <= 30 ? 1.0 : Math.max(0.5, 1 - (age - 30) * 0.06);
   return Math.round(Math.pow(ovr, 1.8) * pMult * ageF);
 }

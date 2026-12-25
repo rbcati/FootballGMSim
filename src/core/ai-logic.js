@@ -1163,6 +1163,7 @@ class AiLogic {
         const fixedReserve = fixedReserveSlots == null ? null : fixedReserveSlots * minHit;
         let signed = 0;
         const tried = new Set();
+        let shopFullGroups = false;
         for (let guard = 0; guard < minimum * 3; guard += 1) {
             const team = cache.getTeam(teamId);
             if (!team) break;
@@ -1181,11 +1182,16 @@ class AiLogic {
             const positionOrder = buildFillPositionOrder(needs, roster);
             const strategy = buildAiTeamStrategy({ team, roster, league: { year: meta?.year, phase: meta?.phase }, phase: meta?.phase, year: meta?.year });
             const capGate = makePositionCapGate(roster, fillTarget);
-            const pool = cache.getAllPlayers()
+            const eligible = cache.getAllPlayers()
                 .filter((player) => isSignableFreeAgent(player) && !tried.has(String(player.id)) && capGate.allowed(player)
-                    && (!groupFilter || groupFilter.has(normalizeRosterGroup(player?.pos))))
-                .sort((a, b) => ((capGate.capped(a) ? 1 : 0) - (capGate.capped(b) ? 1 : 0))
-                    || (positionRank(normalizeRosterGroup(a?.pos), positionOrder) - positionRank(normalizeRosterGroup(b?.pos), positionOrder))
+                    && (!groupFilter || groupFilter.has(normalizeRosterGroup(player?.pos))));
+            // Groups at their positional cap are left out while any other group
+            // still has a player this team can sign, so the price sort below
+            // cannot pick them first.
+            const underCap = eligible.filter((player) => !capGate.capped(player));
+            const underCapOnly = underCap.length > 0 && !shopFullGroups;
+            const pool = (underCapOnly ? underCap : eligible)
+                .sort((a, b) => (positionRank(normalizeRosterGroup(a?.pos), positionOrder) - positionRank(normalizeRosterGroup(b?.pos), positionOrder))
                     || (Number(b?.ovr ?? 0) - Number(a?.ovr ?? 0))
                     || stableIdCompare(a?.id, b?.id));
             const offers = [];
@@ -1250,6 +1256,12 @@ class AiLogic {
             // open slot, so a later replacement-level signing can still fit.
             const otherSlotsReserve = fixedReserve != null ? fixedReserve : minHit * (deficit - 1);
             if (!pick) pick = cheapest.find((offer) => offer.hit + otherSlotsReserve <= capRoom + 0.01) ?? null;
+            // Nobody under a positional cap fits: retry this slot with the full
+            // groups too (never K/P, which capGate.allowed has already removed).
+            if (!pick && underCapOnly && underCap.length < eligible.length) {
+                shopFullGroups = true;
+                continue;
+            }
             if (!pick) break;
             tried.add(String(pick.player.id));
             const beforePlayer = JSON.parse(JSON.stringify(pick.player));
@@ -1274,6 +1286,7 @@ class AiLogic {
             if (Array.isArray(transactionSink)) transactionSink.push(signingTransaction);
             else await Transactions.add(signingTransaction);
             signed += 1;
+            shopFullGroups = false;
         }
         return { teamId, signed, rosterCount: cache.getPlayersByTeam(teamId).length };
     }

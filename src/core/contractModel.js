@@ -7,6 +7,13 @@ const num = (v, fb = 0) => (Number.isFinite(Number(v)) ? Number(v) : fb);
 const PREMIUM_POSITIONS = new Set(['QB', 'DE', 'EDGE', 'DL', 'OL', 'OT', 'T', 'WR', 'CB']);
 const LOW_PREMIUM_POSITIONS = new Set(['RB', 'LB', 'MLB', 'OLB', 'S', 'SS', 'FS', 'K', 'P']);
 
+/**
+ * The one positional price table (PR J2b). Free-agent asks, extension demands,
+ * EDGE/OT salary bands and trade value all read it through
+ * getPositionalMultiplier(). DL = OT and OL = CB are intentional ties.
+ *
+ * It prices players; it never touches a rating. Do not multiply OVR by it.
+ */
 const POSITION_MULTIPLIER = Object.freeze({
   QB: 1.75,
   DE: 1.22,
@@ -28,6 +35,23 @@ const POSITION_MULTIPLIER = Object.freeze({
   K: 0.34,
   P: 0.34,
 });
+
+/** Position labels without their own row in the table -> the row they price as. */
+const POSITION_ALIAS = Object.freeze({
+  LT: 'OT', RT: 'OT', OG: 'OL', LG: 'OL', RG: 'OL', G: 'OL', C: 'OL',
+  DT: 'DL', NT: 'DL', IDL: 'DL', ILB: 'LB', NCB: 'CB', DB: 'CB', HB: 'RB', FB: 'RB', PK: 'K',
+});
+
+/**
+ * Price / trade-value multiplier for a position. A position the table does not
+ * know is priced neutrally (1).
+ * @param {string} pos
+ * @returns {number}
+ */
+export function getPositionalMultiplier(pos) {
+  const key = String(pos ?? '').toUpperCase();
+  return POSITION_MULTIPLIER[key] ?? POSITION_MULTIPLIER[POSITION_ALIAS[key]] ?? 1;
+}
 
 const ARCHETYPE_AGGRESSION = Object.freeze({
   contender: { annual: 1.06, years: 0, risk: 1.16, capBand: 0.7 },
@@ -107,7 +131,7 @@ export function getPremiumPositionInfo(pos) {
     pos: normalized,
     isPremium: PREMIUM_POSITIONS.has(normalized),
     isLowPremium: LOW_PREMIUM_POSITIONS.has(normalized),
-    multiplier: POSITION_MULTIPLIER[normalized] ?? 1,
+    multiplier: getPositionalMultiplier(normalized),
   };
 }
 

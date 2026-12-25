@@ -14,24 +14,24 @@
  */
 
 import { Constants } from '../constants.js';
+import { getPositionalMultiplier } from '../contractModel.js';
 import {
   getPickBaseValueFromMatrix,
   applyFuturePickDecayToPickValue,
 } from './tradeValuationModifiers.js';
 import { getPickTradability, resolvePickSeason } from '../draft/pickTradability.js';
 
-// Single definition of the positional market/pay weights, shared by every
-// trade consumer (previously duplicated inside worker.js).
+// Position groups for package and direction rules, shared by every trade consumer.
+// Positional value and expected pay both come from the shared price table
+// (getPositionalMultiplier in contractModel.js).
 export const PREMIUM_POSITIONS = new Set(['QB', 'EDGE', 'DE', 'OT', 'WR', 'CB']);
 export const LOW_PREMIUM_POSITIONS = new Set(['RB', 'TE', 'S', 'LB']);
-export const POSITION_MARKET_WEIGHTS = {
-  QB: 1.5, EDGE: 1.24, DE: 1.2, OT: 1.2, WR: 1.15, CB: 1.14,
-  DL: 1.0, OL: 0.98, LB: 0.9, S: 0.86, TE: 0.82, RB: 0.74,
-};
-export const POSITION_PAY_SCALARS = {
-  QB: 1.45, EDGE: 1.2, DE: 1.16, OT: 1.18, WR: 1.12, CB: 1.08,
-  DL: 0.94, OL: 0.95, LB: 0.86, S: 0.78, TE: 0.76, RB: 0.66,
-};
+
+/** Annual salary ($M) a player of this rating and position is expected to earn. */
+export function getExpectedTradeAav(player) {
+  const ovr = Number(player?.ovr ?? 70);
+  return Math.max(1.5, ((ovr - 58) * 0.72) * getPositionalMultiplier(player?.pos));
+}
 
 /**
  * Explicit contract penalty weight. On the unified (~800–1400) scale this makes
@@ -64,8 +64,7 @@ export function getPlayerAssetValue(player, context = {}) {
   const yearsTotal = Math.max(1, Number(player?.contract?.yearsTotal ?? yearsRemaining ?? 1));
   const schemeFit = Number(player?.schemeFit ?? 65);
   const morale = Number(player?.morale ?? 70);
-  const posMult = POSITION_MARKET_WEIGHTS[player.pos] ?? 0.9;
-  const payScalar = POSITION_PAY_SCALARS[player.pos] ?? 0.92;
+  const posMult = getPositionalMultiplier(player.pos);
   const direction = context?.teamDirection ?? 'balanced';
   const needPositions = context?.needPositions ?? [];
   const scarcityBonus = needPositions.includes(player?.pos) ? 1.06 : 1.0;
@@ -81,7 +80,7 @@ export function getPlayerAssetValue(player, context = {}) {
             ? 0.62
             : 0.48;
   const potentialFactor = 0.9 + Math.max(0, Math.min(0.22, (pot - ovr) / 70));
-  const expectedAav = Math.max(1.5, ((ovr - 58) * 0.72) * payScalar);
+  const expectedAav = getExpectedTradeAav(player);
   const contractLoad = baseAnnual / expectedAav;
   const surplusFactor = contractLoad <= 0.9 ? 1.15 : contractLoad <= 1.15 ? 1.0 : contractLoad <= 1.4 ? 0.82 : 0.62;
   const controlFactor = yearsRemaining >= 3 ? 1.12 : yearsRemaining === 2 ? 1.02 : yearsRemaining === 1 ? 0.8 : 0.72;

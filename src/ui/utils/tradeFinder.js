@@ -1,4 +1,6 @@
 import { canonicalIdKey, sameEntityId } from '../../core/referenceIntegrity.js';
+import { getPositionalMultiplier } from '../../core/contractModel.js';
+// Partner-need scoring only; player value reads the shared positional table.
 const PREMIUM_POSITIONS = new Set(['QB', 'EDGE', 'DE', 'OT', 'CB', 'WR']);
 
 function n(v, d = 0) {
@@ -44,12 +46,11 @@ export function playerAssetValue(player = {}, context = {}) {
   const years = n(player?.contract?.yearsRemaining ?? player?.contract?.years ?? 1, 1);
   const baseAnnual = n(player?.contract?.baseAnnual ?? 0, 0);
   const fit = n(player?.schemeFit, 65);
-  const pos = canonicalPos(player?.pos ?? '');
   const direction = context?.direction ?? 'balanced';
 
   const youth = age <= 24 ? 1.12 : age <= 27 ? 1.06 : age <= 30 ? 1 : 0.86;
   const upside = 1 + Math.max(-0.08, Math.min(0.18, (pot - ovr) / 100));
-  const premium = PREMIUM_POSITIONS.has(pos) ? 1.08 : 1;
+  const posMult = getPositionalMultiplier(player?.pos);
   const fitAdj = 0.9 + Math.max(0, Math.min(0.2, fit / 500));
   const contractAdj = Math.max(0.72, 1 - (baseAnnual / 40));
   const controlAdj = years >= 3 ? 1.08 : years === 2 ? 1.02 : 0.94;
@@ -59,7 +60,7 @@ export function playerAssetValue(player = {}, context = {}) {
       ? (age <= 27 ? 1.08 : 0.84)
       : 1;
 
-  return ovr * 7.4 * youth * upside * premium * fitAdj * contractAdj * controlAdj * directionAdj;
+  return ovr * 7.4 * youth * upside * posMult * fitAdj * contractAdj * controlAdj * directionAdj;
 }
 
 function getUrgency({ week, direction, needSeverity = 0 }) {
