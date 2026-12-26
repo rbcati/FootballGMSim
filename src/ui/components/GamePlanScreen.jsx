@@ -123,16 +123,16 @@ export default function GamePlanScreen({ league, actions, onNavigate }) {
     saveStoredGamePlan(league, plan);
     markWeeklyPrepStep(league, 'planReviewed', true);
 
-    if (actions?.send) {
-      actions.send("UPDATE_STRATEGY", {
-        offSchemeId: offScheme,
-        defSchemeId: defScheme,
-        offPlanId: strategies.offPlanId || "BALANCED",
-        defPlanId: strategies.defPlanId || "BALANCED",
-        riskId: strategies.riskId || "BALANCED",
-        gamePlan: plan,
-      });
-    }
+    // Never claim a save the worker did not receive.
+    if (typeof actions?.updateStrategy !== 'function') return;
+    actions.updateStrategy({
+      offSchemeId: offScheme,
+      defSchemeId: defScheme,
+      offPlanId: strategies.offPlanId || "BALANCED",
+      defPlanId: strategies.defPlanId || "BALANCED",
+      riskId: strategies.riskId || "BALANCED",
+      gamePlan: plan,
+    });
 
     clearTimeout(toastTimer.current);
     setSaveMessage(`Plan saved for Week ${league?.week ?? model.week}.`);
