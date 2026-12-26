@@ -35,7 +35,7 @@ describe('GamePlanScreen', () => {
   afterEach(cleanup);
 
   it('shows HQ-aligned tactical recommendations and dispatches strategy save', () => {
-    const actions = { send: vi.fn() };
+    const actions = { updateStrategy: vi.fn() };
     render(<GamePlanScreen league={league} actions={actions} onNavigate={vi.fn()} />);
 
     expect(screen.getByText(/Tactical Brief/i)).toBeTruthy();
@@ -44,7 +44,7 @@ describe('GamePlanScreen', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /Save Game Plan/i }));
 
-    expect(actions.send).toHaveBeenCalledWith('UPDATE_STRATEGY', expect.objectContaining({
+    expect(actions.updateStrategy).toHaveBeenCalledWith(expect.objectContaining({
       offSchemeId: 'WEST_COAST',
       defSchemeId: 'COVER_2',
       gamePlan: expect.objectContaining({ runPassBalance: expect.any(Number) }),
@@ -55,12 +55,12 @@ describe('GamePlanScreen', () => {
 
   it('renders missing opponent fallback safely', () => {
     const noOpp = { ...league, schedule: { weeks: [] } };
-    render(<GamePlanScreen league={noOpp} actions={{ send: vi.fn() }} />);
+    render(<GamePlanScreen league={noOpp} actions={{ updateStrategy: vi.fn() }} />);
     expect(screen.getByText(/No opponent locked yet/i)).toBeTruthy();
   });
 
   it('preserves persisted save-owned game-plan values when saved unchanged', () => {
-    const actions = { send: vi.fn() };
+    const actions = { updateStrategy: vi.fn() };
     const persistedLeague = {
       ...league,
       teams: league.teams.map((team) => team.id === league.userTeamId ? {
@@ -83,7 +83,7 @@ describe('GamePlanScreen', () => {
     render(<GamePlanScreen league={persistedLeague} actions={actions} />);
     fireEvent.click(screen.getByRole('button', { name: /Save Game Plan/i }));
 
-    expect(actions.send).toHaveBeenCalledWith('UPDATE_STRATEGY', expect.objectContaining({
+    expect(actions.updateStrategy).toHaveBeenCalledWith(expect.objectContaining({
       gamePlan: {
         runPassBalance: 57,
         aggressionLevel: 48,

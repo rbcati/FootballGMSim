@@ -1,9 +1,12 @@
 /** @vitest-environment jsdom */
+import { readFileSync } from 'node:fs';
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { cleanup, fireEvent, render } from '@testing-library/react';
 import GamePlanScreen from '../../src/ui/components/GamePlanScreen.jsx';
+import { useWorker } from '../../src/ui/hooks/useWorker.js';
+import { toWorker } from '../../src/worker/protocol.js';
 import {
   deriveBlitzStrategy,
   deriveGamePlanMultipliers,
@@ -142,15 +145,14 @@ describe('PR K1 Game Plan screen', () => {
     ],
     schedule: { weeks: [{ week: 3, games: [{ id: 'g3', home: 1, away: 2, played: false }] }] },
   });
-  const save = (gamePlan) => {
-    const actions = { send: vi.fn() };
-    const { container } = render(React.createElement(GamePlanScreen, { league: league(gamePlan), actions }));
+  const screenWith = (gamePlan, actions) => React.createElement(GamePlanScreen, { league: league(gamePlan), actions });
+  const clickSave = (container) => {
     fireEvent.click(container.querySelector('.app-game-plan-save-btn'));
-    return actions.send.mock.calls[0][1].gamePlan;
+    return container.querySelector('.app-inline-toast')?.textContent ?? null;
   };
 
   beforeEach(() => localStorage.clear());
-  afterEach(cleanup);
+  afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
   it('drops the Special Teams toggles and states what each gated slider really does', () => {
     const plan80 = { runPassBalance: 50, aggressionLevel: 80, deepShortBalance: 30, blitzFrequency: 30 };
@@ -168,11 +170,42 @@ describe('PR K1 Game Plan screen', () => {
       runPassBalance: 57, aggressionLevel: 48, deepShortBalance: 39, blitzFrequency: 42,
       kickReturn: 'risky', puntReturn: 'fair_catch', coverage: 'pin_deep',
     };
-    expect(save(legacy)).toEqual(legacy);
+    const actions = { updateStrategy: vi.fn() };
+    clickSave(render(screenWith(legacy, actions)).container);
+    expect(actions.updateStrategy).toHaveBeenCalledTimes(1);
+    expect(actions.updateStrategy.mock.calls[0][0].gamePlan).toEqual(legacy);
   });
 
-  it('does not add special-teams keys to a new plan', () => {
-    const fresh = { runPassBalance: 50, aggressionLevel: 50, deepShortBalance: 50, blitzFrequency: 30 };
-    expect(save(fresh)).toEqual(fresh);
+  it('sends the exact payload, with no special-teams keys, through the real useWorker actions', () => {
+    const postMessage = vi.fn();
+    vi.stubGlobal('Worker', class { postMessage = postMessage; terminate() {} });
+    let actions;
+    render(React.createElement(function Harness() { ({ actions } = useWorker()); return null; }));
+    expect(actions.updateStrategy).toBeTypeOf('function');
+    expect(actions).not.toHaveProperty('send');
+
+    const gamePlan = { runPassBalance: 0, aggressionLevel: 50, deepShortBalance: 50, blitzFrequency: 100 };
+    expect(clickSave(render(screenWith(gamePlan, actions)).container)).toBe('Plan saved for Week 3.');
+    const sent = postMessage.mock.calls.map(([message]) => message).filter(({ type }) => type === toWorker.UPDATE_STRATEGY);
+    expect(sent.map(({ payload }) => payload)).toEqual([{
+      offSchemeId: 'SMASHMOUTH', defSchemeId: 'COVER_2',
+      offPlanId: 'BALANCED', defPlanId: 'BALANCED', riskId: 'BALANCED',
+      gamePlan,
+    }]);
+  });
+
+  it('does not claim a save when updateStrategy is missing or not a function', () => {
+    const { container, rerender } = render(screenWith(undefined, {}));
+    expect(clickSave(container)).toBeNull();
+    rerender(screenWith(undefined, { updateStrategy: 'nope' }));
+    expect(clickSave(container)).toBeNull();
+  });
+
+  it('keeps the screen on the updateStrategy action that useWorker exposes', () => {
+    const source = (path) => readFileSync(`src/ui/${path}`, 'utf8');
+    expect(source('hooks/useWorker.js')).toMatch(/updateStrategy: \(payload\) =>\s*send\(toWorker\.UPDATE_STRATEGY, payload\)/);
+    const screen = source('components/GamePlanScreen.jsx');
+    expect(screen).toMatch(/actions\.updateStrategy\(\{/);
+    expect(screen).not.toMatch(/actions(\?\.|\.)send\b/);
   });
 });
