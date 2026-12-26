@@ -1,4 +1,5 @@
-import { MAX_SCHEME_EXECUTION_DELTA } from './schemeExecution.ts';
+import { MAX_SCHEME_EXECUTION_DELTA, MAX_SCHEME_RUN_DELTA } from './schemeExecution.ts';
+import { MAX_PASS_LEAN_PENALTY, MAX_RUN_LEAN_BONUS } from './gamePlanMultipliers.ts';
 import type { AttributesV2 } from '../../types/player.ts';
 
 export interface PlayContext {
@@ -13,6 +14,11 @@ export interface PlayContext {
   formBias?: number;
   /** Relative pass execution only; combined offense/defense context, applied once. */
   schemeExecutionDelta?: number;
+  /** Relative run execution only (Smashmouth fit). */
+  schemeRunDelta?: number;
+  /** Run/Pass slider counterweights; each applies only to its own play type. */
+  passLeanCounterDelta?: number;
+  runLeanCounterDelta?: number;
   normalizationConstant?: number;
   playType?: 'pass' | 'run';
   targetId?: string;
@@ -231,7 +237,12 @@ export function resolveMatchup(
   const input = base + (matchupDelta * 2 * normalization) + (ctx.formBias ?? 0) - pressurePenalty - pressureOpportunity + coverageExposure - fatiguePenalty - downDistancePenalty + weatherAdjustment(ctx.weather) - redZonePenalty;
   const schemeDelta = playType === 'pass' && Number.isFinite(ctx.schemeExecutionDelta)
     ? clamp(ctx.schemeExecutionDelta ?? 0, -MAX_SCHEME_EXECUTION_DELTA, MAX_SCHEME_EXECUTION_DELTA) : 0;
-  const successProbability = clamp(sigmoid(input) * (1 + schemeDelta), 0.03, 0.97);
+  const runSchemeDelta = playType === 'run' && Number.isFinite(ctx.schemeRunDelta)
+    ? clamp(ctx.schemeRunDelta ?? 0, -MAX_SCHEME_RUN_DELTA, MAX_SCHEME_RUN_DELTA) : 0;
+  const rawLeanDelta = playType === 'pass' ? ctx.passLeanCounterDelta : ctx.runLeanCounterDelta;
+  const leanDelta = Number.isFinite(rawLeanDelta)
+    ? clamp(rawLeanDelta ?? 0, -MAX_PASS_LEAN_PENALTY, MAX_RUN_LEAN_BONUS) : 0;
+  const successProbability = clamp(sigmoid(input) * (1 + schemeDelta + runSchemeDelta + leanDelta), 0.03, 0.97);
 
   const success = rng() <= successProbability;
   const sackProbability = playType === 'pass'

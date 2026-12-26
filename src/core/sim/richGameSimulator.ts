@@ -1,7 +1,7 @@
-import { schemeMatchupDelta, type SchemeExecution } from './schemeExecution.ts';
+import { schemeMatchupDelta, schemeRunDelta, type SchemeExecution } from './schemeExecution.ts';
 import { resolveMatchup, DEFAULT_NORMALIZATION_CONSTANT } from './matchupEngine.ts';
 import type { AttributesV2 } from '../../types/player.ts';
-import type { DerivedGamePlanMultipliers } from './gamePlanMultipliers.ts';
+import { resolvePassCallBias, type DerivedGamePlanMultipliers } from './gamePlanMultipliers.ts';
 import { createOffensiveLedger } from './offensiveLedger.ts';
 import { isAvailableForGameDay } from '../holdouts/holdoutEngine.js';
 import { archiveGameStats } from '../playerSeasonStatsArchive.js';
@@ -404,8 +404,7 @@ function getPlayType(
   if (state.quarter >= 3 && offenseLead >= 10) passProb -= 0.08;
   if (state.quarter >= 3 && offenseLead <= -10) passProb += 0.08;
 
-  const prepPassBias = clamp((prep.passSuccessDelta - prep.rushSuccessDelta) * 1.4, -0.05, 0.05);
-  passProb = clamp(passProb + prepPassBias + (rng() - 0.5) * 0.1, 0.25, 0.82);
+  passProb = clamp(passProb + resolvePassCallBias(prep) + (rng() - 0.5) * 0.1, 0.25, 0.82);
   return rng() <= passProb ? 'pass' : 'run';
 }
 
@@ -586,6 +585,8 @@ export function simulateRichGame(payload: RichMatchupPayload): RichGameSummary {
   const awayPrep = payload.awayPrepMultipliers ?? NEUTRAL_PREP;
   const homeSchemeDelta = schemeMatchupDelta(payload.homeSchemeFit, payload.awaySchemeFit);
   const awaySchemeDelta = schemeMatchupDelta(payload.awaySchemeFit, payload.homeSchemeFit);
+  const homeRunSchemeDelta = schemeRunDelta(payload.homeSchemeFit);
+  const awayRunSchemeDelta = schemeRunDelta(payload.awaySchemeFit);
   const advancedAttribution = new Map<string, AdvancedGameStats>();
 
   const stats = {
@@ -825,6 +826,9 @@ export function simulateRichGame(payload: RichMatchupPayload): RichGameSummary {
       weather: payload.weather,
       normalizationConstant: state.normalizationConstant,
       schemeExecutionDelta: state.possession === 'home' ? homeSchemeDelta : awaySchemeDelta,
+      schemeRunDelta: state.possession === 'home' ? homeRunSchemeDelta : awayRunSchemeDelta,
+      passLeanCounterDelta: offensePrep.passLeanCounterDelta ?? 0,
+      runLeanCounterDelta: offensePrep.runLeanCounterDelta ?? 0,
       formBias: state.possession === 'home' ? homeFormBias : awayFormBias,
       fatigueFactor: clamp(fatigueBaseline - offensePrep.fatigueDisciplineDelta * 0.35, 0, 0.95),
       playType,

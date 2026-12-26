@@ -7,6 +7,7 @@ import { getLeagueIdentity } from '../utils/leagueIdentity.js';
 import { HQIcon, TeamIdentityBadge } from './HQVisuals.jsx';
 import { buildGamePlanScreenModel } from '../utils/gamePlanScreenModel.js';
 import { resolveGamePlanForLeague } from '../utils/gamePlanHydration.js';
+import { CONSERVATIVE_AGGRESSION_MAX, QUICK_PASS_DEPTH_MAX } from '../../core/sim/gamePlanMultipliers.ts';
 
 const SCHEME_ACCENT = {
   WEST_COAST: "#C9A54B", VERTICAL: "#BF5AF2", SMASHMOUTH: "#FF9F0A", AIR_RAID: "#BF5AF2",
@@ -53,7 +54,7 @@ function SchemeSelector({ title, icon, schemes, selected, onChange }) {
   );
 }
 
-function PlanSlider({ label, leftLabel, rightLabel, value, onChange, color = "var(--accent)" }) {
+function PlanSlider({ label, leftLabel, rightLabel, value, onChange, color = "var(--accent)", hint = null }) {
   return (
     <div style={{ marginBottom: 16 }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: 6 }}>
@@ -65,45 +66,10 @@ function PlanSlider({ label, leftLabel, rightLabel, value, onChange, color = "va
         <input type="range" min={0} max={100} value={value} onChange={e => onChange(Number(e.target.value))} style={{ flex: 1, accentColor: color, height: 4, cursor: "pointer", WebkitAppearance: "none", appearance: "none" }} />
         <span style={{ fontSize: "0.62rem", color: "var(--text-subtle)", width: 48, flexShrink: 0 }}>{rightLabel}</span>
       </div>
+      {hint ? <p style={{ margin: "6px 0 0", fontSize: "0.68rem", lineHeight: 1.4, color: "var(--text-muted)" }}>{hint}</p> : null}
     </div>
   );
 }
-
-function STOption({ label, options, value, onChange }) {
-  return (
-    <div style={{ marginBottom: 14 }}>
-      <div style={{ fontSize: "0.72rem", fontWeight: 700, color: "var(--text-muted)", marginBottom: 6 }}>{label}</div>
-      <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-        {options.map((opt) => {
-          const isActive = value === opt.value;
-          return (
-            <button key={opt.value} onClick={() => onChange(opt.value)} style={{ padding: "6px 14px", borderRadius: 20, border: `1.5px solid ${isActive ? opt.color : "var(--hairline)"}`,
-              background: isActive ? `${opt.color}20` : "var(--surface)", color: isActive ? opt.color : "var(--text-muted)", fontSize: "0.7rem", fontWeight: 700, cursor: "pointer", minHeight: 34 }}>
-              {opt.label}
-            </button>
-          );
-        })}
-      </div>
-    </div>
-  );
-}
-
-const KICK_RETURN_OPTIONS = [
-  { value: "safe", label: "Safe", color: "#34C759" },
-  { value: "balanced", label: "Balanced", color: "#0A84FF" },
-  { value: "aggressive", label: "Aggressive", color: "#FF9F0A" },
-  { value: "risky", label: "Gamble", color: "#FF453A" },
-];
-const PUNT_RETURN_OPTIONS = [
-  { value: "fair_catch", label: "Fair Catch", color: "#34C759" },
-  { value: "balanced", label: "Balanced", color: "#0A84FF" },
-  { value: "aggressive", label: "Aggressive", color: "#FF9F0A" },
-];
-const COVERAGE_OPTIONS = [
-  { value: "protect_lead", label: "Protect Lead", color: "#34C759" },
-  { value: "balanced", label: "Balanced", color: "#0A84FF" },
-  { value: "pin_deep", label: "Pin Deep", color: "#BF5AF2" },
-];
 
 export default function GamePlanScreen({ league, actions, onNavigate }) {
   const userTeam = league?.teams?.find((t) => t.id === league.userTeamId);
@@ -127,10 +93,6 @@ export default function GamePlanScreen({ league, actions, onNavigate }) {
   const [deepShortBalance, setDeepShortBalance] = useState(initialPlan.deepShortBalance);
   const [blitzFrequency, setBlitzFrequency] = useState(initialPlan.blitzFrequency);
 
-  const [kickReturn, setKickReturn] = useState(initialPlan.kickReturn);
-  const [puntReturn, setPuntReturn] = useState(initialPlan.puntReturn);
-  const [coverage, setCoverage] = useState(initialPlan.coverage);
-
   const [saveMessage, setSaveMessage] = useState('');
   const toastTimer = useRef(null);
 
@@ -148,9 +110,6 @@ export default function GamePlanScreen({ league, actions, onNavigate }) {
     setAggressionLevel(next.aggressionLevel);
     setDeepShortBalance(next.deepShortBalance);
     setBlitzFrequency(next.blitzFrequency);
-    setKickReturn(next.kickReturn);
-    setPuntReturn(next.puntReturn);
-    setCoverage(next.coverage);
   }, [leagueId]);
 
   useEffect(() => {
@@ -159,7 +118,8 @@ export default function GamePlanScreen({ league, actions, onNavigate }) {
   }, [strategies.offSchemeId, strategies.defSchemeId]);
 
   const handleSave = useCallback(() => {
-    const plan = { runPassBalance, aggressionLevel, deepShortBalance, blitzFrequency, kickReturn, puntReturn, coverage };
+    // Spread first so unused keys from older saves survive untouched.
+    const plan = { ...(strategies.gamePlan ?? {}), ...getStoredGamePlan(league), runPassBalance, aggressionLevel, deepShortBalance, blitzFrequency };
     saveStoredGamePlan(league, plan);
     markWeeklyPrepStep(league, 'planReviewed', true);
 
@@ -177,7 +137,7 @@ export default function GamePlanScreen({ league, actions, onNavigate }) {
     clearTimeout(toastTimer.current);
     setSaveMessage(`Plan saved for Week ${league?.week ?? model.week}.`);
     toastTimer.current = setTimeout(() => setSaveMessage(''), 2600);
-  }, [offScheme, defScheme, runPassBalance, aggressionLevel, deepShortBalance, blitzFrequency, kickReturn, puntReturn, coverage, strategies, actions, league, model.week]);
+  }, [offScheme, defScheme, runPassBalance, aggressionLevel, deepShortBalance, blitzFrequency, strategies, actions, league, model.week]);
 
   return (
     <div className="app-game-plan-screen" style={{ maxWidth: 680, margin: "0 auto", paddingBottom: 110 }}>
@@ -216,8 +176,8 @@ export default function GamePlanScreen({ league, actions, onNavigate }) {
           <div><span>Offensive Scheme</span><strong>{OFFENSIVE_SCHEMES[offScheme]?.name ?? offScheme}</strong></div>
           <div><span>Defensive Scheme</span><strong>{DEFENSIVE_SCHEMES[defScheme]?.name ?? defScheme}</strong></div>
           <div><span>Run / Pass</span><strong>{runPassBalance}% pass lean</strong></div>
-          <div><span>Aggression</span><strong>{aggressionLevel}%</strong></div>
-          <div><span>Pass Depth</span><strong>{deepShortBalance}% deep</strong></div>
+          <div><span>Aggression</span><strong>{aggressionLevel}% · {aggressionLevel <= CONSERVATIVE_AGGRESSION_MAX ? 'Conservative' : 'Neutral'}</strong></div>
+          <div><span>Pass Depth</span><strong>{deepShortBalance}% · {deepShortBalance <= QUICK_PASS_DEPTH_MAX ? 'Quick' : 'Neutral'}</strong></div>
           <div><span>Blitz Rate</span><strong>{blitzFrequency}%</strong></div>
         </div>
       </section>
@@ -236,16 +196,11 @@ export default function GamePlanScreen({ league, actions, onNavigate }) {
       <div style={{ background: "var(--surface)", border: "1.5px solid var(--hairline)", borderRadius: "var(--radius-lg)", padding: "16px 18px", marginBottom: 14 }}>
         <SectionTitle label="Play-Calling" icon={<HQIcon name="clipboard" size={14} />} />
         <PlanSlider label="Run / Pass Balance" leftLabel="Run Heavy" rightLabel="Pass Heavy" value={runPassBalance} onChange={setRunPassBalance} color="#FF9F0A" />
-        <PlanSlider label="Aggression" leftLabel="Conservative" rightLabel="Aggressive" value={aggressionLevel} onChange={setAggressionLevel} color="#FF453A" />
-        <PlanSlider label="Pass Depth" leftLabel="Short / Quick" rightLabel="Deep Shots" value={deepShortBalance} onChange={setDeepShortBalance} color="#BF5AF2" />
+        <PlanSlider label="Aggression" leftLabel="Conservative" rightLabel="Neutral" value={aggressionLevel} onChange={setAggressionLevel} color="#FF453A"
+          hint={`Only ${CONSERVATIVE_AGGRESSION_MAX}% or lower has an effect, and only when scouting flags an explosive opponent offense and Run / Pass is 55% or lower. Higher settings are neutral.`} />
+        <PlanSlider label="Pass Depth" leftLabel="Short / Quick" rightLabel="Neutral" value={deepShortBalance} onChange={setDeepShortBalance} color="#BF5AF2"
+          hint={`Only ${QUICK_PASS_DEPTH_MAX}% or lower has an effect, and only when scouting flags an elite opponent pass rush. Higher settings are neutral.`} />
         <PlanSlider label="Defensive Blitz Rate" leftLabel="Coverage" rightLabel="Blitz Heavy" value={blitzFrequency} onChange={setBlitzFrequency} color="#0A84FF" />
-      </div>
-
-      <div style={{ background: "var(--surface)", border: "1.5px solid var(--hairline)", borderRadius: "var(--radius-lg)", padding: "16px 18px", marginBottom: 14 }}>
-        <SectionTitle label="Special Teams" icon={<HQIcon name="lineup" size={14} />} />
-        <STOption label="Kick Return Strategy" options={KICK_RETURN_OPTIONS} value={kickReturn} onChange={setKickReturn} />
-        <STOption label="Punt Return Strategy" options={PUNT_RETURN_OPTIONS} value={puntReturn} onChange={setPuntReturn} />
-        <STOption label="Kickoff Coverage" options={COVERAGE_OPTIONS} value={coverage} onChange={setCoverage} />
       </div>
 
       <div className="app-game-plan-sticky-save">
