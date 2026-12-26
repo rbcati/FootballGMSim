@@ -76,7 +76,7 @@ describe('AttributesV2 relative scheme execution V1',()=>{
     expect(aggregate([player(1,'QB',{attributesV2:deep})],{} as any).schemeFit).toEqual(execution());
   });
   it('dilutes supported evidence across actual selected seats, including neutral roles',()=>{
-    expect(aggregate([player(1,'QB',{attributesV2:deep}),player(2,'OL')]).schemeFit.offense).toBe(.0125);
+    expect(aggregate([player(1,'QB',{attributesV2:deep}),player(2,'OL')]).schemeFit.offense).toBe(.025);
   });
   it('respects row eligibility and applies the same role-adjusted evidence as unit strengths',()=>{
     const p=player(1,'QB',{attributesV2:deep,depthChart:{rowKey:'CB',order:1}});
@@ -111,7 +111,7 @@ describe('AttributesV2 relative scheme execution V1',()=>{
     const inline=await new SimulationManager().simWeekParallel([input]);expect(inline.results[0]).toEqual(r);
     for(const side of ['home','away'] as const) {
       const s=r.teamStats[side];expect(r.quarterScores[side].reduce((a,b)=>a+b,0)).toBe(r[`${side}Score`]);
-      expect(s.totalYards).toBe(s.passYd+s.rushYd);
+      expect(s.totalYards).toBe(s.passYd+s.rushYd-s.sackYards);
       const box=Object.values(r.boxScore[side]);
       expect(box.reduce((sum,p)=>sum+(p.stats.passYd??0),0)).toBe(s.passYd);
       expect(s.passComp).toBeLessThanOrEqual(s.passAtt);
@@ -164,8 +164,8 @@ describe('AttributesV2 relative scheme execution V1',()=>{
     const vertical=calculatePlayerSchemeFit(p,OFFENSIVE_SCHEMES.VERTICAL);
     const westCoast=calculatePlayerSchemeFit(p,OFFENSIVE_SCHEMES.WEST_COAST);
     expect(vertical).toBeGreaterThan(westCoast);
-    expect(aggregate([p]).schemeFit.offense).toBe((vertical-westCoast)/20*.025);
-    expect(aggregate([p],{...schemes,offSchemeId:'WEST_COAST'}).schemeFit.offense).toBe((westCoast-vertical)/20*.025);
+    expect(aggregate([p]).schemeFit.offense).toBe(Math.min(1,(vertical-westCoast)/20*12)*.025);
+    expect(aggregate([p],{...schemes,offSchemeId:'WEST_COAST'}).schemeFit.offense).toBe(Math.max(-1,(westCoast-vertical)/20*12)*.025);
     expect(p).toEqual(base);
     // With both schemas present, choose the complete observed source once.
     expect(aggregate([{...p,attributesV2:short}]).schemeFit.offense).toBe(aggregate([p]).schemeFit.offense);

@@ -34,6 +34,12 @@ export interface TeamReadinessContext {
 export interface DerivedGamePlanMultipliers {
   passSuccessDelta: number;
   rushSuccessDelta: number;
+  /** Direct Run/Pass slider call shift, in pass-probability points; 0 at 50. */
+  passCallShift?: number;
+  /** Relative pass-success cost of leaning pass; 0 at 50 and below. */
+  passLeanCounterDelta?: number;
+  /** Relative run-success gain from leaning run; 0 at 50 and above. */
+  runLeanCounterDelta?: number;
   explosivePlayDelta: number;
   turnoverAvoidanceDelta: number;
   redZoneDelta: number;
@@ -80,6 +86,15 @@ const TUNING = Object.freeze({
 });
 
 export const NEUTRAL_BLITZ_FREQUENCY = 30;
+export const NEUTRAL_RUN_PASS_BALANCE = 50;
+/** Total pass-call influence cap: direct slider plus any scouting-note bias. */
+export const MAX_PASS_CALL_SHIFT = 0.06;
+/** Counterweights at full lean, so neither end of the slider dominates. */
+export const MAX_PASS_LEAN_PENALTY = 0.03;
+export const MAX_RUN_LEAN_BONUS = 0.05;
+/** Highest settings that can match a scouting note; anything above is neutral. */
+export const CONSERVATIVE_AGGRESSION_MAX = 45;
+export const QUICK_PASS_DEPTH_MAX = 42;
 
 export function normalizeBlitzFrequency(value: unknown): number {
   if (value === null || value === undefined || (typeof value === 'string' && value.trim() === '')) {
@@ -92,16 +107,41 @@ export function normalizeBlitzFrequency(value: unknown): number {
 export function deriveBlitzStrategy(value: unknown) {
   const blitzFrequency = normalizeBlitzFrequency(value);
   // Separate slopes preserve 30 as the existing neutral plan. Aggressive calls
-  // buy pressure at a deliberately larger coverage/explosive price; sitting
-  // back sacrifices pressure for a smaller coverage benefit.
+  // buy pressure at a roughly equal coverage/explosive price; sitting back
+  // sacrifices pressure for a smaller coverage benefit.
   const aboveNeutral = Math.max(0, blitzFrequency - NEUTRAL_BLITZ_FREQUENCY) / 70;
   const belowNeutral = Math.max(0, NEUTRAL_BLITZ_FREQUENCY - blitzFrequency) / 30;
   return {
     blitzFrequency,
     blitzPressureDelta: Number((aboveNeutral * 0.12 - belowNeutral * 0.05).toFixed(4)),
     blitzCoverageExposureDelta: Number((aboveNeutral * 0.09 - belowNeutral * 0.025).toFixed(4)),
-    blitzExplosiveRiskDelta: Number((aboveNeutral * 0.08 - belowNeutral * 0.01).toFixed(4)),
+    blitzExplosiveRiskDelta: Number((aboveNeutral * 0.02 - belowNeutral * 0.01).toFixed(4)),
   };
+}
+
+function normalizeRunPassBalance(value: unknown): number {
+  if (value === null || value === undefined || (typeof value === 'string' && value.trim() === '')) {
+    return NEUTRAL_RUN_PASS_BALANCE;
+  }
+  return clamp(toNumber(value, NEUTRAL_RUN_PASS_BALANCE), 0, 100);
+}
+
+/** Run/Pass slider: a linear call shift and its counterweight, exact 0 at 50. */
+export function deriveRunPassStrategy(value: unknown) {
+  const lean = (normalizeRunPassBalance(value) - NEUTRAL_RUN_PASS_BALANCE) / 50;
+  return {
+    passCallShift: Number((lean * MAX_PASS_CALL_SHIFT).toFixed(4)),
+    passLeanCounterDelta: lean > 0 ? Number((-lean * MAX_PASS_LEAN_PENALTY).toFixed(4)) : 0,
+    runLeanCounterDelta: lean < 0 ? Number((-lean * MAX_RUN_LEAN_BONUS).toFixed(4)) : 0,
+  };
+}
+
+/** Scouting bias and the direct slider share one cap, so they never stack past it. */
+export function resolvePassCallBias(
+  prep: Pick<DerivedGamePlanMultipliers, 'passSuccessDelta' | 'rushSuccessDelta' | 'passCallShift'>,
+): number {
+  const scoutingBias = clamp((prep.passSuccessDelta - prep.rushSuccessDelta) * 1.4, -0.05, 0.05);
+  return clamp(scoutingBias + (prep.passCallShift ?? 0), -MAX_PASS_CALL_SHIFT, MAX_PASS_CALL_SHIFT);
 }
 
 function clamp(value: number, min: number, max: number): number {
@@ -141,15 +181,15 @@ export function deriveGamePlanMultipliers({
   const completion = prep.completion ?? {};
   const hasTracking = Boolean(prep.hasTracking);
 
-  const runPassBalance = toNumber(gamePlan?.runPassBalance, 50);
+  const runPassBalance = normalizeRunPassBalance(gamePlan?.runPassBalance);
   const aggressionLevel = toNumber(gamePlan?.aggressionLevel, 50);
   const deepShortBalance = toNumber(gamePlan?.deepShortBalance, 50);
   const blitzStrategy = deriveBlitzStrategy(gamePlan?.blitzFrequency);
 
   const passHeavy = runPassBalance >= 60;
   const runHeavy = runPassBalance <= 40;
-  const quickGame = deepShortBalance <= 42;
-  const conservativeTempo = aggressionLevel <= 45;
+  const quickGame = deepShortBalance <= QUICK_PASS_DEPTH_MAX;
+  const conservativeTempo = aggressionLevel <= CONSERVATIVE_AGGRESSION_MAX;
   const extremePlan = Math.abs(runPassBalance - 50) >= 30;
 
   let passSuccessDelta = 0;
@@ -265,6 +305,7 @@ export function deriveGamePlanMultipliers({
     redZoneDelta: Number(redZoneDelta.toFixed(4)),
     fatigueDisciplineDelta: Number(fatigueDisciplineDelta.toFixed(4)),
     chemistryPenalty: Number(chemistryPenalty.toFixed(4)),
+    ...deriveRunPassStrategy(runPassBalance),
     ...blitzStrategy,
     score,
     netImpact: score,
