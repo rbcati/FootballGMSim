@@ -71,6 +71,7 @@ import {
 import { pruneWeeklyPrepStorage } from './utils/weeklyPrep.js';
 import { transitionWeeklyPrep } from './utils/weeklyPrepTransition.js';
 import { getLeagueIdentity } from './utils/leagueIdentity.js';
+import { getUserPlayoffStatus } from './utils/userWeeklyGames.js';
 import { isDismissed, markDismissed, updateNotesDismissalKey } from './utils/dismissalStore.js';
 import { buildCanonicalGameId } from '../core/gameIdentity.js';
 import { readStrictFinalScore } from '../core/gameArchive.js';
@@ -220,6 +221,31 @@ export function buildWatchPostGameResult({
     }),
   };
 }
+
+// Phase themes set dark tokens, so they apply in dark mode only: forced dark, or
+// no chosen light theme and no light system preference. Light mode keeps its own
+// tokens. `:where()` keeps the specificity of the plain `.theme-*` class.
+const darkPhaseThemes = (scope) => `
+  :where(${scope}) .theme-regular {
+    --bg: #111;
+    --surface: #1e1e2e;
+  }
+  :where(${scope}) .theme-playoffs {
+    --bg: #0a0a0a;
+    --surface: #1a1a1a;
+    background: radial-gradient(circle at top, #201800 0%, var(--bg) 100%);
+  }
+  :where(${scope}) .theme-draft {
+    --bg: #050510;
+    --surface: #121222;
+    --accent: #ffb703;
+    background: linear-gradient(135deg, #0f0c29 0%, #302b63 50%, #24243e 100%);
+  }`;
+const PHASE_THEME_CSS = `
+@media not all and (prefers-color-scheme: light) {${darkPhaseThemes('body:not(.theme-light)')}
+}
+@media (prefers-color-scheme: light) {${darkPhaseThemes(':root.force-dark')}
+}`;
 
 function AppContent() {
   const { state, actions } = useWorker();
@@ -1257,6 +1283,7 @@ function AppContent() {
     draftLifecycleStatus: shellLeague?.draftLifecycleStatus ?? null,
     draftControls,
     draftAutomationPaused,
+    playoffStatus: getUserPlayoffStatus(shellLeague),
   });
   const handlePrimaryHeaderAction = () => {
     if (primaryHeaderAction.disabled) return;
@@ -1342,24 +1369,8 @@ function AppContent() {
   return (
     <div className={`app-shell view-enter ${isPostseason ? 'postseason' : ''} ${themeClass} ${hqOwnsProgression ? 'app-shell--hq' : ''}`} key="league_dashboard" data-testid="app-shell-ready">
 
-      {/* Phase-based Theming */}
-      <style>{`
-        .theme-regular {
-          --bg: #111;
-          --surface: #1e1e2e;
-        }
-        .theme-playoffs {
-          --bg: #0a0a0a;
-          --surface: #1a1a1a;
-          background: radial-gradient(circle at top, #201800 0%, var(--bg) 100%);
-        }
-        .theme-draft {
-          --bg: #050510;
-          --surface: #121222;
-          --accent: #ffb703;
-          background: linear-gradient(135deg, #0f0c29 0%, #302b63 50%, #24243e 100%);
-        }
-      `}</style>
+      {/* Phase-based theming, in dark mode only */}
+      <style>{PHASE_THEME_CSS}</style>
 
       {/* Postseason glow bar */}
       {isPostseason && <div className="postseason-glow" />}

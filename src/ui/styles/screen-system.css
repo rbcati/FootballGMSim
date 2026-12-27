@@ -663,7 +663,7 @@
 .app-game-plan-hero {
   padding: var(--space-3);
   border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--hairline));
-  background: linear-gradient(145deg, color-mix(in srgb, var(--surface) 92%, #122238 8%), var(--surface));
+  background: linear-gradient(145deg, color-mix(in srgb, var(--surface) 92%, var(--game-plan-hero-tint, #122238) 8%), var(--surface));
   border-radius: calc(var(--radius-lg) + 2px);
   margin-bottom: 10px;
 }

@@ -79,6 +79,9 @@
     --mobile-divider: rgba(255, 255, 255, 0.14);
     --mobile-action-green: #30b866;
     --mobile-action-green-hover: #3dcc75;
+    --mobile-action-ink: #04130a;
+    --mobile-tab-strip: #090c11;
+    --mobile-nav-bar: #171b21;
   }
 
   html,
@@ -132,7 +135,7 @@
   .pfgm-density-surface .btn-primary {
     border-color: color-mix(in srgb, var(--mobile-action-green) 78%, white 22%);
     background: var(--mobile-action-green);
-    color: #04130a;
+    color: var(--mobile-action-ink);
     box-shadow: none;
   }
   .app-header .app-action-primary:hover,
@@ -247,7 +250,7 @@
     border: 0;
     border-bottom: 1px solid var(--mobile-divider);
     border-radius: 0;
-    background: #090c11;
+    background: var(--mobile-tab-strip);
     max-width: 100%;
     overflow-x: auto;
     scrollbar-width: none;
@@ -324,7 +327,7 @@
     border: 0;
     border-top: 1px solid var(--mobile-divider);
     border-radius: 0;
-    background: #171b21;
+    background: var(--mobile-nav-bar);
     box-shadow: 0 -8px 24px rgba(0, 0, 0, .42);
   }
   .premium-bottom-tab { min-height: 52px; border-radius: 0; color: var(--text-muted); }
@@ -447,4 +450,107 @@
   .schedule-center-screen .league-week-stepper button { white-space: nowrap; }
   .schedule-center-screen .schedule-center-week-row { max-width: 100%; }
   .schedule-center-screen .btn:not(.btn-primary) { background: var(--surface-strong); color: var(--text); border: 1px solid var(--hairline); }
+}
+
+/* ── Light mode ──────────────────────────────────────────────────────────────
+ * Light is either chosen (body.theme-light) or followed from the system, so each
+ * rule appears once per selector. Dark mode matches none of them.
+ *
+ * On phones the shell, header and nav turn light. HQ, the lineup and the league
+ * screens stay dark in every theme, so they keep dark tokens and paint their own
+ * backdrop now that the shell behind them no longer does. */
+body.theme-light {
+  --game-plan-hero-tint: #ffffff;
+  --accent-text-readable: var(--text);
+}
+body.theme-light .app-phase-badge { color: var(--accent-hover); }
+body.theme-light :is(.theme-playoffs, .theme-draft) .app-phase-badge,
+body.theme-light .action-banner-gold { color: #6b4e00; }
+body.theme-light .app-header .app-action-primary { color: #ffffff; }
+body.theme-light .app-team-badge > span { color: #f4f7fb; }
+@media (prefers-color-scheme: light) {
+  :root:not(.force-dark) {
+    --game-plan-hero-tint: #ffffff;
+    --accent-text-readable: var(--text);
+  }
+  :root:not(.force-dark) .app-phase-badge { color: var(--accent-hover); }
+  :root:not(.force-dark) :is(.theme-playoffs, .theme-draft) .app-phase-badge,
+  :root:not(.force-dark) .action-banner-gold { color: #6b4e00; }
+  :root:not(.force-dark) .app-header .app-action-primary { color: #ffffff; }
+  :root:not(.force-dark) .app-team-badge > span { color: #f4f7fb; }
+}
+@media (max-width: 767px) {
+  body.theme-light {
+    --mobile-shell-navy: #ffffff;
+    --mobile-content-black: var(--bg);
+    --mobile-row-charcoal: #ffffff;
+    --mobile-row-charcoal-alt: #f1f5f9;
+    --mobile-divider: rgba(15, 23, 42, .16);
+    --mobile-action-green: #15803d;
+    --mobile-action-green-hover: #166534;
+    --mobile-action-ink: #ffffff;
+    --mobile-tab-strip: #ffffff;
+    --mobile-nav-bar: #ffffff;
+  }
+  body.theme-light :is(.app-shell--hq .app-header, .dashboard--hq, .team-hub--lineup, .dashboard--league-intelligence) {
+    --bg: #07090d;
+    --surface-elevated: #171c24;
+    --glass-bg: rgba(16, 24, 38, .78);
+    --glass-border: rgba(255, 255, 255, .1);
+    background-color: #07090d;
+  }
+  body.theme-light .app-shell--hq .app-header {
+    --text: #f4f7fb;
+    --text-muted: rgba(244, 247, 251, .76);
+    --text-subtle: rgba(244, 247, 251, .66);
+    background-color: var(--mobile-shell-navy);
+  }
+  body.theme-light .dashboard--league-intelligence .action-banner-gold { color: #ffd700; }
+}
+@media (max-width: 767px) and (prefers-color-scheme: light) {
+  :root:not(.force-dark) {
+    --mobile-shell-navy: #ffffff;
+    --mobile-content-black: var(--bg);
+    --mobile-row-charcoal: #ffffff;
+    --mobile-row-charcoal-alt: #f1f5f9;
+    --mobile-divider: rgba(15, 23, 42, .16);
+    --mobile-action-green: #15803d;
+    --mobile-action-green-hover: #166534;
+    --mobile-action-ink: #ffffff;
+    --mobile-tab-strip: #ffffff;
+    --mobile-nav-bar: #ffffff;
+  }
+  :root:not(.force-dark) :is(.app-shell--hq .app-header, .dashboard--hq, .team-hub--lineup, .dashboard--league-intelligence) {
+    --bg: #07090d;
+    --surface-elevated: #171c24;
+    --glass-bg: rgba(16, 24, 38, .78);
+    --glass-border: rgba(255, 255, 255, .1);
+    background-color: #07090d;
+  }
+  :root:not(.force-dark) .app-shell--hq .app-header {
+    --text: #f4f7fb;
+    --text-muted: rgba(244, 247, 251, .76);
+    --text-subtle: rgba(244, 247, 251, .66);
+    background-color: var(--mobile-shell-navy);
+  }
+  :root:not(.force-dark) .dashboard--league-intelligence .action-banner-gold { color: #ffd700; }
+}
+
+/* The dark shell values from :root, restated where a surface stays dark. */
+@media (max-width: 767px) {
+  .app-shell--hq .app-header,
+  .dashboard--hq, .team-hub--lineup, .dashboard--league-intelligence,
+  .league-hub-mobile-surface, .league-stats-surface, .league-leaders-surface,
+  .schedule-center-screen, .standings-center-screen, .player-profile-shell {
+    --mobile-shell-navy: #0d1522;
+    --mobile-content-black: #07090d;
+    --mobile-row-charcoal: #171c24;
+    --mobile-row-charcoal-alt: #11161d;
+    --mobile-divider: rgba(255, 255, 255, .14);
+    --mobile-action-green: #30b866;
+    --mobile-action-green-hover: #3dcc75;
+    --mobile-action-ink: #04130a;
+    --mobile-tab-strip: #090c11;
+    --mobile-nav-bar: #171b21;
+  }
 }

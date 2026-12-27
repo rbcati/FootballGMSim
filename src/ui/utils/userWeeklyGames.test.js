@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { getNextUserGame, getPreviousUserGame } from './userWeeklyGames.js';
+import { getNextUserGame, getPreviousUserGame, getUserPlayoffStatus } from './userWeeklyGames.js';
 import { getNextGame } from './weeklyPrep.js';
 
 const league = {
@@ -40,5 +40,63 @@ describe('canonical user weekly games', () => {
     expect(getPreviousUserGame(stale)).toMatchObject({ id: 'wk1', week: 1, oppId: 2, isCompleted: true, homeScore: 24 });
     expect(getNextUserGame(stale)).toMatchObject({ id: 'wk2', week: 2, oppId: 3 });
     expect(getNextGame(stale)).toMatchObject({ id: 'wk2', week: 2, oppId: 3 });
+  });
+});
+
+describe('getUserPlayoffStatus', () => {
+  const playoffSeeds = {
+    0: [{ teamId: 1, seed: 1, conf: 0 }, { teamId: 2, seed: 2, conf: 0 }, { teamId: 7, seed: 7, conf: 0 }],
+    1: [{ teamId: 21, seed: 1, conf: 1 }],
+  };
+  const wildCard = (extra = {}) => ({ week: 19, games: [{ id: 'wc', home: 2, away: 7, played: false, ...extra }] });
+  const playoffs = (userTeamId, { week = 19, weeks = [wildCard()], ...rest } = {}) => ({
+    phase: 'playoffs', year: 2026, week, userTeamId, teams: [], playoffSeeds, schedule: { weeks }, ...rest,
+  });
+  const final = { played: true, homeScore: 24, awayScore: 17 };
+
+  it('is missed for an unseeded team in any round', () => {
+    expect(getUserPlayoffStatus(playoffs(9))).toBe('missed');
+    expect(getUserPlayoffStatus(playoffs(9, { week: 22 }))).toBe('missed');
+  });
+
+  it('is bye, not eliminated, for the #1 seed in the Wild Card round only', () => {
+    expect(getUserPlayoffStatus(playoffs(1))).toBe('bye');
+    expect(getUserPlayoffStatus(playoffs(1, {
+      week: 20,
+      weeks: [wildCard(final), { week: 20, games: [{ id: 'div', home: 1, away: 2, played: false }] }],
+    }))).toBe('active');
+  });
+
+  it('is active with a pending game, and after winning before the next round is set', () => {
+    expect(getUserPlayoffStatus(playoffs(2))).toBe('active');
+    expect(getUserPlayoffStatus(playoffs('7'))).toBe('active');
+    expect(getUserPlayoffStatus(playoffs(2, { weeks: [wildCard(final)] }))).toBe('active');
+  });
+
+  it('is eliminated after a playoff loss, home or away, and in later rounds', () => {
+    expect(getUserPlayoffStatus(playoffs(7, { weeks: [wildCard(final)] }))).toBe('eliminated');
+    expect(getUserPlayoffStatus(playoffs(2, { weeks: [wildCard({ ...final, homeScore: 3 })] }))).toBe('eliminated');
+    const weeks = [wildCard(final), { week: 20, games: [{ id: 'div', home: 1, away: 2, played: false }] }];
+    expect(getUserPlayoffStatus(playoffs(7, { week: 20, weeks }))).toBe('eliminated');
+  });
+
+  it('is eliminated when a later round is set without the team, even if the loss has no score', () => {
+    const weeks = [wildCard({ played: true }), { week: 20, games: [{ id: 'div', home: 1, away: 2, played: false }] }];
+    expect(getUserPlayoffStatus(playoffs(7, { week: 20, weeks }))).toBe('eliminated');
+  });
+
+  it('ignores regular-season losses', () => {
+    const weeks = [{ week: 18, games: [{ id: 'reg', home: 7, away: 2, ...final }] }, wildCard()];
+    expect(getUserPlayoffStatus(playoffs(2, { weeks }))).toBe('active');
+  });
+
+  it('is null without playoffSeeds, outside the playoffs, or without bracket data', () => {
+    for (const seeds of [undefined, null, {}, { 0: [] }]) {
+      expect(getUserPlayoffStatus(playoffs(9, { playoffSeeds: seeds }))).toBeNull();
+    }
+    expect(getUserPlayoffStatus(playoffs(9, { phase: 'offseason_resign' }))).toBeNull();
+    expect(getUserPlayoffStatus(playoffs(2, { weeks: [] }))).toBeNull();
+    expect(getUserPlayoffStatus(playoffs(null))).toBeNull();
+    expect(getUserPlayoffStatus(null)).toBeNull();
   });
 });

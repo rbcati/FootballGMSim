@@ -143,3 +143,24 @@ describe('primary CTA ownership (one CTA on screen)', () => {
     expect(resolvePrimaryActionOwner({})).toBe('header');
   });
 });
+
+describe('playoff CTA by the user team\'s playoff status', () => {
+  const rounds = [[19, '▶ Wild Card'], [20, '▶ Divisional'], [21, '▶ Conf. Champ'], [22, '▶ Super Bowl']];
+
+  it.each(['missed', 'eliminated', 'bye'])('%s → Advance Playoffs, still the advance action', (playoffStatus) => {
+    for (const [week] of rounds) {
+      expect(resolvePrimaryHeaderAction({ ...base, phase: 'playoffs', week, activeTab: 'Roster', playoffStatus }))
+        .toMatchObject({ kind: 'advance', label: '▶ Advance Playoffs', disabled: false });
+    }
+  });
+
+  it.each(['active', null, undefined])('%s → the round name', (playoffStatus) => {
+    for (const [week, label] of rounds) {
+      expect(resolvePrimaryHeaderAction({ ...base, phase: 'playoffs', week, activeTab: 'Roster', playoffStatus }).label).toBe(label);
+    }
+  });
+
+  it('does not affect other phases', () => {
+    expect(getPhaseAdvanceLabel({ phase: 'regular', week: 5, playoffStatus: 'missed' })).toBe('▶ Advance Week 5');
+  });
+});
