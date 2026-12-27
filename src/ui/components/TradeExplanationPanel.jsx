@@ -1,4 +1,5 @@
 import React from 'react';
+import { formatValueMatch } from '../utils/displayLabels.js';
 
 const POSTURE_STYLE = {
   CONTENDER: { background: 'rgba(255,214,10,0.12)', color: '#FFD60A', border: '1px solid rgba(255,214,10,0.3)', label: 'Contender' },
@@ -7,7 +8,8 @@ const POSTURE_STYLE = {
 };
 
 const VERDICT_STYLE = {
-  FAVORABLE:        { color: 'var(--success)',  label: 'Favorable for you' },
+  // valueDelta <= -35: the user sends more than they get back.
+  FAVORABLE:        { color: 'var(--warning)',  label: formatValueMatch('favorable') },
   FAIR:             { color: 'var(--success)',  label: 'Fair value' },
   NEEDS_MORE_VALUE: { color: 'var(--warning)',  label: 'Needs more value' },
   UNFAVORABLE:      { color: 'var(--danger)',   label: 'Unfavorable' },

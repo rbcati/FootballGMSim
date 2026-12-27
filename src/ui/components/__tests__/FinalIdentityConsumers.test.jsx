@@ -74,7 +74,7 @@ describe('final critical UI identity consumers', () => {
     const args = { partnerTeam: partner, outgoingPlayers:[own], incomingPlayers:[a] };
     expect(buildCounterAdjustment(args).playerId).toBe(b.id);
     const changed = vi.fn();
-    const league = { year:2026,week:10,userTeamId:0,teams:[{id:0,name:'User',roster:[own],picks:[],capRoom:100,wins:8,losses:2},partner] };
+    const league = { year:2026,week:9,userTeamId:0,teams:[{id:0,name:'User',roster:[own],picks:[],capRoom:100,wins:8,losses:2},partner] };
     const view = render(<TradeFinder league={league} workspace={{ partnerTeamId:1,outgoingPlayerIds:[own.id],incomingPlayerIds:[a.id] }} onWorkspaceChange={changed} />);
     fireEvent.click(view.getByText('Make this deal work'));
     await waitFor(() => expect(changed.mock.calls.some(([row]) => row.incomingPlayerIds?.length === 2 && row.incomingPlayerIds[0] === a.id && row.incomingPlayerIds[1] === b.id)).toBe(true));

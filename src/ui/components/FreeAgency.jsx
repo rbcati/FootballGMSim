@@ -72,6 +72,7 @@ import {
 import StatusEmptyState from "./common/StatusEmptyState.jsx";
 import CapImpactSummary from "./common/CapImpactSummary.jsx";
 import { deriveTeamCapSnapshot, formatMoneyM } from "../utils/numberFormatting.js";
+import { capYear, formatAdvice, formatCapFit, formatDirection, formatPhase } from "../utils/displayLabels.js";
 import NegotiationStanceBadge from "./common/NegotiationStanceBadge.jsx";
 
 // ── Constants ─────────────────────────────────────────────────────────────────
@@ -169,7 +170,7 @@ const RESIGN_TIER_LABEL = {
 };
 
 export function formatPlaybookKnowledge(playbookKnowledge) {
-  return `${playbookKnowledge?.label ?? "None"} (${playbookKnowledge?.score ?? 0})`;
+  return `${playbookKnowledge?.label ?? "None"} · ${playbookKnowledge?.score ?? 0}/100`;
 }
 
 export function filterFreeAgentsForView(faPool, { signedIds, posFilter, minOvr, nameFilter, advancedFilters, archetypeFilter = "ALL", fitTierFilter = "ALL", roleFilter = "ALL", positionNeedOnly = false, needs = [] }) {
@@ -1336,6 +1337,9 @@ export default function FreeAgency({
 
   // ── Render ─────────────────────────────────────────────────────────────────
 
+  const capSeason = capYear(league?.year);
+  const capRoomNowLabel = capSeason ? `Cap room now (${capSeason})` : "Cap room now";
+
   return (
     <div className="free-agency-container app-screen-stack">
       <style>{mobileStyle}</style>
@@ -1344,19 +1348,19 @@ export default function FreeAgency({
         title="Free Agency"
         subtitle="Scan market pressure, filter targets, and place bids quickly."
         metadata={[
-          { label: "Cap Room", value: formatMoneyM(capSnapshot.capRoom) },
+          { label: capRoomNowLabel, value: formatMoneyM(capSnapshot.capRoom) },
           ...(faState?.capSummary && faState.capSummary.reservedPendingCap > 0
-            ? [{ label: "Effective Cap", value: `$${Number(faState.capSummary.effectiveCapRoom).toFixed(1)}M` }]
+            ? [{ label: "After pending offers", value: `$${Number(faState.capSummary.effectiveCapRoom).toFixed(1)}M` }]
             : []),
           { label: "Pool", value: sortedAgents.length },
-          { label: "Phase", value: faState?.phase ?? "loading" },
+          { label: "Phase", value: formatPhase(faState?.phase, "Loading") },
         ]}
       />
       <Card className="card-premium" style={{ marginBottom: "var(--space-4)" }}>
         <CardContent style={{ padding: "var(--space-4)", display: "grid", gap: 10 }}>
           <div style={{ fontSize: "var(--text-xs)", textTransform: "uppercase", color: "var(--text-muted)" }}>Market Snapshot</div>
           <div style={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0,1fr))", gap: 8 }}>
-            <Badge variant="outline">Cap Room: {marketAnalysis?.summary?.capRoom != null ? `$${marketAnalysis.summary.capRoom.toFixed(1)}M` : "Unknown"}</Badge>
+            <Badge variant="outline">{capRoomNowLabel}: {marketAnalysis?.summary?.capRoom != null ? `$${marketAnalysis.summary.capRoom.toFixed(1)}M` : "Unknown"}</Badge>
             <Badge variant="outline">Need: {marketAnalysis?.summary?.biggestNeed?.key ?? "Unknown"}</Badge>
             <Badge variant="outline">Top Fit: {marketAnalysis?.summary?.topFit?.name ?? "None"}</Badge>
             <Badge variant="outline">Bargain: {marketAnalysis?.summary?.bargainOption?.name ?? "None"}</Badge>
@@ -1372,7 +1376,7 @@ export default function FreeAgency({
               <div key={row.playerId} style={{ textAlign: "left", background: "var(--surface)", border: "1px solid var(--hairline)", borderRadius: 10, padding: 8 }}>
                 <button type="button" onClick={() => onPlayerSelect?.(row._player)} style={{ width: "100%", textAlign: "left", background: "transparent", border: 0, padding: 0 }}>
                   <div style={{ fontWeight: 700 }}>{row.name} · {row.pos} · OVR {row.ovr}</div>
-                  <div style={{ fontSize: "var(--text-xs)", color: "var(--text-muted)" }}>{row.recommendation} · fit {row.fitScore} · {row.capFit} · {row.replacementDeltaLabel}</div>
+                  <div style={{ fontSize: "var(--text-xs)", color: "var(--text-muted)" }}>{formatAdvice(row.recommendation)} · Market score {row.fitScore} · {formatCapFit(row.capFit)} · {row.replacementDeltaLabel}</div>
                   <div data-testid={`fa-card-cap-after-${row.playerId}`} style={{ fontSize: "var(--text-xs)", color: "var(--text-subtle)" }}>
                     {row.capImpactLabel}{cardCapPreview && rookieReserve > 0 ? ` (after ${formatMoneyM(rookieReserve)} rookie reserve)` : ""}
                   </div>
@@ -1390,7 +1394,7 @@ export default function FreeAgency({
           <div style={{ fontWeight: 700 }}>Use this screen to place and edit offers. Use FA Hub for portfolio-level market pressure and shortlist triage.</div>
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
             <Badge variant="outline">{formatNeedsLine(needsSummary)}</Badge>
-            <Badge variant="outline">Direction: {teamIntel.direction}</Badge>
+            <Badge variant="outline">Direction: {formatDirection(teamIntel.direction)}</Badge>
             <Button size="sm" variant="outline" onClick={() => onNavigate?.("Team")}>Return to team overview</Button>
             <Button size="sm" variant="secondary" onClick={() => onNavigate?.("FA Hub")}>Open FA Hub Overview</Button>
           </div>

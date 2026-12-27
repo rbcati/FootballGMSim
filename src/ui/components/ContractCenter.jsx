@@ -14,6 +14,7 @@ import {
 import { summarizeNegotiationStance } from '../../core/contracts/negotiation.js';
 import { derivePlayerContractFinancials, playerCurrentCapHit } from '../utils/contractFormatting.js';
 import { deriveTeamCapSnapshot } from '../utils/numberFormatting.js';
+import { capYear } from '../utils/displayLabels.js';
 import { deriveExpiringContracts, teamRosterPlayers } from '../utils/contractExpiryView.js';
 import { evaluateResignRecommendation } from '../utils/contractInsights.js';
 import { buildContractOfferInsight, toneToContractInsightColor } from '../utils/contractOfferInsights.js';
@@ -542,6 +543,8 @@ export default function ContractCenter({ league, actions, compact = false, onNav
     return <ReSigningCenter league={league} team={team} actions={actions} onNavigate={onNavigate} statusMessage={statusMessage} setStatusMessage={setStatusMessage} onTag={handleTag} />;
   }
 
+  const nextSeason = capYear(league?.year, 1);
+
   return (
     <div className="app-screen-stack" style={{ display: 'grid', gap: compact ? 'var(--space-2)' : 'var(--space-3)' }}>
       <TeamWorkspaceHeader
@@ -551,7 +554,7 @@ export default function ContractCenter({ league, actions, compact = false, onNav
         metadata={[
           { label: 'Expiring', value: expiringLabel, testId: 'contract-center-expiring' },
           { label: 'Cap room', value: money(capSnapshot.capRoom) },
-          { label: 'Next year', value: money(capOutlook.projectedCapRoomNextYear) },
+          { label: nextSeason ? `Projected ${nextSeason} cap room` : 'Projected next-year cap room', value: money(capOutlook.projectedCapRoomNextYear) },
         ]}
         actions={[
           { label: 'Back to Team Hub', onClick: () => onNavigate?.('Team') },
