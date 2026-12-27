@@ -211,7 +211,7 @@ test.describe('deterministic navigation across phases', () => {
     await openSection(page, 'league');
     await page.getByTestId('section-tab-postseason').click();
     await expect(content(page).locator('[data-tab-boundary="Postseason"]')).toHaveCount(1);
-    await expect(page.getByTestId('header-primary-cta')).toHaveText(/^▶ (Wild Card|Divisional|Conf\. Champ|Super Bowl|Playoffs Wk \d+)$/);
+    await expect(page.getByTestId('header-primary-cta')).toHaveText(/^▶ (Wild Card|Divisional|Conf\. Champ|Super Bowl|Playoffs Wk \d+|Advance Playoffs)$/);
 
     // ── Sim to Offseason from Roster: Season Complete splash; dismissal persists. ──
     await openTab(page, 'Roster');

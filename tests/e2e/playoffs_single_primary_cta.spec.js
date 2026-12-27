@@ -16,6 +16,8 @@ test.use({ viewport: { width: 1920, height: 1000 } });
 const league = (page) => page.evaluate(() => ({ phase: window.state?.league?.phase ?? null, week: window.state?.league?.week ?? null }));
 const ROUND_CTA = /^(Play (Wild Card|Divisional|Conference Championship|Super Bowl)|Advance Playoffs) →$/;
 const HEADER_ROUND = { 19: '▶ Wild Card', 20: '▶ Divisional', 21: '▶ Conf. Champ', 22: '▶ Super Bowl' };
+// Shown instead of the round name when the user's team has no game (missed, bye or eliminated).
+const HEADER_IDLE = '▶ Advance Playoffs';
 
 async function closeStartupOverlays(page) {
   for (const name of ['Close changelog', 'Skip tour']) {
@@ -84,7 +86,8 @@ test('playoffs Dashboard shows exactly one primary CTA in every round, and it ad
     await goToTab(page, 'Roster');
     await expect.poll(() => primaryCtas(page), { message: `week ${week} Roster` }).toHaveLength(1);
     const [header] = await primaryCtas(page);
-    expect(header).toEqual({ testid: 'header-primary-cta', label: HEADER_ROUND[week] });
+    expect(header.testid).toBe('header-primary-cta');
+    expect([HEADER_ROUND[week], HEADER_IDLE], `week ${week} header CTA label`).toContain(header.label);
 
     // Back to the Dashboard: never two at once, not even for one commit.
     await goToTab(page, 'hq');
