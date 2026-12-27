@@ -78,6 +78,7 @@ import StandingsCenter from "./StandingsCenter.jsx";
 import SectionSubnav from "./SectionSubnav.jsx";
 import { buildLatestResultsSummary } from "../utils/lastResultSummary.js";
 import { getAppShellContext } from "../utils/appShellContext.js";
+import { capYear, formatPhase } from "../utils/displayLabels.js";
 import { TRACKED_STATS } from "../../core/awards/statLeaderboard.js";
 import {
   clampPercent,
@@ -873,6 +874,8 @@ export default function LeagueDashboard({
   const ownerApprovalText = formatPercent(ownerApproval, "—");
   const pressure = deriveFranchisePressure(league);
   const shell = getAppShellContext(league);
+  const capSeason = capYear(shell.year);
+  const capRoomText = `Cap room${capSeason ? ` ${capSeason}` : ""}: ${formatMoneyM(shell.capRoom)}`;
   const openPrimaryTeam = () => {
     setTeamInitialSection("Lineup");
     setActiveTab("Team");
@@ -943,7 +946,7 @@ export default function LeagueDashboard({
           </div>
           <div style={{ fontSize: "var(--text-xs)", color: "var(--text-subtle)", textAlign: "right" }}>
             <div style={{ fontWeight: 700, color: "var(--text-muted)" }}>{league.year ?? 2025}</div>
-            <div style={{ textTransform: "capitalize" }}>{league.phase}</div>
+            <div>{formatPhase(league.phase)}</div>
           </div>
           <span className="clickable-card__chevron" aria-hidden="true">›</span>
         </button>
@@ -959,8 +962,8 @@ export default function LeagueDashboard({
         <div className="franchise-status-pill-row">
           <span className="app-status-chip tone-team"><strong>{shell.teamAbbr}</strong></span>
           <span className="app-status-chip tone-league">Week {shell.week}</span>
-          <span className="app-status-chip tone-info" style={{ textTransform: 'capitalize' }}>{shell.phase}</span>
-          <span className="app-status-chip">Cap {shell.capSummary}</span>
+          <span className="app-status-chip tone-info">{formatPhase(shell.phase)}</span>
+          <span className="app-status-chip">{capRoomText}</span>
         </div>
       </div>
 
@@ -1065,7 +1068,7 @@ export default function LeagueDashboard({
         {isWeeklyOperationsTab ? (
           <div className="week-operations-shell">
             <p className="week-operations-shell__title">
-              Week {league?.week ?? 1} Operations · {userRecord} · Cap {shell.capSummary}
+              Week {league?.week ?? 1} Operations · {userRecord} · {capRoomText}
             </p>
           </div>
         ) : null}

@@ -3,8 +3,8 @@ import { filterFreeAgentsForView, formatPlaybookKnowledge, sortFreeAgentsForView
 
 describe('free agency playbook knowledge display', () => {
   it('formats label and score for UI rows/cards', () => {
-    expect(formatPlaybookKnowledge({ label: 'High', score: 88 })).toBe('High (88)');
-    expect(formatPlaybookKnowledge(null)).toBe('None (0)');
+    expect(formatPlaybookKnowledge({ label: 'High', score: 88 })).toBe('High · 88/100');
+    expect(formatPlaybookKnowledge(null)).toBe('None · 0/100');
   });
 
   it('applies advanced filters on top of baseline FA filters', () => {

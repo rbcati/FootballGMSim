@@ -1,5 +1,7 @@
 # PR #1802 — Simulation-Authoritative Scheme Fit V1
 
+> **Superseded by PR #1840.** This is the original V1 record. PR #1840 changed rushing scheme effects (Smashmouth now moves run success, capped at 3.5%), evidence scaling (12x, under the unchanged 2.5% pass cap) and the Game Plan controls. PR #1841 fixed saving the Game Plan. Where this document says otherwise, `src/core/sim/schemeExecution.ts` and `src/core/sim/gamePlanMultipliers.ts` are current.
+
 **Final contract:** `selected-personnel-relative-v1`. Canonical selected seats use complete genuine observed ratings through the existing #1801 evaluator first, otherwise supported AttributesV2 specialization. Evidence branches never stack. Only pass-success probability is adjusted; Smashmouth/rushing compatibility is deferred. The sections below retain the required pre-production checkpoints and measured reasons for revision.
 
 ## Pre-implementation checkpoint

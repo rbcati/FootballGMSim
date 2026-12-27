@@ -35,6 +35,21 @@ export default function TradeWorkspace({ league, actions, onPlayerSelect, onNavi
     setWorkspace((prev) => mergeTradeWorkspaceState(prev, patch));
   }, []);
 
+  // Trade Finder hands over a full package; Builder must open with exactly that.
+  const openBuilderWithPackage = useCallback((payload = null) => {
+    if (payload?.targetTeamId != null) {
+      setWorkspace((prev) => ({
+        partnerTeamId: Number(payload.targetTeamId),
+        outgoingPlayerIds: payload.outgoingPlayerIds ?? [],
+        outgoingPickIds: payload.outgoingPickIds ?? [],
+        incomingPlayerIds: payload.targetPlayerIds ?? [],
+        helperReason: '',
+        helperContext: sameEntityId(prev.partnerTeamId, payload.targetTeamId) ? prev.helperContext : null,
+      }));
+    }
+    setView('Builder');
+  }, []);
+
   const myTeam = useMemo(
     () => (league?.teams ?? []).find((t) => Number(t.id) === Number(league?.userTeamId)),
     [league?.teams, league?.userTeamId],
@@ -114,7 +129,7 @@ export default function TradeWorkspace({ league, actions, onPlayerSelect, onNavi
             onPlayerSelect={onPlayerSelect}
             workspace={workspace}
             onWorkspaceChange={handleWorkspaceChange}
-            onOpenTradeCenter={() => setView('Builder')}
+            onOpenTradeCenter={openBuilderWithPackage}
           />
           <SectionCard title="Recent Market Activity" subtitle="Use live league deals to pick your next call list.">
             <div style={{ display: 'grid', gap: 7 }}>

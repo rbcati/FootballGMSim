@@ -39,9 +39,11 @@ describe('TradeExplanationPanel', () => {
     expect(html).toContain('200');
   });
 
-  it('shows Favorable verdict for FAVORABLE', () => {
-    const html = renderToString(<TradeExplanationPanel idea={makeIdea({ verdict: 'FAVORABLE' })} />);
-    expect(html).toContain('Favorable for you');
+  it('warns that a favorable value match means the user may overpay', () => {
+    const idea = { ...makeIdea({ verdict: 'FAVORABLE' }), valueMatch: 'favorable' };
+    const html = renderToString(<TradeExplanationPanel idea={idea} />);
+    expect(html).not.toContain('Favorable for you');
+    expect(html).toMatch(/color:var\(--warning\)">You may overpay</);
   });
 
   it('shows Fair value verdict for FAIR', () => {

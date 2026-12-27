@@ -11,6 +11,11 @@ import { buildAskOfferOutcome } from '../utils/tradeFinderOffers.js';
 import { buildTradeFinderAnalysis } from '../../core/trades/tradeFinderAnalysis.js';
 import { getPickDraftYear } from '../../core/contracts/leagueYear.js';
 import { buildTradeFinderProfileContext } from '../utils/playerProfileContext.js';
+import { getTradeWindowSnapshot, isTradeWindowOpen } from '../../core/tradeWindow.js';
+import { getTradeLockReason } from '../utils/tradeLockReason.js';
+import {
+  formatAdvice, formatDirection, formatFeasibility, formatPackageType, formatRoleFit, formatTradeFilter, formatValueMatch,
+} from '../utils/displayLabels.js';
 import TradeExplanationPanel from './TradeExplanationPanel.jsx';
 
 function money(v) { return `$${Number(v ?? 0).toFixed(1)}M`; }
@@ -37,6 +42,21 @@ function PlayerAssetRow({ p, selected, onToggle }) {
   );
 }
 
+/** The package a framework hands to Trade Center: partner, target, outgoing players and picks. */
+function buildFrameworkPayload(idea) {
+  return {
+    targetTeamId: idea.targetTeamId,
+    targetPlayerIds: [idea.targetPlayerId],
+    outgoingPlayerIds: idea.outgoingPlayerIds ?? [],
+    outgoingPickIds: idea.outgoingPickIds ?? [],
+    outgoingAssets: idea.outgoingAssets ?? [],
+    source: 'tradeFinder',
+  };
+}
+
+/** A framework is only unbuildable when it leaves the user over the cap. Unknown cap room does not block. */
+const breaksUserCap = (idea) => idea?.projectedCapRoomAfterTrade != null && idea.projectedCapRoomAfterTrade < 0;
+
 function classifyContractType(player) {
   const years = Number(player?.contract?.yearsRemaining ?? player?.contract?.years ?? 0);
   const annual = Number(player?.contract?.baseAnnual ?? 0);
@@ -50,6 +70,11 @@ export default function TradeFinder({ league, actions, onPlayerSelect, onOpenTra
   const teams = league?.teams ?? [];
   const userTeam = teams.find((t) => Number(t.id) === Number(league?.userTeamId));
   const week = Number(league?.week ?? 1);
+
+  // Same window check as Trade Center and the worker. Browsing stays available while locked.
+  const tradeWindow = { week: league?.week, phase: league?.phase, settings: league?.settings, commissionerMode: league?.commissionerMode };
+  const tradeLocked = !isTradeWindowOpen(tradeWindow);
+  const lockReason = getTradeLockReason({ tradeLocked, tradeDeadline: getTradeWindowSnapshot(tradeWindow), phase: league?.phase });
 
   const [selectedPartnerId, setSelectedPartnerId] = useState(workspace?.partnerTeamId ?? null);
   const [outgoingPlayers, setOutgoingPlayers] = useState(workspace?.outgoingPlayerIds ?? []);
@@ -167,7 +192,7 @@ export default function TradeFinder({ league, actions, onPlayerSelect, onOpenTra
           years: Number(player?.contract?.yearsRemaining ?? player?.contract?.years ?? 0),
           contractType: classifyContractType(player),
           availability,
-          fitHint: `${intel.direction ?? 'balanced'} · Need: ${needText}`,
+          fitHint: `${formatDirection(intel.direction)} · Need: ${needText}`,
           playerId: player.id,
         });
       }
@@ -196,10 +221,11 @@ export default function TradeFinder({ league, actions, onPlayerSelect, onOpenTra
     if (finderFilter === 'starter_upgrade') return idea.roleFit === 'starter_upgrade';
     if (finderFilter === 'youth_upside') return idea.roleFit === 'youth_upside';
     if (finderFilter === 'fair_value') return idea.valueMatch === 'fair';
-    if (finderFilter === 'cap_relief') return (idea.capImpact ?? 0) > 0;
+    // capImpact = incoming - outgoing salary: positive costs cap, negative frees it.
+    if (finderFilter === 'cap_relief') return (idea.capImpact ?? 0) < 0;
     if (finderFilter === 'high_confidence') return idea.confidence === 'high';
     if (finderFilter === 'needs_more_value') return idea.feasibilityLabel === 'needs_more_value';
-    if (finderFilter === 'cap_safe') return !(idea.warnings ?? []).some((w) => String(w).toLowerCase().includes('cap')) && (idea.capImpact == null || idea.capImpact >= 0);
+    if (finderFilter === 'cap_safe') return !(idea.warnings ?? []).some((w) => String(w).toLowerCase().includes('cap')) && (idea.capImpact == null || idea.capImpact <= 0);
     if (finderFilter === 'long_shot') return idea.feasibilityLabel === 'long_shot';
     if (finderFilter === 'selected') return idea.id === selectedFrameworkId;
     if (finderFilter === 'avoid_risks') return (idea.riskFlags ?? []).length === 0;
@@ -215,35 +241,25 @@ export default function TradeFinder({ league, actions, onPlayerSelect, onOpenTra
   const selectedFramework = useMemo(() => (tradeFinderAnalysis.tradeIdeas ?? []).find((idea) => idea.id === selectedFrameworkId) ?? null, [tradeFinderAnalysis.tradeIdeas, selectedFrameworkId]);
 
   const handleUseFramework = useCallback((idea) => {
+    if (tradeLocked || breaksUserCap(idea)) return;
     setSelectedFrameworkId(idea.id);
-    const payload = {
-      targetTeamId: idea.targetTeamId,
-      targetPlayerIds: [idea.targetPlayerId],
-      outgoingPlayerIds: idea.outgoingPlayerIds ?? [],
-      outgoingPickIds: idea.outgoingPickIds ?? [],
-      outgoingAssets: idea.outgoingAssets ?? [],
-      source: 'tradeFinder',
-    };
-
-    if (typeof onOpenTradeCenter !== 'function') return;
-
-    try {
-      if (onOpenTradeCenter.length >= 1) {
-        onOpenTradeCenter(payload);
-      }
-    } catch (_err) {
-      // fallback panel still preserves framework context
-    }
-  }, [onOpenTradeCenter]);
+    onOpenTradeCenter?.(buildFrameworkPayload(idea));
+  }, [onOpenTradeCenter, tradeLocked]);
 
   // Incoming players belong to the current partner: a new partner starts empty.
   const selectPartner = (teamId, incoming = []) => {
-    const samePartner = sameEntityId(teamId, selectedPartnerId);
+    const kept = sameEntityId(teamId, selectedPartnerId) ? incomingPlayers : [];
+    const nextIncoming = [...kept, ...incoming.filter((id) => !kept.some((keptId) => sameEntityId(keptId, id)))];
     setSelectedPartnerId(teamId);
-    setIncomingPlayers((prev) => {
-      const kept = samePartner ? prev : [];
-      return [...kept, ...incoming.filter((id) => !kept.some((keptId) => sameEntityId(keptId, id)))];
-    });
+    setIncomingPlayers(nextIncoming);
+    return nextIncoming;
+  };
+
+  // Opening Builder unmounts this screen before its workspace-sync effect can
+  // run, so the package has to travel with the call.
+  const openPartnerInBuilder = (teamId, incoming = []) => {
+    const targetPlayerIds = selectPartner(teamId, incoming);
+    onOpenTradeCenter?.({ targetTeamId: teamId, targetPlayerIds, outgoingPlayerIds: outgoingPlayers, outgoingPickIds: outgoingPicks, source: 'tradeFinder' });
   };
 
   const askWhatTheyOffer = useCallback((partnerId = selectedPartnerId) => {
@@ -288,47 +304,58 @@ export default function TradeFinder({ league, actions, onPlayerSelect, onOpenTra
     setHelperReason(adjustment.explain);
   };
 
+  // A zero score is a tie: every position is fine and the first in list order would "win".
+  const biggestNeed = tradeFinderAnalysis.summary?.biggestNeed;
+  const biggestNeedLabel = biggestNeed?.needScore === 0 ? 'None pressing' : (biggestNeed?.pos ?? '—');
+  const lockTitle = lockReason ?? undefined;
+
   return (
     <div className="fade-in" style={{ display: 'grid', gap: 12 }}>
+      {tradeLocked ? (
+        <div role="status" className="action-banner action-banner-warning" data-testid="trade-finder-lock-banner" style={{ cursor: 'default' }}>
+          <span><strong>Trades are closed.</strong> {lockReason} You can still browse players and teams.</span>
+        </div>
+      ) : null}
       <Card className="card-premium">
         <CardHeader><CardTitle>Trade Finder</CardTitle></CardHeader>
         <CardContent style={{ display: 'grid', gap: 10 }}>
           <div className="card" style={{ padding: '10px 12px', display: 'grid', gap: 6 }}>
             <div style={{ fontWeight: 700 }}>Trade Snapshot</div>
             <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-              Biggest Need: {tradeFinderAnalysis.summary?.biggestNeed?.pos ?? '—'} · Strongest Surplus: {tradeFinderAnalysis.summary?.strongestSurplus?.pos ?? '—'} · Best Chip: {tradeFinderAnalysis.summary?.bestTradeChip?.name ?? '—'} · Top Target: {tradeFinderAnalysis.summary?.topTarget?.targetPlayerName ?? '—'}
+              Biggest Need: {biggestNeedLabel} · Strongest Surplus: {tradeFinderAnalysis.summary?.strongestSurplus?.pos ?? '—'} · Best Chip: {tradeFinderAnalysis.summary?.bestTradeChip?.name ?? '—'} · Top Target: {tradeFinderAnalysis.summary?.topTarget?.targetPlayerName ?? '—'}
             </div>
             {tradeFinderAnalysis.summary?.capWarning ? <Badge variant="destructive">{tradeFinderAnalysis.summary.capWarning}</Badge> : null}
           </div>
           <div className="card" style={{ padding: '10px 12px', display: 'grid', gap: 8 }}>
             <div style={{ fontWeight: 700 }}>Suggested Frameworks</div>
             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-              {['all','team_need','starter_upgrade','youth_upside','fair_value','high_confidence','needs_more_value','cap_safe','long_shot','selected','cap_relief','avoid_risks','player_plus_pick','pick_included','multi_asset','overpay_risk','premium_pick'].map((f) => <button key={f} className={`standings-tab${finderFilter===f?' active':''}`} onClick={() => setFinderFilter(f)}>{f.replace('_',' ')}</button>)}
+              {['all','team_need','starter_upgrade','youth_upside','fair_value','high_confidence','needs_more_value','cap_safe','long_shot','selected','cap_relief','avoid_risks','player_plus_pick','pick_included','multi_asset','overpay_risk','premium_pick'].map((f) => <button key={f} className={`standings-tab${finderFilter===f?' active':''}`} onClick={() => setFinderFilter(f)}>{formatTradeFilter(f)}</button>)}
             </div>
             {visibleIdeas.slice(0, 10).map((idea) => (
               <div key={idea.id} style={{ border: '1px solid var(--hairline)', borderRadius: 8, padding: 8, display: 'grid', gap: 4 }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}><strong>{idea.targetPos} {idea.targetPlayerName} ({idea.targetTeamAbbr})</strong><Badge variant="outline">Fit {idea.fitScore}</Badge></div>
-                <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>Package: {idea.packageType} · Send: {idea.outgoingSummary}</div>
-                <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>{idea.valueMatch} value ({idea.valueDeltaLabel ?? idea.valueDelta}) · {idea.capImpactLabel}{idea.projectedCapLabel ? ` · ${idea.projectedCapLabel}` : ''}</div>
-                <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>OVR {idea.targetOVR} · Age {idea.targetAge ?? '—'} · Role {idea.roleFit}</div>
-                <div style={{ fontSize: 12 }}>Confidence: <strong>{idea.confidence}</strong> · Feasibility: <strong>{idea.feasibilityLabel}</strong></div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}><strong>{idea.targetPos} {idea.targetPlayerName} ({idea.targetTeamAbbr})</strong><Badge variant="outline">Package score {idea.fitScore}</Badge></div>
+                <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>Package: {formatPackageType(idea.packageType)} · Send: {idea.outgoingSummary}</div>
+                <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>{formatValueMatch(idea.valueMatch)} · {idea.capImpactLabel}{idea.projectedCapLabel ? ` · ${idea.projectedCapLabel}` : ''}</div>
+                <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>OVR {idea.targetOVR} · Age {idea.targetAge ?? '—'} · Role: {formatRoleFit(idea.roleFit)}</div>
+                <div style={{ fontSize: 12 }}>Confidence: <strong>{idea.confidence}</strong> · Feasibility: <strong>{formatFeasibility(idea.feasibilityLabel)}</strong></div>
                 {Array.isArray(idea.confidenceReasons) && idea.confidenceReasons.length ? <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>{idea.confidenceReasons.join(' · ')}</div> : null}
-                <div style={{ fontSize: 12 }}>{idea.recommendation}: {idea.reason}</div>
+                <div style={{ fontSize: 12 }}>{formatAdvice(idea.recommendation)}: {idea.reason}</div>
                 {Array.isArray(idea.warnings) && idea.warnings.length ? <div style={{ fontSize: 12, color: 'var(--warning)' }}>Warnings: {idea.warnings.join(' · ')}</div> : null}
                 <TradeExplanationPanel idea={idea} />
                 <div style={{ display: 'flex', gap: 6 }}>
                   <Button className="btn" onClick={() => onPlayerSelect?.(idea.targetPlayerId, buildTradeFinderProfileContext(idea, 'target'))}>Open Player</Button>
-                  <Button className="btn" style={{ minHeight: 44 }} onClick={() => handleUseFramework(idea)}>Use Framework</Button>
+                  <Button className="btn" style={{ minHeight: 44 }} disabled={tradeLocked || breaksUserCap(idea)} title={lockTitle} onClick={() => handleUseFramework(idea)}>Use Framework</Button>
                 </div>
+                {breaksUserCap(idea) ? <div style={{ fontSize: 12, color: 'var(--warning)' }}>This deal would put you over the cap.</div> : null}
               </div>
             ))}
           </div>
           {selectedFramework ? <div className="card" style={{ padding: '10px 12px', display: 'grid', gap: 6 }}>
             <div style={{ fontWeight: 700 }}>Selected Framework</div>
             <div style={{ fontSize: 12 }}>{selectedFramework.targetPos} {selectedFramework.targetPlayerName} ({selectedFramework.targetTeamAbbr}) for {selectedFramework.outgoingSummary}</div>
-            <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>{selectedFramework.valueMatch} value · {selectedFramework.capImpactLabel} · {selectedFramework.feasibilityLabel}</div>
+            <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>{formatValueMatch(selectedFramework.valueMatch)} · {selectedFramework.capImpactLabel} · {formatFeasibility(selectedFramework.feasibilityLabel)}</div>
             {selectedFramework.warnings?.length ? <div style={{ fontSize: 12, color: 'var(--warning)' }}>{selectedFramework.warnings.join(' · ')}</div> : null}
-            <div><Button className="btn" style={{ minHeight: 44 }} onClick={() => onOpenTradeCenter?.({ targetTeamId: selectedFramework.targetTeamId, targetPlayerIds: [selectedFramework.targetPlayerId], outgoingPlayerIds: selectedFramework.outgoingPlayerIds ?? [], outgoingPickIds: selectedFramework.outgoingPickIds ?? [], outgoingAssets: selectedFramework.outgoingAssets ?? [], source: 'tradeFinder' })}>Open Trade Center</Button></div>
+            <div><Button className="btn" style={{ minHeight: 44 }} disabled={tradeLocked || breaksUserCap(selectedFramework)} title={lockTitle} onClick={() => onOpenTradeCenter?.(buildFrameworkPayload(selectedFramework))}>Open Trade Center</Button></div>
           </div> : null}
           <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>Select outgoing assets, rank partners, then open Builder with this exact context.</div>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(260px,1fr))', gap: 10 }}>
@@ -364,13 +391,13 @@ export default function TradeFinder({ league, actions, onPlayerSelect, onOpenTra
         <CardContent style={{ display: 'grid', gap: 8 }}>
           {partnerRanks.slice(0, 8).map((row) => (
             <div key={row.teamId} style={{ border: '1px solid var(--hairline)', borderRadius: 8, padding: 8, background: sameEntityId(selectedPartnerId, row.teamId) ? 'var(--accent-muted)' : 'var(--surface)' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}><strong>{row.teamName}</strong><Badge variant="outline">Fit {row.fitScore}</Badge></div>
-              <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>{row.direction} · Record {(teams.find((t) => Number(t.id) === Number(row.teamId))?.wins ?? 0)}-{(teams.find((t) => Number(t.id) === Number(row.teamId))?.losses ?? 0)} · Need: {row.positionNeed} · Cap: {row.capAbility}</div>
+              <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}><strong>{row.teamName}</strong><Badge variant="outline">Partner match {row.fitScore}</Badge></div>
+              <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>{formatDirection(row.direction)} · Record {(teams.find((t) => Number(t.id) === Number(row.teamId))?.wins ?? 0)}-{(teams.find((t) => Number(t.id) === Number(row.teamId))?.losses ?? 0)} · Need: {row.positionNeed} · Cap: {row.capAbility}</div>
               <div style={{ fontSize: 12 }}>{prefLabel[row.preference]}. {row.reasons[0] ?? 'Contextual fit available after selecting package.'}</div>
               <div style={{ display: 'flex', gap: 6, marginTop: 6, flexWrap: 'wrap' }}>
-                <Button className="btn" onClick={() => { selectPartner(row.teamId); onOpenTradeCenter?.(); }}>Open in Builder</Button>
-                <Button className="btn" onClick={() => askWhatTheyOffer(row.teamId)}>Ask what they would offer</Button>
-                <Button className="btn" onClick={() => makeDealWork(row.teamId)}>Make this deal work</Button>
+                <Button className="btn" disabled={tradeLocked} title={lockTitle} onClick={() => openPartnerInBuilder(row.teamId)}>Open in Builder</Button>
+                <Button className="btn" disabled={tradeLocked} title={lockTitle} onClick={() => askWhatTheyOffer(row.teamId)}>Ask what they would offer</Button>
+                <Button className="btn" disabled={tradeLocked} title={lockTitle} onClick={() => makeDealWork(row.teamId)}>Make this deal work</Button>
               </div>
             </div>
           ))}
@@ -438,10 +465,7 @@ export default function TradeFinder({ league, actions, onPlayerSelect, onOpenTra
                 </div>
                 <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>{row.fitHint}</div>
                 <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                  <Button className="btn" onClick={() => {
-                    selectPartner(row.teamId, [row.playerId]);
-                    onOpenTradeCenter?.();
-                  }}>Prefill in Builder</Button>
+                  <Button className="btn" disabled={tradeLocked} title={lockTitle} onClick={() => openPartnerInBuilder(row.teamId, [row.playerId])}>Prefill in Builder</Button>
                   <Button className="btn" onClick={() => onPlayerSelect?.(row.playerId)}>Player</Button>
                 </div>
               </div>
@@ -460,8 +484,8 @@ export default function TradeFinder({ league, actions, onPlayerSelect, onOpenTra
               {(helperContext.reasons ?? []).map((reason) => <li key={reason}>{reason}</li>)}
             </ul>
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-              <Button className="btn btn-primary" onClick={() => onOpenTradeCenter?.()}>Open in Builder</Button>
-              <Button className="btn" onClick={() => askWhatTheyOffer(helperContext.partnerId)}>Refresh offer</Button>
+              <Button className="btn btn-primary" disabled={tradeLocked} title={lockTitle} onClick={() => onOpenTradeCenter?.()}>Open in Builder</Button>
+              <Button className="btn" disabled={tradeLocked} title={lockTitle} onClick={() => askWhatTheyOffer(helperContext.partnerId)}>Refresh offer</Button>
             </div>
           </CardContent>
         </Card>
