@@ -40,6 +40,9 @@ export default function LeagueHub({
 
   const week = Number(league?.week ?? 1);
   const seasonPulse = useMemo(() => buildLeagueSeasonPulse({ league, week }), [league, week]);
+  // Early in a week (or a new playoff round) the pulse still recaps the last completed week.
+  const recapsPriorWeek = seasonPulse.omittedReasons.headlines == null && seasonPulse.week !== week;
+  const latestCompletedLabel = `Latest completed: Week ${seasonPulse.week}`;
   const recap = useMemo(() => buildWeeklyLeagueRecap(league, { week }), [league, week]);
   const newsDesk = useMemo(() => buildNewsDeskModel(league, { segment: 'league', limit: 80 }), [league]);
   const transactionRows = useMemo(() => {
@@ -55,6 +58,12 @@ export default function LeagueHub({
       return { ...item, _txType: type };
     });
   }, [newsDesk.transactions]);
+  // The worker does not write transactions to the news desk today, so a zero here
+  // means "not recorded", not "no moves". Only counts backed by an item are shown.
+  const transactionCounts = [['Trades', 'Trade', 'info'], ['Signings', 'Signing', 'neutral'], ['Releases', 'Release', 'warning'], ['Draft', 'Draft', 'league']]
+    .map(([label, type, tone]) => ({ label, count: transactionRows.filter((row) => row._txType === type).length, tone }))
+    .filter(({ count }) => count > 0)
+    .map(({ label, count, tone }) => ({ label, value: `${count}`, tone }));
   const spotlightRows = recap?.spotlights ?? [];
   const userTeam = (league?.teams ?? []).find((team) => String(team?.id) === String(league?.userTeamId));
   const tradeDeadline = useMemo(() => buildTradeDeadlineContext({ league, team: userTeam, roster: userTeam?.roster }), [league, userTeam]);
@@ -62,16 +71,14 @@ export default function LeagueHub({
   return (
     <div className="app-screen-stack league-hub-mobile-surface pfgm-density-surface">
       {section === 'Overview' && <HeroCard
-        eyebrow={`${league?.year ?? 'Season'} · Week ${league?.week ?? 1}`}
+        eyebrow={`${league?.year ?? 'Season'} · ${recapsPriorWeek ? latestCompletedLabel : `Week ${league?.week ?? 1}`}`}
         title="League Season Pulse"
         subtitle="What matters around the league right now."
         rightMeta={<StatusChip label={section} tone="league" />}
       >
         <StatStrip items={[
           { label: 'Stories', value: `${seasonPulse.headlineStories.length}`, tone: 'league' },
-          { label: 'Trades', value: `${transactionRows.filter((row) => row?._txType === 'Trade').length}`, tone: 'info' },
-          { label: 'Signings', value: `${transactionRows.filter((row) => row?._txType === 'Signing').length}`, tone: 'neutral' },
-          { label: 'Releases', value: `${transactionRows.filter((row) => row?._txType === 'Release').length}`, tone: transactionRows.some((row) => row?._txType === 'Release') ? 'warning' : 'neutral' },
+          ...transactionCounts,
         ]} />
       </HeroCard>}
 
@@ -80,7 +87,7 @@ export default function LeagueHub({
       {section === 'Overview' && (
         <div className="app-screen-stack">
           {tradeDeadline.deadline.deadlineActive && <TradeDeadlineSection context={tradeDeadline} onNavigateTrade={onNavigateTrade} />}
-          {seasonPulse.availableData.headlines && <SectionCard title="Around the League" subtitle={`The most meaningful recorded results from Week ${seasonPulse.week}.`} variant="compact">
+          {seasonPulse.availableData.headlines && <SectionCard title="Around the League" subtitle={recapsPriorWeek ? latestCompletedLabel : `The most meaningful recorded results from Week ${seasonPulse.week}.`} variant="compact">
             <div className="app-row-stack">
               {seasonPulse.headlineStories.map((story) => (
                 <CompactInsightCard key={story.key} title={story.text} tone="info" />
@@ -134,13 +141,9 @@ export default function LeagueHub({
 
       {section === 'News' && (
         <div className="app-screen-stack">
-          <SectionCard title="League activity" subtitle="Transaction mix this week." variant="compact">
-            <StatStrip items={['Trade', 'Signing', 'Release', 'Draft'].map((label) => ({
-              label,
-              value: `${transactionRows.filter((row) => row?._txType === label).length}`,
-              tone: label === 'Release' ? 'warning' : 'league',
-            }))} />
-          </SectionCard>
+          {transactionCounts.length > 0 && <SectionCard title="League activity" subtitle="Transaction mix this week." variant="compact">
+            <StatStrip items={transactionCounts} />
+          </SectionCard>}
           <SocialFeed league={league} defaultFilter="league" maxItems={12} onPlayerSelect={onPlayerSelect} />
         </div>
       )}

@@ -102,6 +102,8 @@ function currentStandings(league) {
   });
 }
 
+const PLAYOFF_ROUND_NAMES = Object.freeze({ 19: 'Wild Card', 20: 'Divisional Round', 21: 'Conference Championship', 22: 'Super Bowl' });
+
 function buildNextWeek(schedule, teams, userTeamId, afterWeek) {
   const teamMap = new Map(teams.map((team) => [id(team), team]));
   const candidates = scheduleRows(schedule).filter((row) => afterWeek == null || row.week > afterWeek).flatMap((row) => row.games.filter((game) => !isPlayed(game)).map((game) => {
@@ -114,7 +116,8 @@ function buildNextWeek(schedule, teams, userTeamId, afterWeek) {
     const strong = games(home) >= 2 && games(away) >= 2 && pct(home) > 0.5 && pct(away) > 0.5;
     const prior = scheduleRows(schedule).filter((old) => old.week < row.week).some((old) => old.games.some((game) => [sideId(game, 'home'), sideId(game, 'away')].includes(id(home)) && [sideId(game, 'home'), sideId(game, 'away')].includes(id(away)) && isPlayed(game)));
     const priority = (userGame ? 100 : 0) + (divisional ? 30 : 0) + (strong ? 20 : 0) + (prior ? 10 : 0) - row.week;
-    const reason = userGame ? `Your Week ${row.week} matchup` : divisional ? 'Divisional matchup' : strong ? 'Two teams above .500' : prior ? 'Rematch' : `Week ${row.week} matchup`;
+    const playoffRound = PLAYOFF_ROUND_NAMES[row.week];
+    const reason = userGame ? `Your Week ${row.week} matchup` : playoffRound ?? (divisional ? 'Divisional matchup' : strong ? 'Two teams above .500' : prior ? 'Rematch' : `Week ${row.week} matchup`);
     return { week: row.week, gameId: game.gameId ?? game.id ?? null, homeTeamId: home.id, awayTeamId: away.id, homeTeam: teamName(home), awayTeam: teamName(away), reason, priority, key: gameKey(game) };
   }).filter(Boolean));
   return candidates.sort((a, b) => b.priority - a.priority || a.week - b.week || a.key.localeCompare(b.key))[0] ?? null;

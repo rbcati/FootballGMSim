@@ -45,3 +45,20 @@ describe('mobile shell density scope', () => {
     expect(css).toContain('.league-leaders-table :is(th, td) { color: var(--text); }');
   });
 });
+
+describe('light mode shell', () => {
+  it('turns the shell light for a chosen and a system light theme, never for forced dark', () => {
+    for (const scope of ['body.theme-light', ':root:not(.force-dark)']) {
+      expect(css).toContain(`${scope} {\n`);
+      expect(css).toContain(`${scope} .app-header .app-action-primary { color: #ffffff; }`);
+    }
+    expect(css.match(/--mobile-shell-navy: #ffffff;/g)).toHaveLength(2);
+  });
+
+  it('restates the dark shell values exactly where a surface stays dark', () => {
+    const root = css.match(/:root \{([^}]*)\}/)[1];
+    const pinned = css.slice(css.indexOf('restated where a surface stays dark')).match(/\{\s*\.app-shell--hq[^{]*\{([^}]*)\}/)[1];
+    const tokens = (block) => Object.fromEntries([...block.matchAll(/(--mobile-[\w-]+):\s*([^;]+);/g)].map(([, name, value]) => [name, value.replace(/\b0\./g, '.')]));
+    expect(tokens(pinned)).toEqual(tokens(root));
+  });
+});

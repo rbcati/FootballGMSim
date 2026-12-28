@@ -94,3 +94,22 @@ describe('buildLeagueSeasonPulse', () => {
     expect(pulse.nextWeekHighlight).toBeNull();
   });
 });
+
+describe('buildLeagueSeasonPulse in the playoffs', () => {
+  const matchup = (week, extra = {}) => ({ week, games: [{ id: `p${week}`, home: 1, away: 2, ...extra }] });
+  const atWeek = (week, weeksList) => buildLeagueSeasonPulse({ league: { ...league, phase: 'playoffs', week, userTeamId: 4, schedule: { weeks: weeksList } } });
+
+  it('recaps Week 18 at the start of Week 19 and names the round of a division rematch', () => {
+    const pulse = atWeek(19, [matchup(18, { homeScore: 21, awayScore: 20 }), matchup(19)]);
+    expect(pulse.week).toBe(18);
+    expect(pulse.nextWeekHighlight).toMatchObject({ week: 19, reason: 'Wild Card' });
+  });
+
+  it.each([[20, 'Divisional Round'], [21, 'Conference Championship'], [22, 'Super Bowl']])('names the Week %s round', (week, reason) => {
+    expect(atWeek(week, [matchup(week - 1, { homeScore: 21, awayScore: 20 }), matchup(week)]).nextWeekHighlight.reason).toBe(reason);
+  });
+
+  it('keeps "Divisional matchup" in the regular season', () => {
+    expect(atWeek(18, [matchup(17, { homeScore: 21, awayScore: 20 }), matchup(18)]).nextWeekHighlight.reason).toBe('Divisional matchup');
+  });
+});

@@ -52,11 +52,19 @@ export function resolvePrimaryActionOwner({ activeTab } = {}) {
   return HQ_PROGRESSION_TABS.includes(activeTab) ? 'hq' : 'header';
 }
 
-/** Label of the advance action for a phase (also used by HQ/mobile surfaces). */
-export function getPhaseAdvanceLabel({ phase, week, isCutdownRequired = false }) {
+/** Playoff statuses in which the user has no game to play this round. */
+const IDLE_PLAYOFF_STATUSES = Object.freeze(['missed', 'eliminated', 'bye']);
+
+/**
+ * Label of the advance action for a phase (also used by HQ/mobile surfaces).
+ * `playoffStatus` comes from `getUserPlayoffStatus`; when it is `'active'`,
+ * `null` or omitted, the playoffs keep the round name.
+ */
+export function getPhaseAdvanceLabel({ phase, week, isCutdownRequired = false, playoffStatus = null }) {
   if (!phase) return 'Advance';
   if (phase === 'preseason') return isCutdownRequired ? 'Cut to 53' : '▶ Start Season';
   if (phase === 'regular') return `▶ Advance Week ${week ?? 1}`;
+  if (phase === 'playoffs' && IDLE_PLAYOFF_STATUSES.includes(playoffStatus)) return '▶ Advance Playoffs';
   if (phase === 'playoffs') return `▶ ${PLAYOFF_ROUND_LABELS[week] || `Playoffs Wk ${week}`}`;
   if (phase === 'offseason_resign' || phase === 'offseason') return '▶ Advance';
   if (phase === 'free_agency') return '▶ Next FA Day';
@@ -82,6 +90,7 @@ export function resolvePrimaryHeaderAction({
   draftLifecycleStatus = null,
   draftControls = null,
   draftAutomationPaused = false,
+  playoffStatus = null,
 } = {}) {
   const onDraftTab = activeTab === 'Draft';
   // Navigation never simulates anything, so it stays available while busy.
@@ -109,7 +118,7 @@ export function resolvePrimaryHeaderAction({
     const disabled = phase === 'preseason' && isCutdownRequired;
     action = {
       kind: 'advance',
-      label: getPhaseAdvanceLabel({ phase, week, isCutdownRequired }),
+      label: getPhaseAdvanceLabel({ phase, week, isCutdownRequired, playoffStatus }),
       disabled,
       reason: disabled ? DISABLED_REASONS.cutdown : '',
     };

@@ -29,3 +29,30 @@ describe('buildGamePlanScreenModel', () => {
     expect(model.strategySummary.offSchemeId).toBe('WEST_COAST');
   });
 });
+
+const playoffLeague = (userTeamId, overrides = {}) => ({
+  week: 19,
+  phase: 'playoffs',
+  seasonId: 's1',
+  userTeamId,
+  teams: [{ id: 1, abbr: 'CHI', wins: 14, losses: 3 }, { id: 2, abbr: 'DET', wins: 10, losses: 7 }, { id: 3, abbr: 'GB', wins: 9, losses: 8 }, { id: 4, abbr: 'MIN', wins: 4, losses: 13 }],
+  playoffSeeds: { 0: [{ teamId: 1, seed: 1 }, { teamId: 2, seed: 2 }, { teamId: 3, seed: 7 }] },
+  schedule: { weeks: [{ week: 19, games: [{ id: 'wc', home: 2, away: 3, played: false }] }] },
+  ...overrides,
+});
+const wildCardFinal = { weeks: [{ week: 19, games: [{ id: 'wc', home: 2, away: 3, played: true, homeScore: 24, awayScore: 17 }] }] };
+
+describe('buildGamePlanScreenModel in the playoffs', () => {
+  it.each([
+    ['missed', playoffLeague(4), 'Missed the playoffs'],
+    ['eliminated', playoffLeague(3, { schedule: wildCardFinal }), 'Eliminated'],
+    ['bye', playoffLeague(1), 'First-round bye'],
+  ])('%s shows its status and hides the opponent', (_status, league, headline) => {
+    expect(buildGamePlanScreenModel({ league })).toMatchObject({ matchupHeadline: headline, hideOpponent: true, hasOpponent: false });
+  });
+
+  it('keeps the matchup when active and the old fallback when the status is unknown', () => {
+    expect(buildGamePlanScreenModel({ league: playoffLeague(2) })).toMatchObject({ matchupHeadline: 'Home matchup vs GB', hideOpponent: false });
+    expect(buildGamePlanScreenModel({ league: playoffLeague(4, { playoffSeeds: null }) })).toMatchObject({ matchupHeadline: 'No opponent locked yet', hideOpponent: false });
+  });
+});

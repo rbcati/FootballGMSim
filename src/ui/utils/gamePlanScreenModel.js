@@ -1,5 +1,13 @@
 import { buildGamePlanImpact } from './gamePlanImpact.js';
 import { getNextGame } from './weeklyPrep.js';
+import { getUserPlayoffStatus } from './userWeeklyGames.js';
+
+/** Headline when the user has no playoff game this round. */
+const IDLE_PLAYOFF_LABELS = Object.freeze({
+  missed: 'Missed the playoffs',
+  eliminated: 'Eliminated',
+  bye: 'First-round bye',
+});
 
 function safeNum(value, fallback = null) {
   const n = Number(value);
@@ -60,10 +68,11 @@ export function buildGamePlanScreenModel({ league, prepProgress } = {}) {
     tag: item?.tag ?? null,
   }));
 
+  const idlePlayoffLabel = IDLE_PLAYOFF_LABELS[getUserPlayoffStatus(league)] ?? null;
   const strategySummary = summarizeStrategy(userTeam?.strategies ?? {});
   const matchupHeadline = opponent
     ? `${homeAway} matchup vs ${opponent?.abbr ?? opponent?.name ?? 'TBD'}`
-    : 'No opponent locked yet';
+    : idlePlayoffLabel ?? 'No opponent locked yet';
 
   return {
     week,
@@ -81,6 +90,8 @@ export function buildGamePlanScreenModel({ league, prepProgress } = {}) {
     strategySummary,
     planReviewed: Boolean(prepProgress?.planReviewed),
     hasOpponent: Boolean(opponent),
+    // No opponent is coming this round, so there is no "TBD" to show.
+    hideOpponent: !opponent && idlePlayoffLabel != null,
     impactSummary: impact?.summary ?? 'No matchup lock yet. Build your baseline plan before advancing.',
   };
 }

@@ -18,6 +18,10 @@ function schemeAccent(id = "") {
   return SCHEME_ACCENT[id] || SCHEME_ACCENT[id.replace(/-/g, "_")] || "var(--accent)";
 }
 
+// These bright accents are only readable as text on dark surfaces. Light mode sets
+// --accent-text-readable (mobile-shell-density.css); dark mode keeps the accent.
+const readableAccent = (accent) => `var(--accent-text-readable, ${accent})`;
+
 function SectionTitle({ label, icon = null, color = "var(--text-muted)" }) {
   return (
     <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 12 }}>
@@ -42,7 +46,7 @@ function SchemeSelector({ title, icon, schemes, selected, onChange }) {
               {isActive && <div style={{ position: "absolute", top: 0, left: 0, bottom: 0, width: 3, background: accent, borderRadius: "var(--radius-md) 0 0 var(--radius-md)" }} />}
               <div style={{ paddingLeft: isActive ? 8 : 0 }}>
                 <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 3 }}>
-                  <span style={{ fontSize: "0.82rem", fontWeight: 800, color: isActive ? accent : "var(--text)" }}>{scheme.name}</span>
+                  <span style={{ fontSize: "0.82rem", fontWeight: 800, color: isActive ? readableAccent(accent) : "var(--text)" }}>{scheme.name}</span>
                 </div>
                 <div style={{ fontSize: "0.72rem", color: isActive ? "var(--text-muted)" : "var(--text-subtle)", lineHeight: 1.35 }}>{scheme.description}</div>
               </div>
@@ -59,7 +63,7 @@ function PlanSlider({ label, leftLabel, rightLabel, value, onChange, color = "va
     <div style={{ marginBottom: 16 }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: 6 }}>
         <span style={{ fontSize: "0.75rem", fontWeight: 700, color: "var(--text)" }}>{label}</span>
-        <span style={{ fontSize: "0.68rem", fontWeight: 800, color }}>{value}%</span>
+        <span style={{ fontSize: "0.68rem", fontWeight: 800, color: readableAccent(color) }}>{value}%</span>
       </div>
       <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
         <span style={{ fontSize: "0.62rem", color: "var(--text-subtle)", width: 48, flexShrink: 0, textAlign: "right" }}>{leftLabel}</span>
@@ -142,17 +146,19 @@ export default function GamePlanScreen({ league, actions, onNavigate }) {
   return (
     <div className="app-game-plan-screen" style={{ maxWidth: 680, margin: "0 auto", paddingBottom: 110 }}>
       <section className="app-game-plan-hero card" aria-label="Game plan hero">
-        <div className="app-game-plan-hero__meta">Week {model.week} • {model.homeAway}</div>
+        <div className="app-game-plan-hero__meta">Week {model.week}{model.hideOpponent ? '' : ` • ${model.homeAway}`}</div>
         <div className="app-game-plan-hero__row">
           <div className="app-game-plan-team-pill">
             <TeamIdentityBadge team={model.userTeam} size={56} emphasize />
             <div><strong>{model.userTeam?.abbr ?? 'YOU'}</strong><span>{model.userRecord}</span></div>
           </div>
           <h1>{model.hasOpponent ? `${model.isHome ? 'vs' : '@'} ${model.opponent?.abbr ?? 'TBD'}` : 'Game Plan'}</h1>
-          <div className="app-game-plan-team-pill app-game-plan-team-pill--opp">
-            <TeamIdentityBadge team={model.opponent} size={56} />
-            <div><strong>{model.opponent?.abbr ?? 'TBD'}</strong><span>{model.opponentRecord}</span></div>
-          </div>
+          {model.hideOpponent ? null : (
+            <div className="app-game-plan-team-pill app-game-plan-team-pill--opp">
+              <TeamIdentityBadge team={model.opponent} size={56} />
+              <div><strong>{model.opponent?.abbr ?? 'TBD'}</strong><span>{model.opponentRecord}</span></div>
+            </div>
+          )}
         </div>
         <p>{model.matchupHeadline}</p>
       </section>

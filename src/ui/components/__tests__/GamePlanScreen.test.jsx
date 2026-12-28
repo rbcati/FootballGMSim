@@ -96,3 +96,33 @@ describe('GamePlanScreen', () => {
     }));
   });
 });
+
+describe('GamePlanScreen in the playoffs', () => {
+  beforeEach(() => localStorage.clear());
+  afterEach(cleanup);
+
+  const playoffs = {
+    ...league,
+    phase: 'playoffs',
+    week: 19,
+    playoffSeeds: { 0: [{ teamId: 2, seed: 2 }, { teamId: 3, seed: 7 }] },
+    schedule: { weeks: [{ week: 19, games: [{ id: 'wc', home: 2, away: 3, played: false }] }] },
+  };
+  const hero = () => screen.getByLabelText('Game plan hero').textContent;
+
+  it.each([
+    ['Missed the playoffs', playoffs],
+    ['First-round bye', { ...playoffs, playoffSeeds: { 0: [{ teamId: 1, seed: 1 }] } }],
+    ['Eliminated', { ...playoffs, playoffSeeds: { 0: [{ teamId: 1, seed: 2 }] }, schedule: { weeks: [{ week: 19, games: [{ id: 'wc', home: 1, away: 2, played: true, homeScore: 10, awayScore: 20 }] }] } }],
+  ])('shows "%s" without a TBD 0-0 opponent', (label, value) => {
+    render(<GamePlanScreen league={value} />);
+    expect(hero()).toContain(label);
+    expect(hero()).not.toMatch(/TBD|0-0|No opponent locked yet/);
+  });
+
+  it('keeps the TBD fallback when playoffSeeds are missing', () => {
+    render(<GamePlanScreen league={{ ...playoffs, playoffSeeds: null }} />);
+    expect(hero()).toContain('No opponent locked yet');
+    expect(hero()).toContain('TBD');
+  });
+});

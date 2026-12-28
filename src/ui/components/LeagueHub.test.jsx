@@ -158,3 +158,40 @@ describe('LeagueHub', () => {
     expect(html).not.toMatch(/\d+(?:st|nd|rd|th) in division/);
   });
 });
+
+describe('LeagueHub latest completed week and transaction counts', () => {
+  afterEach(cleanup);
+  const teams = league.teams.map((team) => ({ ...team, conf: 0, div: 0 }));
+  const week18 = { week: 18, games: [{ id: 'g18', home: 1, away: 2, played: true, homeScore: 24, awayScore: 21 }] };
+  const week19 = { ...league, phase: 'playoffs', week: 19, newsItems: [], teams, schedule: { weeks: [week18, { week: 19, games: [{ id: 'g19', home: 1, away: 2, played: false }] }] } };
+
+  it('labels Week 18 as latest completed in Week 19 and names the playoff round', () => {
+    const { container } = render(<LeagueHub league={week19} />);
+    expect(container.textContent).toContain('2026 · Latest completed: Week 18');
+    expect(screen.getByText('Latest completed: Week 18')).toBeTruthy();
+    expect(screen.getByText('Wild Card')).toBeTruthy();
+    expect(container.textContent).not.toContain('Divisional matchup');
+  });
+
+  it('keeps the current-week label when that week is the one recapped, or nothing was played', () => {
+    const { container, rerender } = render(<LeagueHub league={league} />);
+    expect(container.textContent).toContain('2026 · Week 4');
+    rerender(<LeagueHub league={{ year: 2026, week: 1, schedule: { weeks: [] } }} />);
+    expect(container.textContent).toContain('2026 · Week 1');
+    expect(container.textContent).not.toContain('Latest completed');
+  });
+
+  it('hides zero transaction counters on Overview and News', () => {
+    const { container } = render(<LeagueHub league={week19} />);
+    expect(container.textContent).toContain('Stories');
+    expect(container.textContent).not.toMatch(/Trades|Signings|Releases/);
+    cleanup();
+    render(<LeagueHub league={week19} initialSection="News" />);
+    expect(screen.queryByText('League activity')).toBeNull();
+  });
+
+  it('still counts transactions the news desk does record', () => {
+    render(<LeagueHub league={{ ...week19, newsItems: [{ id: 't1', week: 18, type: 'cpu_trade', headline: 'Trade: DAL and PHI swap picks' }] }} initialSection="News" />);
+    expect(within(screen.getByText('League activity').closest('section')).getByText('Trades')).toBeTruthy();
+  });
+});
