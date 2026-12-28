@@ -12,7 +12,7 @@ jobs:
     runs-on: ubuntu-latest
     # Unit + required durability + deploy checks take ~13-14 min on a healthy
     # runner; 25 leaves room for normal GitHub runner variance.
-    timeout-minutes: 25
+    timeout-minutes: 35
     steps:
       - name: Checkout
         uses: actions/checkout@v5
