@@ -7,11 +7,81 @@ on:
     # Nightly optional durability integration (5-season). Not a PR gate.
     - cron: '0 7 * * *'
 
+# A new push to a PR cancels that PR's superseded run. Every other event gets a
+# unique group (run_id), so those runs are never cancelled or queued behind
+# each other, including pushes to main if a push trigger is added later.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
-  parity:
+  # Everything in `npm run test:unit` except the G2 market-clearing file, which
+  # runs in `unit-g2`. Vitest applies --exclude before it computes shards, and
+  # adds it to the exclude list in vitest.config.ts instead of replacing it.
+  unit-fast:
+    name: unit-fast (${{ matrix.shard }}/3)
     runs-on: ubuntu-latest
-    # Unit + required durability + deploy checks take ~13-14 min on a healthy
-    # runner; 25 leaves room for normal GitHub runner variance.
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Use Node 22 (Netlify parity)
+        uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run unit tests (shard ${{ matrix.shard }}/3, without G2)
+        run: npm run test:unit -- --exclude '**/prG2.faMarketClearing.worker.test.js' --shard=${{ matrix.shard }}/3
+
+  # The two patterns are exact complements: any test that does not match the
+  # first runs in the second. Vitest exits 0 when -t matches nothing, so two
+  # positive seed patterns could silently drop a renamed or newly added seed.
+  unit-g2:
+    name: unit-g2 (${{ matrix.leg }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - leg: seed-1684
+            pattern: 'seed 1684:'
+          # Currently seed 20260613, plus any seed added later.
+          - leg: all-other-seeds
+            pattern: '^(?!.*seed 1684:)'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Use Node 22 (Netlify parity)
+        uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run G2 market clearing (${{ matrix.leg }})
+        env:
+          G2_PATTERN: ${{ matrix.pattern }}
+        run: npm run test:unit -- tests/integration/prG2.faMarketClearing.worker.test.js -t "$G2_PATTERN"
+
+  # Required per-PR durability check (~12s): pure invariant unit tests +
+  # a bounded real-lifecycle smoke (init -> regular season -> playoffs).
+  # Full-season / 5/10/20-season modes are intentionally NOT gated here —
+  # the offseason rollover costs minutes (see docs/long-save-durability-harness.md §17).
+  durability:
+    runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
       - name: Checkout
@@ -26,18 +96,103 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Run unit tests
-        run: npm run test:unit
-
-      # Required per-PR durability check (~12s): pure invariant unit tests +
-      # a bounded real-lifecycle smoke (init -> regular season -> playoffs).
-      # Full-season / 5/10/20-season modes are intentionally NOT gated here —
-      # the offseason rollover costs minutes (see docs/long-save-durability-harness.md §17).
       - name: Run long-save durability check
         run: npm run durability:test
 
+  deploy-checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Use Node 22 (Netlify parity)
+        uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
       - name: Verify deploy parity checks
         run: npm run check:deploy
+
+  # Split by spec file using measured runtimes: first_install_startup (~3m09s)
+  # alone on leg 1, remaining three desktop specs (~2m26s combined) on leg 2.
+  smoke-desktop:
+    name: smoke-desktop (${{ matrix.leg }})
+    # Playwright 1.59 supports Ubuntu 24.04; ubuntu-latest now resolves to
+    # 26.04, where browser dependency installation fails before tests start.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - leg: 1
+            specs: tests/e2e/first_install_startup.spec.js
+          - leg: 2
+            specs: tests/e2e/fresh_franchise_first_week_smoke.spec.js tests/e2e/normal_identity_operations.spec.js tests/e2e/nfl_schedule_bye.spec.js
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Use Node 22 (Netlify parity)
+        uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Install Playwright browsers
+        run: npx playwright install --with-deps chromium
+
+      - name: Run desktop first-session smoke
+        run: npm run test -- ${{ matrix.specs }} --output=test-results/desktop
+
+      - name: Preserve first-session browser evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: first-session-browser-evidence-desktop-${{ matrix.leg }}
+          path: test-results
+          retention-days: 7
+
+  smoke-mobile:
+    # Same Ubuntu 24.04 pin as smoke-desktop.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Use Node 22 (Netlify parity)
+        uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Install Playwright browsers
+        run: npx playwright install --with-deps chromium
+
+      - name: Run mobile fresh franchise first-week smoke
+        env:
+          PLAYWRIGHT_VIEWPORT: iphone
+        run: npm run test -- tests/e2e/fresh_franchise_first_week_smoke.spec.js tests/e2e/first_install_startup.spec.js --grep "fresh franchise first week smoke|2026 Buffalo Week 1" --output=test-results/mobile
+
+      - name: Preserve first-session browser evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: first-session-browser-evidence-mobile
+          path: test-results
+          retention-days: 7
 
   # Optional / scheduled integration tier — 5-season durability. Runs on the
   # nightly schedule or manual dispatch only; never blocks a PR.
@@ -63,39 +218,22 @@ jobs:
       - name: Run 3-season dynasty identity/disposition/contract checks
         run: npm run durability:dynasty3
 
-  first-session-smoke:
-    needs: parity
-    # Playwright 1.59 supports Ubuntu 24.04; ubuntu-latest now resolves to
-    # 26.04, where browser dependency installation fails before tests start.
-    runs-on: ubuntu-24.04
+  # Final gate. Keeps the `parity` check name for branch protection and passes
+  # only if every required job succeeded. durability-5-season is deliberately
+  # not listed: it is skipped on PRs and never blocks one.
+  parity:
+    if: always()
+    needs: [unit-fast, unit-g2, durability, deploy-checks, smoke-desktop, smoke-mobile]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
-      - name: Checkout
-        uses: actions/checkout@v5
-
-      - name: Use Node 22 (Netlify parity)
-        uses: actions/setup-node@v5
-        with:
-          node-version: 22
-          cache: npm
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Install Playwright browsers
-        run: npx playwright install --with-deps chromium
-
-      - name: Run fresh franchise first-week smoke
-        run: npm run test -- tests/e2e/fresh_franchise_first_week_smoke.spec.js tests/e2e/nfl_schedule_bye.spec.js tests/e2e/normal_identity_operations.spec.js tests/e2e/first_install_startup.spec.js --output=test-results/desktop
-
-      - name: Run mobile fresh franchise first-week smoke
+      - name: Show required job results
         env:
-          PLAYWRIGHT_VIEWPORT: iphone
-        run: npm run test -- tests/e2e/fresh_franchise_first_week_smoke.spec.js tests/e2e/first_install_startup.spec.js --grep "fresh franchise first week smoke|2026 Buffalo Week 1" --output=test-results/mobile
+          RESULTS: ${{ toJSON(needs) }}
+        run: echo "$RESULTS"
 
-      - name: Preserve first-session browser evidence
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: first-session-browser-evidence
-          path: test-results
-          retention-days: 7
+      - name: Fail unless every required job succeeded
+        if: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped') }}
+        run: |
+          echo "::error::A required CI job failed, was cancelled, or was skipped."
+          exit 1
