@@ -54,8 +54,25 @@ function buildFrameworkPayload(idea) {
   };
 }
 
+/** Cap figures are in $M. Compare whole cents so float residue never flips a sign; null means unknown. */
+const capCents = (value) => (value == null ? null : Math.round(Number(value) * 100));
+
+/** Safe only when the cap room after the trade is known and not negative. */
+const isCapSafe = (idea) => {
+  const room = capCents(idea?.projectedCapRoomAfterTrade);
+  return room != null && room >= 0;
+};
+
 /** A framework is only unbuildable when it leaves the user over the cap. Unknown cap room does not block. */
-const breaksUserCap = (idea) => idea?.projectedCapRoomAfterTrade != null && idea.projectedCapRoomAfterTrade < 0;
+const breaksUserCap = (idea) => {
+  const room = capCents(idea?.projectedCapRoomAfterTrade);
+  return room != null && room < 0;
+};
+
+/** A team already over the cap is not "put" over it by the deal. */
+const overCapMessage = (idea, currentCapRoom) => (capCents(idea?.capImpact) < 0 || capCents(currentCapRoom) < 0
+  ? 'You would still be over the cap.'
+  : 'This deal would put you over the cap.');
 
 function classifyContractType(player) {
   const years = Number(player?.contract?.yearsRemaining ?? player?.contract?.years ?? 0);
@@ -222,10 +239,10 @@ export default function TradeFinder({ league, actions, onPlayerSelect, onOpenTra
     if (finderFilter === 'youth_upside') return idea.roleFit === 'youth_upside';
     if (finderFilter === 'fair_value') return idea.valueMatch === 'fair';
     // capImpact = incoming - outgoing salary: positive costs cap, negative frees it.
-    if (finderFilter === 'cap_relief') return (idea.capImpact ?? 0) < 0;
+    if (finderFilter === 'cap_relief') return capCents(idea.capImpact ?? 0) < 0;
     if (finderFilter === 'high_confidence') return idea.confidence === 'high';
     if (finderFilter === 'needs_more_value') return idea.feasibilityLabel === 'needs_more_value';
-    if (finderFilter === 'cap_safe') return !(idea.warnings ?? []).some((w) => String(w).toLowerCase().includes('cap')) && (idea.capImpact == null || idea.capImpact <= 0);
+    if (finderFilter === 'cap_safe') return isCapSafe(idea);
     if (finderFilter === 'long_shot') return idea.feasibilityLabel === 'long_shot';
     if (finderFilter === 'selected') return idea.id === selectedFrameworkId;
     if (finderFilter === 'avoid_risks') return (idea.riskFlags ?? []).length === 0;
@@ -235,7 +252,7 @@ export default function TradeFinder({ league, actions, onPlayerSelect, onOpenTra
     if (finderFilter === 'overpay_risk') return idea.feasibilityLabel === 'overpay_risk' || (idea.warnings ?? []).some((w) => String(w).toLowerCase().includes('overpay'));
     if (finderFilter === 'premium_pick') return (idea.outgoingAssets ?? []).some((a) => a.assetType === 'pick' && a.valueTier === 'premium');
     return true;
-  }), [tradeFinderAnalysis.tradeIdeas, finderFilter]);
+  }), [tradeFinderAnalysis.tradeIdeas, finderFilter, selectedFrameworkId]);
 
 
   const selectedFramework = useMemo(() => (tradeFinderAnalysis.tradeIdeas ?? []).find((idea) => idea.id === selectedFrameworkId) ?? null, [tradeFinderAnalysis.tradeIdeas, selectedFrameworkId]);
@@ -331,9 +348,16 @@ export default function TradeFinder({ league, actions, onPlayerSelect, onOpenTra
             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
               {['all','team_need','starter_upgrade','youth_upside','fair_value','high_confidence','needs_more_value','cap_safe','long_shot','selected','cap_relief','avoid_risks','player_plus_pick','pick_included','multi_asset','overpay_risk','premium_pick'].map((f) => <button key={f} className={`standings-tab${finderFilter===f?' active':''}`} onClick={() => setFinderFilter(f)}>{formatTradeFilter(f)}</button>)}
             </div>
+            {visibleIdeas.length === 0 ? (
+              <div role="status" data-testid="trade-finder-empty" style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, fontSize: 12, color: 'var(--text-muted)' }}>
+                <span>{finderFilter === 'all' ? 'No trade frameworks right now.' : 'No frameworks match this filter.'}</span>
+                {finderFilter !== 'all' ? <Button className="btn" onClick={() => setFinderFilter('all')}>Show all</Button> : null}
+              </div>
+            ) : null}
+            {/* One package can appear as both 1-for-1 and cap relief, so the id alone is not unique. */}
             {visibleIdeas.slice(0, 10).map((idea) => (
-              <div key={idea.id} style={{ border: '1px solid var(--hairline)', borderRadius: 8, padding: 8, display: 'grid', gap: 4 }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}><strong>{idea.targetPos} {idea.targetPlayerName} ({idea.targetTeamAbbr})</strong><Badge variant="outline">Package score {idea.fitScore}</Badge></div>
+              <div key={`${idea.id}-${idea.packageType}`} style={{ border: '1px solid var(--hairline)', borderRadius: 8, padding: 8, display: 'grid', gap: 4 }}>
+                <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', gap: 8 }}><strong>{idea.targetPos} {idea.targetPlayerName} ({idea.targetTeamAbbr})</strong><Badge variant="outline">Package score {idea.fitScore}</Badge></div>
                 <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>Package: {formatPackageType(idea.packageType)} · Send: {idea.outgoingSummary}</div>
                 <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>{formatValueMatch(idea.valueMatch)} · {idea.capImpactLabel}{idea.projectedCapLabel ? ` · ${idea.projectedCapLabel}` : ''}</div>
                 <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>OVR {idea.targetOVR} · Age {idea.targetAge ?? '—'} · Role: {formatRoleFit(idea.roleFit)}</div>
@@ -342,11 +366,11 @@ export default function TradeFinder({ league, actions, onPlayerSelect, onOpenTra
                 <div style={{ fontSize: 12 }}>{formatAdvice(idea.recommendation)}: {idea.reason}</div>
                 {Array.isArray(idea.warnings) && idea.warnings.length ? <div style={{ fontSize: 12, color: 'var(--warning)' }}>Warnings: {idea.warnings.join(' · ')}</div> : null}
                 <TradeExplanationPanel idea={idea} />
-                <div style={{ display: 'flex', gap: 6 }}>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
                   <Button className="btn" onClick={() => onPlayerSelect?.(idea.targetPlayerId, buildTradeFinderProfileContext(idea, 'target'))}>Open Player</Button>
                   <Button className="btn" style={{ minHeight: 44 }} disabled={tradeLocked || breaksUserCap(idea)} title={lockTitle} onClick={() => handleUseFramework(idea)}>Use Framework</Button>
                 </div>
-                {breaksUserCap(idea) ? <div style={{ fontSize: 12, color: 'var(--warning)' }}>This deal would put you over the cap.</div> : null}
+                {breaksUserCap(idea) ? <div style={{ fontSize: 12, color: 'var(--warning)' }}>{overCapMessage(idea, userTeam?.capRoom)}</div> : null}
               </div>
             ))}
           </div>
@@ -358,7 +382,7 @@ export default function TradeFinder({ league, actions, onPlayerSelect, onOpenTra
             <div><Button className="btn" style={{ minHeight: 44 }} disabled={tradeLocked || breaksUserCap(selectedFramework)} title={lockTitle} onClick={() => onOpenTradeCenter?.(buildFrameworkPayload(selectedFramework))}>Open Trade Center</Button></div>
           </div> : null}
           <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>Select outgoing assets, rank partners, then open Builder with this exact context.</div>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(260px,1fr))', gap: 10 }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(min(100%, 260px), 1fr))', gap: 10 }}>
             <div>
               <div style={{ fontSize: 12, fontWeight: 700, marginBottom: 6 }}>Outgoing Players</div>
               <div style={{ maxHeight: 250, overflow: 'auto', display: 'grid', gap: 6 }}>

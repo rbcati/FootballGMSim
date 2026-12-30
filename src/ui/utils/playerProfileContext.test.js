@@ -15,6 +15,16 @@ describe('playerProfileContext helpers', () => {
     expect(ctx.recommendation).toContain('not guaranteed');
   });
 
+  it('turns internal tokens into labels', () => {
+    const trade = buildTradeFinderProfileContext({ recommendation: 'consider', valueMatch: 'expensive' }, 'target');
+    expect(trade.recommendation).toMatch(/^Consider \(/);
+    expect(trade.valueLabel).toBe('Short on value');
+    const fa = buildFreeAgencyProfileContext({ roleFit: 'depth_patch', recommendation: 'pursue' });
+    expect(fa.reason).toBe('Depth help');
+    expect(fa.recommendation).toBe('Pursue');
+    expect(buildDraftProfileContext({ recommendation: 'target', pickValueFit: 'fair_value' })).toMatchObject({ recommendation: 'Target', valueLabel: 'Fair value' });
+  });
+
   it('builds draft context', () => {
     const ctx = buildDraftProfileContext({ fitScore: 77, currentTeamNeedLevel: 'urgent' });
     expect(ctx.source).toBe('draft_board');
@@ -25,5 +35,7 @@ describe('playerProfileContext helpers', () => {
     const ctx = buildDraftProfileContext({});
     expect(ctx.source).toBe('draft_board');
     expect(ctx.fitScore).toBeUndefined();
+    expect(ctx.recommendation).toBeUndefined();
+    expect(ctx.valueLabel).toBeUndefined();
   });
 });

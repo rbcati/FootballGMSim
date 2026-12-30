@@ -180,6 +180,35 @@ describe('WeeklyPrepScreen — Game Plan Control Center', () => {
     expect(screen.getByLabelText(/Deep Short Balance/i)).toBeTruthy();
   });
 
+  it('labels Aggression and Pass Depth by what they do: a low end and Neutral', () => {
+    render(<WeeklyPrepScreen league={league} onNavigate={vi.fn()} />);
+    const labelFor = (field, value) => {
+      const slider = screen.getByTestId(`slider-${field}`);
+      fireEvent.change(slider, { target: { value: String(value) } });
+      return slider.parentElement.querySelector('.weekly-prep-pill').textContent;
+    };
+    // Same thresholds as the Game Plan screen (45 and 42).
+    expect([0, 45, 46, 100].map((v) => labelFor('aggressionLevel', v))).toEqual(['Conservative', 'Conservative', 'Neutral', 'Neutral']);
+    expect([0, 42, 43, 100].map((v) => labelFor('deepShortBalance', v))).toEqual(['Quick', 'Quick', 'Neutral', 'Neutral']);
+    expect(screen.getByText('Conservative ↔ Neutral')).toBeTruthy();
+    expect(screen.getByText('Quick ↔ Neutral')).toBeTruthy();
+    for (const field of ['aggressionLevel', 'deepShortBalance']) {
+      expect(screen.getByTestId(`slider-${field}`).parentElement.textContent).not.toMatch(/Aggressive|Deep|Explosive/);
+    }
+  });
+
+  it('says the sliders are a draft and links to Game Plan', () => {
+    const onNavigate = vi.fn();
+    render(<WeeklyPrepScreen league={league} onNavigate={onNavigate} />);
+    const note = screen.getByTestId('weekly-prep-draft-note');
+    expect(note.textContent).toContain('planning draft');
+    fireEvent.click(within(note).getByRole('button', { name: 'Open Game Plan' }));
+    expect(onNavigate).toHaveBeenCalledWith('Game Plan');
+    cleanup();
+    render(<WeeklyPrepScreen league={league} />);
+    expect(within(screen.getByTestId('weekly-prep-draft-note')).queryByRole('button')).toBeNull();
+  });
+
   it('renders preset buttons', () => {
     render(<WeeklyPrepScreen league={league} onNavigate={vi.fn()} />);
     expect(screen.getByTestId('preset-btn-balanced')).toBeTruthy();

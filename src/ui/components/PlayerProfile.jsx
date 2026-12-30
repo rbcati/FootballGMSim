@@ -17,6 +17,7 @@ import { Button } from "@/components/ui/button";
 import { Table, TableHeader, TableHead, TableRow, TableBody, TableCell } from "@/components/ui/table";
 import { formatMoneyM, safeRound, toFiniteNumber } from "../utils/numberFormatting.js";
 import { derivePlayerContractFinancials } from "../utils/contractFormatting.js";
+import { formatAdvice, formatValueMatch } from "../utils/displayLabels.js";
 import { buildContractOfferInsight, toneToContractInsightColor } from "../utils/contractOfferInsights.js";
 import { buildTeamIntelligence, classifyNeedFitForProspect, describeProspectProfile, describeRookieOnboarding } from "../utils/teamIntelligence.js";
 import { buildTeamChemistrySummary, describePlayerMoraleContext } from "../utils/teamChemistry.js";
@@ -1801,13 +1802,13 @@ export default function PlayerProfile({
             <section className="card-enter">
               <h3 style={sectionLabelStyle}>Why this player?</h3>
               <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
-                {(gmContext.sourceLabel ?? "GM context")}{gmContext.action ? ` · ${gmContext.action}` : ""}
+                {(gmContext.sourceLabel ?? "GM context")}{gmContext.action ? ` · ${formatAdvice(gmContext.action)}` : ""}
               </div>
               {gmContext.reason ? <div style={{ fontSize: 13, fontWeight: 600 }}>{gmContext.reason}</div> : null}
               {gmContext.comparisonReceipt ? <div style={{ fontSize: 12, color: "var(--text-muted)" }}>{gmContext.comparisonReceipt}</div> : null}
               <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 6 }}>
                 {gmContext.fitScore != null ? <span className="chip">Fit {gmContext.fitScore}</span> : null}
-                {gmContext.valueLabel ? <span className="chip">{gmContext.valueLabel}</span> : null}
+                {gmContext.valueLabel ? <span className="chip">{formatValueMatch(gmContext.valueLabel)}</span> : null}
                 {gmContext.capImpactLabel ? <span className="chip">{gmContext.capImpactLabel}</span> : null}
               </div>
               {gmContext.recommendation ? <div style={{ fontSize: 12 }}>{gmContext.recommendation}</div> : null}

@@ -22,6 +22,17 @@ describe('buildAskOfferOutcome', () => {
     expect(outcome.reasons.some((line) => line.includes('Need'))).toBe(true);
   });
 
+  it('describes the offer in plain words', () => {
+    const { helperReason, reasons } = buildAskOfferOutcome({
+      partnerTeam: { abbr: 'ARI', capRoom: 14.2, roster: [{ id: 1, name: 'A', pos: 'WR', ovr: 70, age: 24, contract: { baseAnnual: 4 } }] },
+      partnerIntel: { direction: 'retool', needsNow: [{ pos: 'QB' }] },
+      outgoingValue: 120.4,
+    });
+    expect(helperReason).toBe('ARI offers A. Team direction: Retooling. Top need: QB. Your package value: 120. Cap room: $14.2M.');
+    expect(reasons).toEqual(expect.arrayContaining(['Direction: Retooling', 'Cap room: $14.2M', 'Timeline: current cycle']));
+    expect(`${helperReason} ${reasons.join(' ')}`).not.toMatch(/parity|cap lane|_/);
+  });
+
   it('returns visible no-offer reason when no candidate exists', () => {
     const outcome = buildAskOfferOutcome({
       partnerTeam: {

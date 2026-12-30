@@ -62,7 +62,9 @@ describe('trade window lock', () => {
     const view = finder({ week: 10 }, { onPlayerSelect });
     fireEvent.click(button(view, 'Cap relief'));
     expect(visibleTargets(view)).toEqual([]);
-    fireEvent.click(button(view, 'All'));
+    expect(view.getByTestId('trade-finder-empty').textContent).toContain('No frameworks match this filter.');
+    fireEvent.click(button(view, 'Show all'));
+    expect(view.queryByTestId('trade-finder-empty')).toBeNull();
     fireEvent.click(button(view, 'Open Player'));
     expect(onPlayerSelect).toHaveBeenCalledWith(302, expect.anything());
   });
@@ -116,15 +118,57 @@ describe('handoff to Builder', () => {
 });
 
 describe('cap filters, needs and labels', () => {
-  it('cap relief shows only cap-saving deals and cap safe leaves out cap increases', () => {
+  it('cap relief shows only cap-saving deals; cap safe shows every deal known to fit under the cap', () => {
     buildTradeFinderAnalysis.mockReturnValue(analysis([
-      idea('cost', { capImpact: 6 }), idea('even', { capImpact: 0 }), idea('save', { capImpact: -6 }), idea('unknown', { capImpact: null }),
+      idea('fits', { capImpact: 6, projectedCapRoomAfterTrade: 34 }),
+      idea('tiny', { capImpact: 0.03, projectedCapRoomAfterTrade: 39.97 }),
+      idea('dust', { capImpact: -4.4e-16, projectedCapRoomAfterTrade: -4.4e-16 }),
+      idea('save', { capImpact: -6, projectedCapRoomAfterTrade: 46 }),
+      idea('over', { capImpact: 41, projectedCapRoomAfterTrade: -1 }),
+      idea('unknown', { capImpact: null, projectedCapRoomAfterTrade: null }),
     ]));
     const view = finder();
     fireEvent.click(button(view, 'Cap relief'));
     expect(visibleTargets(view)).toEqual(['save']);
     fireEvent.click(button(view, 'Cap safe'));
-    expect(visibleTargets(view)).toEqual(['even', 'save', 'unknown']);
+    expect(visibleTargets(view)).toEqual(['fits', 'tiny', 'dust', 'save']);
+    expect(view.getAllByRole('button', { name: 'Use Framework' }).every((b) => !b.disabled)).toBe(true);
+  });
+
+  it('still blocks an over-the-cap deal and says whether the team was already over', () => {
+    const show = (capRoom, over) => {
+      cleanup();
+      buildTradeFinderAnalysis.mockReturnValue(analysis([idea('x', over)]));
+      const view = finder({ teams: teams.map((t) => (t.id === 1 ? { ...t, capRoom } : t)) });
+      expect(view.getByRole('button', { name: 'Use Framework' }).disabled).toBe(true);
+      return view.container.textContent;
+    };
+    expect(show(-10, { capImpact: -4, projectedCapRoomAfterTrade: -6 })).toContain('You would still be over the cap.');
+    expect(show(-10, { capImpact: 2, projectedCapRoomAfterTrade: -12 })).toContain('You would still be over the cap.');
+    expect(show(5, { capImpact: 8, projectedCapRoomAfterTrade: -3 })).toContain('This deal would put you over the cap.');
+  });
+
+  it('switching filters leaves no stale row when one package has two variants', () => {
+    buildTradeFinderAnalysis.mockReturnValue(analysis([
+      idea('twin', { packageType: 'one_for_one', capImpact: -6 }), idea('twin', { packageType: 'cap_relief', capImpact: -6 }), idea('cost', { capImpact: 6 }),
+    ]));
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const view = finder({}, { onOpenTradeCenter: vi.fn() });
+    expect(visibleTargets(view)).toEqual(['twin', 'twin', 'cost']);
+    fireEvent.click(button(view, 'Cap relief'));
+    expect(visibleTargets(view)).toEqual(['twin', 'twin']);
+    fireEvent.click(button(view, 'All'));
+    expect(visibleTargets(view)).toEqual(['twin', 'twin', 'cost']);
+    expect(errors.mock.calls.flat().join(' ')).not.toMatch(/same key/);
+    errors.mockRestore();
+  });
+
+  it('the Selected filter shows only the framework last used', () => {
+    buildTradeFinderAnalysis.mockReturnValue(analysis([idea('a'), idea('b')]));
+    const view = finder({}, { onOpenTradeCenter: vi.fn() });
+    fireEvent.click(view.getAllByRole('button', { name: 'Use Framework' })[1]);
+    fireEvent.click(button(view, 'Selected'));
+    expect(view.getAllByText(/^CB Target \w \(BBB\)$/).map((n) => n.textContent)).toEqual(['CB Target b (BBB)']);
   });
 
   it('says None pressing when every need score is zero', () => {
