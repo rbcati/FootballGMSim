@@ -237,7 +237,8 @@ export default function StrategyPanel({ league, actions }) {
 
   // v2: Auto-save strategy immediately so scheme changes feel instant
   const handleSave = useCallback(() => {
-    actions.send("UPDATE_STRATEGY", {
+    if (typeof actions?.updateStrategy !== 'function') return;
+    actions.updateStrategy({
       offPlanId: offPlan,
       defPlanId: defPlan,
       riskId: risk,
