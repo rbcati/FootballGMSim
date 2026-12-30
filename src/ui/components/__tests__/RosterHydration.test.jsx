@@ -5,7 +5,7 @@
  */
 import React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { DEPTH_CHART_ROWS } from '../../../core/depthChart.js';
 import Roster, { countUnsetDepth, hydrateRosterPlayers } from '../Roster.jsx';
 
@@ -76,5 +76,47 @@ describe('Roster screen', () => {
     expect(bonus('QB 50')).toContain('+4');
     expect(bonus('WR 51')).toContain('-1');
     expect(bonus('QB 1')).toContain('0');
+  });
+});
+
+describe('Auto-Build Depth Chart', () => {
+  const FIT = 60;
+  // Each QB is [id, ovr, saved order, overrides]. The QB row has three slots.
+  const autoBuild = async (qbs) => {
+    // Staff every other row, with spare WRs left over for returns.
+    const others = [
+      ...LEADS.filter((p) => p.pos !== 'QB'),
+      ...[2, 3, 4, 5, 6, 7].map((order) => ({ id: 70 + order, pos: 'WR', rowKey: 'WR', order })),
+    ];
+    const slimQbs = qbs.map(([id, ovr, , over]) => slim(id, 'QB', { ovr, schemeFit: FIT, ...over }));
+    const saved = qbs.map(([id, , order]) => ({ id, pos: 'QB', depthOrder: order, depthChart: { rowKey: 'QB', order }, injuryWeeksRemaining: 0 }));
+    const updateDepthChart = vi.fn(() => new Promise(() => {})); // stay on the optimistic state
+    const api = { getRoster: vi.fn(async () => ({ payload: { team: { id: 1, name: 'Sharks' }, players: [...slimQbs, ...others.map((p) => slim(p.id, p.pos))] } })), updateDepthChart };
+    const { container } = render(<Roster league={leagueWith([...saved, ...others.map((p) => lead(p.id, p.pos, p.rowKey, { depthChart: { rowKey: p.rowKey, order: p.order ?? 1 } }))])} actions={api} onPlayerSelect={() => {}} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Adjust depth chart' }));
+    const button = await screen.findByRole('button', { name: 'Auto-Build Depth Chart' });
+    const shown = () => [...container.querySelectorAll('td')].map((td) => td.textContent.match(/QB \d{2}/)?.[0]).filter(Boolean);
+    const before = shown();
+    fireEvent.click(button);
+    await waitFor(() => expect(updateDepthChart).toHaveBeenCalledTimes(1));
+    const updates = updateDepthChart.mock.calls[0][0].filter((u) => u.rowKey === 'QB');
+    return { before, updates: Object.fromEntries(updates.map((u) => [u.playerId, u.newOrder])), after: shown() };
+  };
+
+  it('re-ranks by rating instead of keeping the saved order', async () => {
+    const { before, updates, after } = await autoBuild([[60, 70, 1], [61, 88, 2]]);
+    expect(before.slice(0, 2)).toEqual(['QB 60', 'QB 61']); // the screen still opens on the saved order
+    expect(updates).toEqual({ 61: 1, 60: 2 });
+    expect(after.slice(0, 2)).toEqual(['QB 61', 'QB 60']);
+  });
+
+  it('lets scheme fit decide between equal ratings', async () => {
+    const { updates } = await autoBuild([[60, 80, 1, { schemeFit: 40 }], [61, 80, 2, { schemeFit: 95 }]]);
+    expect(updates).toEqual({ 61: 1, 60: 2 });
+  });
+
+  it('gives a saved leader who misses the cut a new order, so the row has one leader', async () => {
+    const { updates } = await autoBuild([[60, 60, 1], [61, 88, 2], [62, 84, 3], [63, 80, 4]]);
+    expect(updates).toEqual({ 61: 1, 62: 2, 63: 3, 60: 4 });
   });
 });

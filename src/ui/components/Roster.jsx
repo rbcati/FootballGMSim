@@ -60,7 +60,7 @@ import { deriveTeamCapSnapshot, formatMoneyM, toFiniteNumber } from "../utils/nu
 import { derivePlayerContractFinancials, contractYearsRemainingOf } from "../utils/contractFormatting.js";
 import { describePlayerMoraleContext } from "../utils/teamChemistry.js";
 import { buildDevelopmentNotes, summarizeRosterDevelopment } from "../utils/playerDevelopmentSignals.js";
-import { getDepthRows, autoBuildDepthChart, depthWarnings } from "../../core/depthChart.js";
+import { getDepthRows, autoBuildDepthChart, depthWarnings, isPlayerEligibleForDepthRow } from "../../core/depthChart.js";
 import AdvancedPlayerSearch from "./AdvancedPlayerSearch.jsx";
 import { applyAdvancedPlayerFilters } from "../../core/footballAdvancedFilters";
 import { buildPlayerEvaluation } from "../../core/playerEvaluation.js";
@@ -2753,11 +2753,21 @@ export default function Roster({ league, actions, onPlayerSelect, onNavigate = n
 
   // ── Auto-build depth chart callback ──────────────────────────────────────────
   const handleAutoBuildDepthChart = useCallback(async () => {
-    const updates = DEPTH_ROWS.flatMap((row) => (readiness.assignments?.[row.key] ?? []).map((playerId, index) => ({
-      playerId,
-      rowKey: row.key,
-      newOrder: index + 1,
-    })));
+    // Rank from scratch: passing the saved chart would keep its order.
+    const assignments = autoBuildDepthChart(players, {});
+    const placedIds = new Set(Object.values(assignments).flat().map(String));
+    const updates = DEPTH_ROWS.flatMap((row) => {
+      // Players who drop out of a row's slots go behind it, so a former leader never keeps order 1.
+      const displaced = players
+        .filter((p) => p?.depthChart?.rowKey === row.key && !placedIds.has(String(p.id)) && isPlayerEligibleForDepthRow(p, row))
+        .sort((a, b) => (b.ovr ?? 0) - (a.ovr ?? 0))
+        .map((p) => p.id);
+      return [...(assignments[row.key] ?? []), ...displaced].map((playerId, index) => ({
+        playerId,
+        rowKey: row.key,
+        newOrder: index + 1,
+      }));
+    });
 
     if (updates.length === 0) return;
 
@@ -2780,10 +2790,11 @@ export default function Roster({ league, actions, onPlayerSelect, onNavigate = n
       await fetchRoster();
     }
 
-    if (readiness.safeToMarkLineupChecked) {
+    // Judge the lineup just built, not the saved one the screen opened with.
+    if (deriveRosterReadinessModel({ league, team, roster: players, assignments }).safeToMarkLineupChecked) {
       markWeeklyPrepStep(league, 'lineupChecked', true);
     }
-  }, [actions, fetchRoster, league, readiness.assignments, readiness.safeToMarkLineupChecked]);
+  }, [actions, fetchRoster, league, team, players]);
 
   // ── Early-return guard (no hooks beyond this point) ──────────────────────────
   if (teamId == null) {
