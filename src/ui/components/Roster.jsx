@@ -40,7 +40,7 @@ import { getPlayerRookieLockout } from "../utils/rookieLockoutView.js";
 import ReleasePreviewModal from "./ReleasePreviewModal.jsx";
 import BulkReleasePreviewModal from "./BulkReleasePreviewModal.jsx";
 import { teamColor } from "../../data/team-utils.js";
-import { resolveOffensiveScheme, resolveDefensiveScheme, normalizeSchemePosition } from "../../core/scheme-core.js";
+import { resolveOffensiveScheme, resolveDefensiveScheme, normalizeSchemePosition, schemeOvrBonus } from "../../core/scheme-core.js";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
 import { Table, TableHeader, TableHead, TableRow, TableBody, TableCell } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
@@ -60,7 +60,7 @@ import { deriveTeamCapSnapshot, formatMoneyM, toFiniteNumber } from "../utils/nu
 import { derivePlayerContractFinancials, contractYearsRemainingOf } from "../utils/contractFormatting.js";
 import { describePlayerMoraleContext } from "../utils/teamChemistry.js";
 import { buildDevelopmentNotes, summarizeRosterDevelopment } from "../utils/playerDevelopmentSignals.js";
-import { getDepthRows, autoBuildDepthChart, depthWarnings } from "../../core/depthChart.js";
+import { getDepthRows, autoBuildDepthChart, depthWarnings, isPlayerEligibleForDepthRow } from "../../core/depthChart.js";
 import AdvancedPlayerSearch from "./AdvancedPlayerSearch.jsx";
 import { applyAdvancedPlayerFilters } from "../../core/footballAdvancedFilters";
 import { buildPlayerEvaluation } from "../../core/playerEvaluation.js";
@@ -93,6 +93,13 @@ function ovrColor(ovr) {
   if (ovr >= 60) return "#FF9F0A"; // average — amber
   return "#FF453A"; // poor   — red
 }
+
+/**
+ * Bright status colours are unreadable as text on light surfaces. Light mode
+ * defines --accent-text-readable (mobile-shell-density.css); dark mode does
+ * not, so it keeps the accent. Fills and borders keep the accent in both.
+ */
+const readableAccent = (accent) => `var(--accent-text-readable, ${accent})`;
 
 function fmtSalary(annual) {
   return formatMoneyM(annual);
@@ -211,7 +218,7 @@ function SchemeFitIndicator({ fit, bonus, topAttr, schemeName }) {
       <span style={{
         fontSize: 11,
         fontWeight: 700,
-        color,
+        color: readableAccent(color),
         lineHeight: 1,
         fontVariantNumeric: 'tabular-nums',
       }}>
@@ -265,9 +272,45 @@ function isInjuredPlayer(player) {
   return Number(player?.injuryWeeksRemaining ?? player?.injury?.weeksRemaining ?? 0) > 0 || !!player?.injury;
 }
 
+/**
+ * ROSTER_DATA omits depth and injury fields, but the view-state roster carries
+ * them. Fill them in by player id. Values already on the row (an optimistic
+ * depth edit) win.
+ */
+export function hydrateRosterPlayers(players = [], viewRoster = null) {
+  if (!Array.isArray(viewRoster) || viewRoster.length === 0) return players;
+  const byId = new Map(viewRoster.map((entry) => [canonicalIdKey(entry?.id), entry]));
+  return players.map((player) => {
+    const source = byId.get(canonicalIdKey(player?.id));
+    if (!source) return player;
+    const depth = player.depthChart?.rowKey ? player : source;
+    return {
+      ...player,
+      depthChart: depth.depthChart,
+      depthOrder: depth.depthOrder,
+      injury: player.injury ?? source.injury,
+      injuryWeeksRemaining: player.injuryWeeksRemaining ?? source.injuryWeeksRemaining,
+    };
+  });
+}
+
+/** First on a depth row. Rows are position groups (one WR row, one OL row), so this is not 11-a-side starters. */
 function isStarterPlayer(player) {
   const depthOrder = Number(player?.depthChart?.order ?? player?.depthOrder ?? 999);
   return Number.isFinite(depthOrder) && depthOrder === 1;
+}
+
+/** Filter keys stay as they are; only the pill text changes. */
+const filterLabel = (key) => (key === "STARTERS" ? "DEPTH LEADS" : key);
+
+/**
+ * What is still unset on the depth chart. Reserves past a row's slots never get
+ * an assignment, so on a chart that has been set only rows without a leader count.
+ */
+export function countUnsetDepth(players = []) {
+  if (!players.some((p) => p?.depthChart?.rowKey)) return players.length;
+  const ledRows = new Set(players.filter(isStarterPlayer).map((p) => p?.depthChart?.rowKey));
+  return DEPTH_ROWS.filter((row) => !ledRows.has(row.key)).length;
 }
 
 function applyRosterQuickFilter(players, posFilter) {
@@ -353,7 +396,7 @@ function CapBar({ capUsed, capTotal, deadCap = 0 }) {
         <span
           style={{
             fontSize: "var(--text-xs)",
-            color,
+            color: readableAccent(color),
             fontWeight: 700,
             whiteSpace: "nowrap",
           }}
@@ -436,7 +479,7 @@ function OvrBadge({ ovr }) {
         padding: "2px 4px",
         borderRadius: "var(--radius-pill)",
         background: col + "22",
-        color: col,
+        color: readableAccent(col),
         fontWeight: 800,
         fontSize: "var(--text-xs)",
         textAlign: "center",
@@ -466,7 +509,7 @@ function OvrBadgeWithTrend({ ovr, delta = 0 }) {
           padding: "2px 4px",
           borderRadius: "var(--radius-pill)",
           background: col + "22",
-          color: col,
+          color: readableAccent(col),
           fontWeight: 800,
           fontSize: "var(--text-xs)",
           textAlign: "center",
@@ -475,10 +518,10 @@ function OvrBadgeWithTrend({ ovr, delta = 0 }) {
         {ovr}
       </Badge>
       {delta > 0 && (
-        <span style={{ fontSize: 10, color: "var(--success)", fontWeight: 700, lineHeight: 1 }}>▲</span>
+        <span style={{ fontSize: 10, color: readableAccent("var(--success)"), fontWeight: 700, lineHeight: 1 }}>▲</span>
       )}
       {delta < 0 && (
-        <span style={{ fontSize: 10, color: "var(--danger)", fontWeight: 700, lineHeight: 1 }}>▼</span>
+        <span style={{ fontSize: 10, color: readableAccent("var(--danger)"), fontWeight: 700, lineHeight: 1 }}>▼</span>
       )}
     </div>
   );
@@ -506,12 +549,12 @@ function ActionSheetDrawer({ player, phase, onClose, setExtending, openReleasePr
     {
       label: "Extend Contract",
       handler: () => { if (rookieLock.locked) return; setExtending(player); close(); },
-      color: "var(--success)",
+      color: readableAccent("var(--success)"),
       disabled: rookieLock.locked,
       disabledReason: rookieLock.message,
       testId: "action-sheet-extend",
     },
-    { label: "Release Player", handler: () => { openReleasePreview(player); close(); }, color: "var(--danger)" },
+    { label: "Release Player", handler: () => { openReleasePreview(player); close(); }, color: readableAccent("var(--danger)") },
     { label: "Toggle Trade Block", handler: () => { handleTradeBlockToggle(player.id); close(); }, color: "var(--text)" },
     { label: "Compare Player", handler: () => { toggleCompare(player); close(); }, color: "var(--accent)" },
   ];
@@ -528,7 +571,7 @@ function ActionSheetDrawer({ player, phase, onClose, setExtending, openReleasePr
       <div
         style={{
           position: "fixed", bottom: 0, left: 0, right: 0,
-          background: "#1c1c1e", borderRadius: "16px 16px 0 0",
+          background: "var(--surface-elevated)", borderRadius: "16px 16px 0 0",
           zIndex: 4000, padding: "16px", maxHeight: "60vh", overflowY: "auto",
           transform: visible ? "translateY(0)" : "translateY(100%)",
           transition: "transform 200ms ease-out",
@@ -577,7 +620,7 @@ function ActionSheetDrawer({ player, phase, onClose, setExtending, openReleasePr
           onClick={close}
           style={{
             display: "block", width: "100%", height: 52,
-            background: "none", border: "none", color: "var(--danger)",
+            background: "none", border: "none", color: readableAccent("var(--danger)"),
             fontSize: 16, fontWeight: 600, cursor: "pointer",
             textAlign: "left", padding: "0 4px",
             WebkitTapHighlightColor: "transparent",
@@ -646,7 +689,7 @@ function MobileGroupedRosterList({
           <div
             style={{
               position: "sticky", top: 0, zIndex: 10,
-              background: "#1a1a1a", height: 36,
+              background: "var(--surface-elevated)", height: 36,
               display: "flex", alignItems: "center", justifyContent: "space-between",
               padding: "0 12px", borderBottom: "1px solid var(--hairline)",
             }}
@@ -702,7 +745,7 @@ function MobileGroupedRosterList({
                     width: 32, height: 32, borderRadius: "50%",
                     background: `${posColor}33`, border: `1px solid ${posColor}66`,
                     display: "flex", alignItems: "center", justifyContent: "center",
-                    fontSize: 11, fontWeight: 800, color: posColor, flexShrink: 0,
+                    fontSize: 11, fontWeight: 800, color: readableAccent(posColor), flexShrink: 0,
                   }}
                 >
                   {initials}
@@ -747,7 +790,7 @@ function PosBadge({ pos }) {
         borderColor: `${posColor}66`,
         fontSize: "var(--text-xs)",
         fontWeight: 700,
-        color: posColor,
+        color: readableAccent(posColor),
         textAlign: "center",
       }}
     >
@@ -964,7 +1007,7 @@ function RosterTable({
         <div
           role="alert"
           className="card padding-md"
-          style={{ marginBottom: "var(--space-3)", border: "1.5px solid var(--danger)", color: "var(--danger)" }}
+          style={{ marginBottom: "var(--space-3)", border: "1.5px solid var(--danger)", color: readableAccent("var(--danger)") }}
         >
           {actionError}
         </div>
@@ -1036,11 +1079,11 @@ function RosterTable({
           fontSize: 11,
           color: "var(--text-muted)",
         }}>
-          <span><strong style={{ color: "var(--success)" }}>{decisionSummary.priority_resign}</strong> priority re-signs</span>
-          {!showMobileView && <span><strong style={{ color: "#64D2FF" }}>{decisionSummary.resign_if_price}</strong> price-sensitive</span>}
-          {!showMobileView && <span><strong style={{ color: "var(--warning)" }}>{decisionSummary.replaceable_depth}</strong> replaceable depth</span>}
-          <span><strong style={{ color: "var(--danger)" }}>{decisionSummary.let_walk}</strong> let walk</span>
-          {!showMobileView && <span><strong style={{ color: "#BF5AF2" }}>{decisionSummary.trade_or_tag}</strong> tag/trade calls</span>}
+          <span><strong style={{ color: readableAccent("var(--success)") }}>{decisionSummary.priority_resign}</strong> priority re-signs</span>
+          {!showMobileView && <span><strong style={{ color: readableAccent("#64D2FF") }}>{decisionSummary.resign_if_price}</strong> price-sensitive</span>}
+          {!showMobileView && <span><strong style={{ color: readableAccent("var(--warning)") }}>{decisionSummary.replaceable_depth}</strong> replaceable depth</span>}
+          <span><strong style={{ color: readableAccent("var(--danger)") }}>{decisionSummary.let_walk}</strong> let walk</span>
+          {!showMobileView && <span><strong style={{ color: readableAccent("#BF5AF2") }}>{decisionSummary.trade_or_tag}</strong> tag/trade calls</span>}
         </div>
       )}
       <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", marginBottom: "var(--space-3)" }}>
@@ -1075,11 +1118,11 @@ function RosterTable({
               minWidth: 36,
               padding: "4px 10px",
               ...(pos === "EXPIRING"
-                ? { borderColor: "var(--success)", color: "var(--success)" }
+                ? { borderColor: "var(--success)", color: readableAccent("var(--success)") }
                 : {}),
             }}
           >
-            {pos}
+            {filterLabel(pos)}
           </Button>
         ))}
       </div>
@@ -1383,7 +1426,7 @@ function RosterTable({
                             padding: "1px 5px",
                             borderRadius: "var(--radius-pill)",
                             background: "rgba(255,69,58,0.15)",
-                            color: "var(--danger)",
+                            color: readableAccent("var(--danger)"),
                             fontSize: 9,
                             fontWeight: 800,
                             letterSpacing: "0.5px",
@@ -1458,7 +1501,7 @@ function RosterTable({
                         paddingRight: "var(--space-3)",
                         fontSize: "var(--text-xs)",
                         color: isExpiring
-                          ? "var(--danger)"
+                          ? readableAccent("var(--danger)")
                           : "var(--text-muted)",
                         fontWeight: isExpiring ? 700 : 400,
                       }}
@@ -1478,7 +1521,7 @@ function RosterTable({
                         padding: "0 var(--space-2)",
                       }}
                     >
-                      <SchemeFitIndicator fit={fit} bonus={player.schemeBonus ?? 0} topAttr={player.topAttr} schemeName={schemeName(player)} />
+                      <SchemeFitIndicator fit={fit} bonus={player.schemeBonus ?? schemeOvrBonus(fit)} topAttr={player.topAttr} schemeName={schemeName(player)} />
                     </TableCell>
                     {/* Morale */}
                     <TableCell
@@ -1499,7 +1542,7 @@ function RosterTable({
                         <span
                           style={{
                             fontSize: 10,
-                            color: moraleCol,
+                            color: readableAccent(moraleCol),
                             fontWeight: 700,
                             lineHeight: 1,
                           }}
@@ -1648,7 +1691,7 @@ function RosterTable({
                                       fontWeight: 700,
                                     }
                                   : {
-                                      color: "var(--success)",
+                                      color: readableAccent("var(--success)"),
                                       borderColor: "var(--success)",
                                     }),
                               }}
@@ -1662,7 +1705,7 @@ function RosterTable({
                             style={{
                               fontSize: "var(--text-xs)",
                               padding: "2px 8px",
-                              color: "var(--danger)",
+                              color: readableAccent("var(--danger)"),
                               borderColor: "var(--danger)",
                             }}
                             onClick={() => openReleasePreview(player)}
@@ -1777,7 +1820,7 @@ function DepthCard({ player, isStarter, schemeName, style = {}, dragHandleProps 
         <span style={{ fontSize: 10, color: "var(--text-muted)" }}>
           Ag {player.age}
         </span>
-        <SchemeFitIndicator fit={fit} bonus={player.schemeBonus ?? 0} topAttr={player.topAttr} schemeName={schemeName(player)} />
+        <SchemeFitIndicator fit={fit} bonus={player.schemeBonus ?? schemeOvrBonus(fit)} topAttr={player.topAttr} schemeName={schemeName(player)} />
       </div>
     </div>
   );
@@ -2118,7 +2161,7 @@ function CardAttrBar({ label, value }) {
         }} />
       </div>
       <span style={{
-        width: 24, fontSize: 10, fontWeight: 800, color,
+        width: 24, fontSize: 10, fontWeight: 800, color: readableAccent(color),
         textAlign: "right", fontVariantNumeric: "tabular-nums", flexShrink: 0,
       }}>
         {value}
@@ -2226,7 +2269,7 @@ function PlayerCard({ player, onSelect, showDecisionContext = false, decisionCon
         {/* Position pill */}
         <span style={{
           background: `${posColor}22`,
-          color: posColor,
+          color: readableAccent(posColor),
           fontSize: 10,
           fontWeight: 800,
           letterSpacing: "0.5px",
@@ -2242,7 +2285,7 @@ function PlayerCard({ player, onSelect, showDecisionContext = false, decisionCon
         <div style={{ display: "flex", alignItems: "center", gap: 5 }}>
           {isInjured && (
             <span style={{
-              fontSize: 9, fontWeight: 700, color: "var(--danger)",
+              fontSize: 9, fontWeight: 700, color: readableAccent("var(--danger)"),
               background: "rgba(255,69,58,0.12)", padding: "1px 5px",
               borderRadius: 4, border: "1px solid rgba(255,69,58,0.3)",
             }}>
@@ -2251,7 +2294,7 @@ function PlayerCard({ player, onSelect, showDecisionContext = false, decisionCon
           )}
           <span style={{
             fontSize: "var(--text-2xl)", fontWeight: 900,
-            color: ovrColor, fontVariantNumeric: "tabular-nums", lineHeight: 1,
+            color: readableAccent(ovrColor), fontVariantNumeric: "tabular-nums", lineHeight: 1,
           }}>
             {ovr}
           </span>
@@ -2283,7 +2326,7 @@ function PlayerCard({ player, onSelect, showDecisionContext = false, decisionCon
       }}>
         <span>{player.age ?? "?"}yo</span>
         <span style={{ color: "var(--hairline)" }}>·</span>
-        <span style={{ color: isExpiring ? "var(--warning)" : "var(--text-muted)" }}>
+        <span style={{ color: isExpiring ? readableAccent("var(--warning)") : "var(--text-muted)" }}>
           {yearsLeft}yr
         </span>
         <span style={{ color: "var(--hairline)" }}>·</span>
@@ -2302,7 +2345,7 @@ function PlayerCard({ player, onSelect, showDecisionContext = false, decisionCon
         <div style={{ display: "flex", gap: 4, marginTop: "var(--space-2)", flexWrap: "wrap" }}>
           {isExpiring && (
             <span style={{
-              fontSize: 9, fontWeight: 700, color: "var(--warning)",
+              fontSize: 9, fontWeight: 700, color: readableAccent("var(--warning)"),
               background: "rgba(255,159,10,0.12)", padding: "1px 5px",
               borderRadius: 4, border: "1px solid rgba(255,159,10,0.3)",
             }}>
@@ -2311,7 +2354,7 @@ function PlayerCard({ player, onSelect, showDecisionContext = false, decisionCon
           )}
           {potential >= 90 && (
             <span style={{
-              fontSize: 9, fontWeight: 700, color: "#FFD700",
+              fontSize: 9, fontWeight: 700, color: readableAccent("#FFD700"),
               background: "rgba(255,215,0,0.12)", padding: "1px 5px",
               borderRadius: 4, border: "1px solid rgba(255,215,0,0.3)",
             }}>
@@ -2418,11 +2461,11 @@ function PlayerCardGrid({ players, onPlayerSelect, phase, team, week, initialFil
             fontSize: 11,
             color: "var(--text-muted)",
           }}>
-            <span><strong style={{ color: "var(--success)" }}>{decisionSummary.priority_resign}</strong> priority re-signs</span>
-            <span><strong style={{ color: "#64D2FF" }}>{decisionSummary.resign_if_price}</strong> price-sensitive</span>
-            <span><strong style={{ color: "var(--warning)" }}>{decisionSummary.replaceable_depth}</strong> replaceable depth</span>
-            <span><strong style={{ color: "var(--danger)" }}>{decisionSummary.let_walk}</strong> let walk</span>
-            <span><strong style={{ color: "#BF5AF2" }}>{decisionSummary.trade_or_tag}</strong> tag/trade calls</span>
+            <span><strong style={{ color: readableAccent("var(--success)") }}>{decisionSummary.priority_resign}</strong> priority re-signs</span>
+            <span><strong style={{ color: readableAccent("#64D2FF") }}>{decisionSummary.resign_if_price}</strong> price-sensitive</span>
+            <span><strong style={{ color: readableAccent("var(--warning)") }}>{decisionSummary.replaceable_depth}</strong> replaceable depth</span>
+            <span><strong style={{ color: readableAccent("var(--danger)") }}>{decisionSummary.let_walk}</strong> let walk</span>
+            <span><strong style={{ color: readableAccent("#BF5AF2") }}>{decisionSummary.trade_or_tag}</strong> tag/trade calls</span>
           </div>
         )}
 
@@ -2453,7 +2496,7 @@ function PlayerCardGrid({ players, onPlayerSelect, phase, team, week, initialFil
                   minHeight: 28, /* accessible tap target */
                 }}
               >
-                {pos}
+                {filterLabel(pos)}
               </button>
             );
           })}
@@ -2504,7 +2547,7 @@ function PlayerCardGrid({ players, onPlayerSelect, phase, team, week, initialFil
         marginBottom: "var(--space-3)",
       }}>
         {buildShowingLabel(displayed.length, players.length, "player")}
-        {posFilter !== "ALL" ? ` · ${posFilter}` : ""}
+        {posFilter !== "ALL" ? ` · ${filterLabel(posFilter)}` : ""}
       </div>
 
       {/* ── Card grid ── */}
@@ -2547,11 +2590,14 @@ export default function Roster({ league, actions, onPlayerSelect, onNavigate = n
 
   const [loading, setLoading] = useState(false);
   const [team, setTeam] = useState(null);
-  const [players, setPlayers] = useState([]);
+  const [rosterPlayers, setPlayers] = useState([]);
   const [teamBuilder, setTeamBuilder] = useState(null);
   const [viewMode, setViewMode] = useState(initialConfig.safeView); // 'cards' | 'table' | 'depth'
   const [initialFilter, setInitialFilter] = useState(null);
   const [selectedPlayerId, setSelectedPlayerId] = useState(null);
+  // Merged at render, not in fetchRoster: the view-state roster is a new reference on every STATE_UPDATE.
+  const viewRoster = league?.teams?.find((t) => String(t.id) === String(teamId))?.roster;
+  const players = useMemo(() => hydrateRosterPlayers(rosterPlayers, viewRoster), [rosterPlayers, viewRoster]);
   const rosterPlayerIds = useMemo(() => new Set(players.map((p) => String(p?.id))), [players]);
   const handlePlayerSelect = useCallback((playerId) => {
     if (playerId == null) return;
@@ -2707,11 +2753,21 @@ export default function Roster({ league, actions, onPlayerSelect, onNavigate = n
 
   // ── Auto-build depth chart callback ──────────────────────────────────────────
   const handleAutoBuildDepthChart = useCallback(async () => {
-    const updates = DEPTH_ROWS.flatMap((row) => (readiness.assignments?.[row.key] ?? []).map((playerId, index) => ({
-      playerId,
-      rowKey: row.key,
-      newOrder: index + 1,
-    })));
+    // Rank from scratch: passing the saved chart would keep its order.
+    const assignments = autoBuildDepthChart(players, {});
+    const placedIds = new Set(Object.values(assignments).flat().map(String));
+    const updates = DEPTH_ROWS.flatMap((row) => {
+      // Players who drop out of a row's slots go behind it, so a former leader never keeps order 1.
+      const displaced = players
+        .filter((p) => p?.depthChart?.rowKey === row.key && !placedIds.has(String(p.id)) && isPlayerEligibleForDepthRow(p, row))
+        .sort((a, b) => (b.ovr ?? 0) - (a.ovr ?? 0))
+        .map((p) => p.id);
+      return [...(assignments[row.key] ?? []), ...displaced].map((playerId, index) => ({
+        playerId,
+        rowKey: row.key,
+        newOrder: index + 1,
+      }));
+    });
 
     if (updates.length === 0) return;
 
@@ -2734,10 +2790,11 @@ export default function Roster({ league, actions, onPlayerSelect, onNavigate = n
       await fetchRoster();
     }
 
-    if (readiness.safeToMarkLineupChecked) {
+    // Judge the lineup just built, not the saved one the screen opened with.
+    if (deriveRosterReadinessModel({ league, team, roster: players, assignments }).safeToMarkLineupChecked) {
       markWeeklyPrepStep(league, 'lineupChecked', true);
     }
-  }, [actions, fetchRoster, league, readiness.assignments, readiness.safeToMarkLineupChecked]);
+  }, [actions, fetchRoster, league, team, players]);
 
   // ── Early-return guard (no hooks beyond this point) ──────────────────────────
   if (teamId == null) {
@@ -2758,10 +2815,12 @@ export default function Roster({ league, actions, onPlayerSelect, onNavigate = n
   const capUsed = capSnapshot.capUsed;
   const capTotal = capSnapshot.capTotal;
   const capRoom = capSnapshot.capRoom;
-  const unassignedDepthCount = players.filter((p) => !p?.depthChart?.rowKey).length;
+  const unassignedDepthCount = countUnsetDepth(players);
   const expiringCount = players.filter((p) => getContractYearsLeft(p) <= 1).length;
   const injuredCount = players.filter((p) => isInjuredPlayer(p)).length;
-  const starterCount = players.filter((p) => isStarterPlayer(p)).length;
+  const depthLeads = players.filter((p) => isStarterPlayer(p));
+  const starterCount = depthLeads.length;
+  const healthyLeadCount = depthLeads.filter((p) => !isInjuredPlayer(p)).length;
   const depthCount = Math.max(0, players.length - starterCount);
   const youngDevCount = players.filter((p) => Number(p?.age ?? 40) <= 24 && Number(p?.ovr ?? 0) >= 65).length;
 
@@ -2796,7 +2855,7 @@ export default function Roster({ league, actions, onPlayerSelect, onNavigate = n
           { label: 'Transactions', onClick: () => onNavigate?.('Transactions') },
         ]}
         quickContext={[
-          { label: `${starterCount} starters`, tone: 'team' },
+          { label: `${starterCount} depth leads`, tone: 'team' },
           { label: `${depthCount} depth pieces`, tone: 'league' },
           { label: `${expiringCount} expiring`, tone: expiringCount >= 8 ? 'warning' : 'league' },
           { label: `${injuredCount} injured`, tone: injuredCount > 0 ? 'warning' : 'ok' },
@@ -2807,7 +2866,7 @@ export default function Roster({ league, actions, onPlayerSelect, onNavigate = n
       <TeamCapSummaryStrip
         capSnapshot={capSnapshot}
         rosterCount={players.length}
-        starterHealth={`${Math.max(0, starterCount - injuredCount)}/${starterCount || 0} available`}
+        starterHealth={`${healthyLeadCount}/${starterCount} depth leads healthy`}
         expiringCount={expiringCount}
       />
       {teamBuilder ? (
@@ -2979,13 +3038,13 @@ export default function Roster({ league, actions, onPlayerSelect, onNavigate = n
             {teamIntel.upsideGroups[0] ? <span>Upside: {teamIntel.upsideGroups[0]}</span> : null}
           </div>
           {teamIntel.warnings.length > 0 && (
-            <div style={{ fontSize: "var(--text-xs)", color: "var(--warning)" }}>
+            <div style={{ fontSize: "var(--text-xs)", color: readableAccent("var(--warning)") }}>
               {teamIntel.warnings.slice(0, 2).join(" · ")}
             </div>
           )}
           <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-            <Button variant="outline" size="sm" onClick={() => { setViewMode("table"); setInitialFilter("STARTERS"); }}>Starter tier {starterCount}</Button>
-            <Button variant="outline" size="sm" onClick={() => { setViewMode("table"); setInitialFilter("DEPTH"); }}>Primary backups {depthCount}</Button>
+            <Button variant="outline" size="sm" onClick={() => { setViewMode("table"); setInitialFilter("STARTERS"); }}>Starter tier: {starterCount} depth leads</Button>
+            <Button variant="outline" size="sm" onClick={() => { setViewMode("table"); setInitialFilter("DEPTH"); }}>Other depth {depthCount}</Button>
             <Button variant="outline" size="sm" onClick={() => { setViewMode("table"); setInitialFilter("DEVELOPMENT"); }}>Fringe + development {youngDevCount}</Button>
             <Button variant="outline" size="sm" onClick={() => { setViewMode("table"); setInitialFilter("EXPIRING"); }}>Expiring {expiringCount}</Button>
             <Button variant="outline" size="sm" onClick={() => { setViewMode("table"); setInitialFilter("INJURED"); }}>Injured {injuredCount}</Button>
@@ -2994,7 +3053,7 @@ export default function Roster({ league, actions, onPlayerSelect, onNavigate = n
             </Badge>
           </div>
           {unassignedDepthCount > 0 && (
-            <div style={{ fontSize: "var(--text-xs)", color: "var(--warning)" }}>
+            <div style={{ fontSize: "var(--text-xs)", color: readableAccent("var(--warning)") }}>
               Depth chart still needs setup. Open Depth view to assign required starters before advancing.
             </div>
           )}

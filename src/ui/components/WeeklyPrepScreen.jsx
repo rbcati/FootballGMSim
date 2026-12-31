@@ -8,7 +8,12 @@ import {
   saveStoredGamePlan,
   recommendGamePlanPreset,
 } from '../utils/weeklyPrep.js';
-import { deriveGamePlanMultipliers, getGamePlanSynergySummary } from '../../core/sim/gamePlanMultipliers.ts';
+import {
+  CONSERVATIVE_AGGRESSION_MAX,
+  QUICK_PASS_DEPTH_MAX,
+  deriveGamePlanMultipliers,
+  getGamePlanSynergySummary,
+} from '../../core/sim/gamePlanMultipliers.ts';
 import { buildWeeklyPrepScreenModel } from '../utils/weeklyPrepScreenModel.js';
 import { buildWeeklyIntelligence } from '../utils/weeklyIntelligence.js';
 import { evaluateWeeklyContext } from '../utils/weeklyContext.js';
@@ -52,21 +57,10 @@ function runPassLabel(v) {
   return 'Pass heavy';
 }
 
-function aggressionLabel(v) {
-  if (v <= 30) return 'Very conservative';
-  if (v <= 45) return 'Conservative';
-  if (v <= 55) return 'Balanced';
-  if (v <= 65) return 'Aggressive';
-  return 'Very aggressive';
-}
-
-function depthLabel(v) {
-  if (v <= 30) return 'Short / quick';
-  if (v <= 45) return 'Short lean';
-  if (v <= 55) return 'Balanced';
-  if (v <= 65) return 'Deep lean';
-  return 'Deep / explosive';
-}
+// Only the low end of these two sliders does anything in games, so everything
+// above the threshold reads Neutral, as on the Game Plan screen.
+const aggressionLabel = (v) => (v <= CONSERVATIVE_AGGRESSION_MAX ? 'Conservative' : 'Neutral');
+const depthLabel = (v) => (v <= QUICK_PASS_DEPTH_MAX ? 'Quick' : 'Neutral');
 
 function matchupMismatchWarning(plan, insights) {
   const { runPassBalance, deepShortBalance, aggressionLevel } = plan;
@@ -86,7 +80,7 @@ function matchupMismatchWarning(plan, insights) {
     return 'Elite pass rush detected — slower-developing routes risk sacks and turnovers.';
   }
   if (insights.explosiveOpponentOffense && !conservativeTempo) {
-    return 'Opponent offense is explosive — an aggressive tempo may fuel a shootout.';
+    return 'Opponent offense is explosive — a neutral tempo gives no help slowing the game down.';
   }
   if (insights.balancedMatchup && extremePlan) {
     return 'No scouting edge supports an extreme plan in a balanced matchup.';
@@ -96,7 +90,7 @@ function matchupMismatchWarning(plan, insights) {
 
 // GamePlanControlCenter receives plan and liveSummary from WeeklyPrepScreen (single source of truth).
 // onPlanChange notifies parent of slider/preset updates; parent owns persistence and recomputation.
-function GamePlanControlCenter({ prep, league, plan, liveSummary, onPlanChange, onPlanReviewed }) {
+function GamePlanControlCenter({ prep, league, plan, liveSummary, onPlanChange, onPlanReviewed, onOpenGamePlan }) {
   const insights = prep?.insights ?? {};
   const recommendedKey = recommendGamePlanPreset({ prep });
 
@@ -125,6 +119,12 @@ function GamePlanControlCenter({ prep, league, plan, liveSummary, onPlanChange, 
 
   return (
     <SectionCard title="Game Plan Control Center">
+      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 'var(--space-2)', marginBottom: 'var(--space-3)' }} data-testid="weekly-prep-draft-note">
+        <span className="weekly-prep-caption" style={{ flex: '1 1 220px' }}>
+          These sliders are a planning draft. Save them on the Game Plan screen to use them in games.
+        </span>
+        {onOpenGamePlan ? <Button size="sm" variant="outline" onClick={onOpenGamePlan}>Open Game Plan</Button> : null}
+      </div>
       {matchupNote && (
         <p className="weekly-prep-caption" style={{ marginBottom: 'var(--space-3)' }}>
           Matchup key: {matchupNote}
@@ -170,7 +170,7 @@ function GamePlanControlCenter({ prep, league, plan, liveSummary, onPlanChange, 
 
         <div>
           <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 'var(--space-1)' }}>
-            <span className="weekly-prep-intel-head">Conservative ↔ Aggressive</span>
+            <span className="weekly-prep-intel-head">Conservative ↔ Neutral</span>
             <TonePill tone="info" label={aggressionLabel(plan.aggressionLevel)} />
           </div>
           <input
@@ -185,13 +185,13 @@ function GamePlanControlCenter({ prep, league, plan, liveSummary, onPlanChange, 
           />
           <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 'var(--text-xs)', color: 'var(--text-muted)' }}>
             <span>Conservative</span>
-            <span>Aggressive</span>
+            <span>Neutral</span>
           </div>
         </div>
 
         <div>
           <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 'var(--space-1)' }}>
-            <span className="weekly-prep-intel-head">Quick/Short ↔ Deep/Explosive</span>
+            <span className="weekly-prep-intel-head">Quick ↔ Neutral</span>
             <TonePill tone="info" label={depthLabel(plan.deepShortBalance)} />
           </div>
           <input
@@ -205,8 +205,8 @@ function GamePlanControlCenter({ prep, league, plan, liveSummary, onPlanChange, 
             data-testid="slider-deepShortBalance"
           />
           <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 'var(--text-xs)', color: 'var(--text-muted)' }}>
-            <span>Short</span>
-            <span>Deep</span>
+            <span>Quick</span>
+            <span>Neutral</span>
           </div>
         </div>
       </div>
@@ -423,6 +423,7 @@ export default function WeeklyPrepScreen({ league, onNavigate, onOpenBoxScore })
         liveSummary={liveSummary}
         onPlanChange={handlePlanChange}
         onPlanReviewed={() => setLocalPlanReviewed(true)}
+        onOpenGamePlan={onNavigate ? () => onNavigate('Game Plan') : null}
       />
 
       <SectionCard title="Matchup Intel Details" subtitle="Strengths, weaknesses, and pressure points.">

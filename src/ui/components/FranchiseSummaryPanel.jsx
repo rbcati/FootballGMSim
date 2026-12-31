@@ -1,11 +1,24 @@
 import React, { useMemo } from "react";
 import { deriveTeamCapSnapshot, formatMoneyM, formatPercent } from "../utils/numberFormatting.js";
 import { deriveFranchisePressure } from "../utils/pressureModel.js";
+import { formatPhase } from "../utils/displayLabels.js";
 import { deriveExpiringContractCount, deriveNextDraftPickCount } from "../utils/franchiseSummaryCounters.js";
 
 function safeNumber(value, fallback = 0) {
   const n = Number(value);
   return Number.isFinite(n) ? n : fallback;
+}
+
+/** A unit rating of 0 means the worker has not rated the unit yet, not a real 0. */
+function ratingLabel(value) {
+  const rating = safeNumber(value);
+  return rating > 0 ? String(rating) : "—";
+}
+
+/** Prefer the hydrated roster over the summary count; "—" when neither is known. */
+function rosterSpotCount(team) {
+  if (Array.isArray(team?.roster)) return team.roster.length;
+  return team?.rosterCount == null ? "—" : safeNumber(team.rosterCount, "—");
 }
 
 function conferenceRank(league, userTeam) {
@@ -63,7 +76,7 @@ export default function FranchiseSummaryPanel({ league, compact = false, classNa
         <div className="franchise-summary-grid primary">
           <Tile label="Record" value={record} />
           <Tile label="Conf / Playoff line" value={`#${rank?.confRank ?? "—"} conf · line ${rank?.playoffLineRecord ?? "—"}`} />
-          <Tile label="Team OVR" value={`${safeNumber(userTeam.ovr, "—")} (O ${safeNumber(userTeam.offOvr ?? userTeam.ovr)} / D ${safeNumber(userTeam.defOvr ?? userTeam.ovr)})`} />
+          <Tile label="Team OVR" value={`${safeNumber(userTeam.ovr, "—")} (O ${ratingLabel(userTeam.offOvr)} / D ${ratingLabel(userTeam.defOvr)})`} testId="franchise-summary-team-ovr" />
           <Tile label="Cap Room" value={formatMoneyM(cap.capRoom)} testId="franchise-summary-cap-room" />
           <Tile label="Owner / Fans / Media" value={`${formatPercent(league.ownerApproval ?? league.ownerMood, "—", { digits: 0 })} · ${pressure?.fans?.state ?? "Steady"} · ${pressure?.media?.state ?? "Neutral"}`} />
         </div>
@@ -75,14 +88,14 @@ export default function FranchiseSummaryPanel({ league, compact = false, classNa
           <Tile label="Payroll" value={formatMoneyM(cap.capUsed)} quiet testId="franchise-summary-payroll" />
           <Tile label="Dead Money" value={formatMoneyM(cap.deadCap)} quiet testId="franchise-summary-dead-money" />
           <Tile label="Expiring" value={expiring.isAvailable ? String(expiring.count) : "—"} quiet testId="franchise-summary-expiring" />
-          <Tile label="Roster Spots" value={`${safeNumber(userTeam.rosterCount, userTeam.roster?.length ?? 0)}/53`} quiet />
+          <Tile label="Roster Spots" value={`${rosterSpotCount(userTeam)}/53`} quiet testId="franchise-summary-roster-spots" />
           <Tile label="Next Draft Picks" value={nextDraftPicks.isAvailable ? String(nextDraftPicks.count) : "—"} quiet testId="franchise-summary-next-draft-picks" />
           <Tile label="Last 5" value={recent.length ? recent.join(" · ") : "No recent form"} quiet />
         </div>
       </div>
 
       <div className="franchise-summary-metadata">
-        <span>Phase: {league.phase ?? "regular"}</span>
+        <span data-testid="franchise-summary-phase">Phase: {formatPhase(league.phase, "Regular Season")}</span>
         <span>Owner state: {pressure?.owner?.state ?? "Stable"}</span>
       </div>
     </section>

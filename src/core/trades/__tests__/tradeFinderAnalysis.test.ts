@@ -70,6 +70,22 @@ describe('tradeFinderAnalysis v2 hardening', () => {
     const playerSalary = withPick.outgoingAssets.filter((a:any)=>a.assetType==='player').reduce((s:number,a:any)=>s+Number(a.salary||0),0);
     expect(withPick.outgoingSalary).toBe(playerSalary);
   });
+  it('cap label reads neutral when the amount would print as $0.0M, without changing capImpact', () => {
+    // Every chip earns 6; the target salary sets the impact.
+    const ideaFor = (targetSalary:number) => {
+      const base = makeBase();
+      base.leaguePlayers = [...base.userRoster, makePlayer(101,2,'WR',89,{contract:{baseAnnual:targetSalary,yearsRemaining:3}})];
+      const found:any = buildTradeFinderAnalysis(base).tradeIdeas.find((i:any)=>i.targetPlayerId===101 && i.packageType==='one_for_one');
+      return { label: found.capImpactLabel, impact: found.capImpact };
+    };
+    expect(ideaFor(6)).toEqual({ label: 'cap neutral', impact: 0 });
+    const cost = ideaFor(6.03);
+    expect(cost.label).toBe('cap neutral');
+    expect(cost.impact).toBeCloseTo(0.03, 6);
+    expect(ideaFor(5.97).label).toBe('cap neutral');
+    expect(ideaFor(6.06).label).toBe('cap cost $0.1M');
+    expect(ideaFor(4).label).toBe('cap relief +$2.0M');
+  });
   it('unknown incoming salary yields cap impact unknown', () => {
     const base = makeBase();
     base.leaguePlayers.push(makePlayer(106,2,'WR',90,{contract:{}}));

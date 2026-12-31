@@ -204,6 +204,45 @@ describe('FranchiseSummaryPanel cap tiles', () => {
   });
 });
 
+describe('FranchiseSummaryPanel phase, ratings and roster spots', () => {
+  afterEach(cleanup);
+  const text = (id) => screen.getByTestId(`franchise-summary-${id}`).textContent;
+  const show = (team = {}, over = {}) => {
+    cleanup();
+    const league = { ...hydratedLeague(), ...over };
+    league.teams[0] = { ...league.teams[0], ovr: 76, ...team };
+    render(<FranchiseSummaryPanel league={league} />);
+  };
+
+  it('names the phase instead of showing the raw token', () => {
+    show();
+    expect(text('phase')).toBe('Phase: Regular Season');
+    show({}, { phase: 'offseason_resign' });
+    expect(text('phase')).toBe('Phase: Re-Signing');
+    show({}, { phase: undefined });
+    expect(text('phase')).toBe('Phase: Regular Season');
+  });
+
+  it('shows "—" for unit ratings the worker has not set, and real ones as they are', () => {
+    show({ offOvr: 0, defOvr: 0 });
+    expect(text('team-ovr')).toBe('76 (O — / D —)');
+    show();
+    expect(text('team-ovr')).toBe('76 (O — / D —)');
+    show({ offOvr: 80, defOvr: 83 });
+    expect(text('team-ovr')).toBe('76 (O 80 / D 83)');
+  });
+
+  it('counts roster spots from the roster, then the summary count, else "—"', () => {
+    const roster = userRoster();
+    show({ roster, rosterCount: 0 });
+    expect(text('roster-spots')).toBe(`${roster.length}/53`);
+    show({ roster: undefined, rosterCount: 51 });
+    expect(text('roster-spots')).toBe('51/53');
+    show({ roster: undefined, rosterCount: undefined });
+    expect(text('roster-spots')).toBe('—/53');
+  });
+});
+
 describe('NEXT DRAFT PICKS after a BUF → ARI pick trade (upcoming draft = league.year)', () => {
   afterEach(cleanup);
 

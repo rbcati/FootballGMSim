@@ -1,5 +1,6 @@
 import { playerAssetValue } from './tradeFinder.js';
 import { normalizeManagement } from './playerManagement.js';
+import { formatDirection } from './displayLabels.js';
 
 export function buildAskOfferOutcome({ partnerTeam, partnerIntel = {}, outgoingValue = 0 }) {
   if (!partnerTeam) {
@@ -41,16 +42,17 @@ export function buildAskOfferOutcome({ partnerTeam, partnerIntel = {}, outgoingV
   }
 
   const delta = Math.round(Math.abs(playerAssetValue(candidate, { direction: 'balanced' }) - outgoingValue));
+  const capRoom = `$${Number(partnerTeam.capRoom ?? 0).toFixed(1)}M`;
   return {
     status: 'ok',
     incomingPlayerIds: [candidate.id],
-    helperReason: `${partnerTeam.abbr} offers ${candidate.name}. Fit: ${direction} direction, value parity target ${Math.round(outgoingValue)}, need focus ${needNow ?? 'best-value role'}, cap lane ${Number(partnerTeam.capRoom ?? 0).toFixed(1)}M.`,
+    helperReason: `${partnerTeam.abbr} offers ${candidate.name}. Team direction: ${formatDirection(direction)}. Top need: ${needNow ?? 'best value'}. Your package value: ${Math.round(outgoingValue)}. Cap room: ${capRoom}.`,
     reasons: [
-      `Need: ${needNow ?? 'best-value role'}`,
-      `Direction: ${direction}`,
-      `Cap room: $${Number(partnerTeam.capRoom ?? 0).toFixed(1)}M`,
+      `Need: ${needNow ?? 'best value'}`,
+      `Direction: ${formatDirection(direction)}`,
+      `Cap room: ${capRoom}`,
       `Timeline: ${(partnerIntel?.timeline?.window ?? 'current cycle').replaceAll('_', ' ')}`,
-      `Package match delta: ${delta}`,
+      `Value gap: ${delta}`,
     ],
     context: { needNow, direction, candidateId: candidate.id },
   };

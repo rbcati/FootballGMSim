@@ -195,7 +195,9 @@ function calculatePackageCapImpact({ target, outgoingAssets, cap }) {
   const outgoingSalary = outgoingKnown ? outgoingPlayerAssets.reduce((sum, a) => sum + num(a.salary, 0), 0) : null;
   if (!Number.isFinite(incomingSalary) || outgoingSalary == null) return { incomingSalary, outgoingSalary, capImpact: null, capImpactLabel: 'cap impact unknown', projectedCapRoomAfterTrade: null, projectedCapLabel: null };
   const capImpact = incomingSalary - outgoingSalary;
-  const capImpactLabel = capImpact > 0 ? `cap cost $${capImpact.toFixed(1)}M` : capImpact < 0 ? `cap relief +$${Math.abs(capImpact).toFixed(1)}M` : 'cap neutral';
+  // Label only: an impact that would print as $0.0M reads as neutral.
+  const capImpactText = Math.abs(capImpact).toFixed(1);
+  const capImpactLabel = Number(capImpactText) === 0 ? 'cap neutral' : capImpact > 0 ? `cap cost $${capImpactText}M` : `cap relief +$${capImpactText}M`;
   const projectedCapRoomAfterTrade = Number.isFinite(Number(cap?.capRoom)) ? Number(cap.capRoom) - capImpact : null;
   const projectedCapLabel = projectedCapRoomAfterTrade == null ? null : `projected cap room $${projectedCapRoomAfterTrade.toFixed(1)}M`;
   return { incomingSalary, outgoingSalary, capImpact, capImpactLabel, projectedCapRoomAfterTrade, projectedCapLabel };
