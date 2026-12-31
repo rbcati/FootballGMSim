@@ -39,15 +39,15 @@ export function buildGamePlanImpact({ league, team, nextGame, prep }) {
   if (!team || !opponent) {
     return {
       heading: 'Game Plan Impact',
-      summary: 'No matchup lock yet. Keep the roster and plan board ready before advancing.',
-      pressurePoint: 'Matchup awaiting opponent assignment.',
+      summary: 'No upcoming game on your schedule.',
+      pressurePoint: 'No opponent to prepare for.',
       riskLevel: 'medium',
       confidenceLevel: 'low',
       recommendedAdjustments: [
         {
           id: 'impact-fallback-plan',
           title: 'Attack Plan',
-          explanation: 'No opponent data yet. Confirm your base game plan and avoid empty prep steps.',
+          explanation: 'There is no opponent to plan for right now. You can still set your schemes and play-calling.',
           riskLevel: 'medium',
           confidenceLevel: 'low',
           targetRoute: 'Game Plan',
@@ -57,7 +57,7 @@ export function buildGamePlanImpact({ league, team, nextGame, prep }) {
         {
           id: 'impact-fallback-lineup',
           title: 'Lineup Risk',
-          explanation: 'Lock starters and depth assignments now so sim penalties do not surprise you.',
+          explanation: 'Check your starters and depth chart before your next game.',
           riskLevel: 'medium',
           confidenceLevel: 'medium',
           targetRoute: 'Team:Roster / Depth',

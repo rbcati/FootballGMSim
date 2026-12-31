@@ -25,6 +25,7 @@ describe('buildGamePlanScreenModel', () => {
     const model = buildGamePlanScreenModel({ league: { week: 2, teams: [{ id: 5 }], userTeamId: 5, schedule: { weeks: [] } } });
     expect(model.hasOpponent).toBe(false);
     expect(model.matchupHeadline).toBe('No opponent locked yet');
+    expect(model.impactSummary).toBe('No upcoming game on your schedule.');
     expect(model.tacticalBrief[0].title).toBe('Attack Plan');
     expect(model.strategySummary.offSchemeId).toBe('WEST_COAST');
   });
@@ -44,11 +45,11 @@ const wildCardFinal = { weeks: [{ week: 19, games: [{ id: 'wc', home: 2, away: 3
 
 describe('buildGamePlanScreenModel in the playoffs', () => {
   it.each([
-    ['missed', playoffLeague(4), 'Missed the playoffs'],
-    ['eliminated', playoffLeague(3, { schedule: wildCardFinal }), 'Eliminated'],
-    ['bye', playoffLeague(1), 'First-round bye'],
-  ])('%s shows its status and hides the opponent', (_status, league, headline) => {
-    expect(buildGamePlanScreenModel({ league })).toMatchObject({ matchupHeadline: headline, hideOpponent: true, hasOpponent: false });
+    ['missed', playoffLeague(4), 'Missed the playoffs', 'Your team missed the playoffs, so there is no game to plan for.'],
+    ['eliminated', playoffLeague(3, { schedule: wildCardFinal }), 'Eliminated', 'Your team is out of the playoffs, so there is no game to plan for.'],
+    ['bye', playoffLeague(1), 'First-round bye', 'Your team has a first-round bye, so there is no game to plan for this week.'],
+  ])('%s shows its status and hides the opponent', (_status, league, headline, impactSummary) => {
+    expect(buildGamePlanScreenModel({ league })).toMatchObject({ matchupHeadline: headline, impactSummary, hideOpponent: true, hasOpponent: false });
   });
 
   it('keeps the matchup when active and the old fallback when the status is unknown', () => {
