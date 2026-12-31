@@ -1,7 +1,6 @@
 import React, { useMemo, useRef } from 'react';
 import BoxScorePanel from './BoxScorePanel.jsx';
 import { EmptyState, ScreenHeader } from './ScreenSystem.jsx';
-import { buildWeeklyDecisionImpact } from '../utils/weeklyDecisionImpact.js';
 import { buildGameBookPresentation, unwrapBoxScoreResponse } from '../utils/boxScoreViewModel.js';
 import useStableRouteRequest from '../hooks/useStableRouteRequest.js';
 import { resolveCanonicalCompletedGame } from '../utils/canonicalCompletedGame.js';
@@ -16,19 +15,6 @@ function findScheduleGame(league, gameId) {
     }
   }
   return null;
-}
-
-export function classifyPreparationBullet(bullet) {
-  if (typeof bullet !== 'string' || !bullet.trim()) return null;
-  const text = bullet.trim();
-  const knownShapes = [
-    { key: 'game-plan', label: 'Game plan', pattern: /^(Game plan was saved before kickoff|No saved game-plan snapshot was found)/i },
-    { key: 'practice', label: 'Practice', pattern: /^(Practice effects were logged|A prior practice plan exists|No weekly practice log was matched)/i },
-    { key: 'injury-risk', label: 'Injury risk', pattern: /^(Injury\/availability risk was active|No pregame injury-risk marker was found)/i },
-  ];
-  const match = knownShapes.find(({ pattern }) => pattern.test(text));
-  if (!match) return null;
-  return { ...match, text, unavailable: text.startsWith('No ') };
 }
 
 // Compact route-owned return chrome. Matchup identity stays in the canonical
@@ -74,11 +60,6 @@ export default function GameDetailScreen({ gameId, league, actions, onBack, onPl
     try { return getLocalArchivedGame(gameId); } catch { return null; }
   }, [gameId]);
   const canonicalGame = resolveCanonicalCompletedGame({ league, gameId, scheduleGame, archivedGame, localArchivedGame });
-  const userTeam = (league?.teams ?? []).find((team) => Number(team?.id) === Number(league?.userTeamId));
-  const prepContext = buildWeeklyDecisionImpact({ league, userTeam, lastGame: scheduleGame });
-  const preparationBullets = (prepContext?.preparationBullets ?? []).filter((bullet) => typeof bullet === 'string' && bullet.trim());
-  const categorizedPreparation = preparationBullets.map(classifyPreparationBullet).filter(Boolean);
-  const genericPreparation = preparationBullets.filter((bullet) => !classifyPreparationBullet(bullet));
   const detailVm = useMemo(
     () => buildGameBookPresentation({
       league,
@@ -198,22 +179,11 @@ export default function GameDetailScreen({ gameId, league, actions, onBack, onPl
         backLabel={backLabel}
         summarySupplement={(
           <>
-            <section className="game-book-preparation" data-testid="game-book-decision-summary" aria-labelledby="game-book-preparation-heading">
-              <h3 id="game-book-preparation-heading">Preparation Context</h3>
-              <p className="game-book-preparation__note">Pregame context captured before kickoff. This does not assign direct causality.</p>
-              <dl className="game-book-prep-context" aria-label="Preparation context">
-                {categorizedPreparation.map((item) => (
-                  <div key={item.key} className="game-book-prep-context__row">
-                    <dt>{item.label}</dt>
-                    <dd title={item.unavailable ? item.text : undefined}>{item.unavailable ? 'Not recorded' : item.text}</dd>
-                    {item.unavailable ? <span className="sr-only">{item.text}</span> : null}
-                  </div>
-                ))}
-              </dl>
-              {genericPreparation.map((bullet, idx) => (
-                <p key={`prep-context-generic-${idx}`} data-testid="game-book-prep-context-generic" className="app-hq-intel-item tone-info">{bullet}</p>
-              ))}
-              {!preparationBullets.length ? <p className="app-hq-intel-item tone-info">No pregame preparation markers were found for this game.</p> : null}
+            {/* Plan, practice and injury status are not stored with a game, so
+                none of them can be reported here as pregame facts. */}
+            <section className="game-book-preparation" data-testid="game-book-decision-summary" aria-labelledby="game-book-next-steps-heading">
+              <h3 id="game-book-next-steps-heading">Next Steps</h3>
+              <p className="game-book-preparation__note">Use this box score to see what worked, then adjust your plan for the next game.</p>
             </section>
             {onNavigate ? (
               <div className="game-book-summary-action">

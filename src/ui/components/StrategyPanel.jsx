@@ -1,10 +1,10 @@
 /**
- * StrategyPanel.jsx — Weekly Game Plan + Scheme Selector
+ * StrategyPanel.jsx — Team Scheme Selector
  *
- * Adds Offensive & Defensive Scheme selectors alongside the existing
- * game plan and risk profile cards.  Scheme selection is persisted via
+ * Offensive & Defensive Scheme selectors.  Scheme selection is persisted via
  * the UPDATE_STRATEGY worker message and drives the Scheme Fit
- * calculations in scheme-core.js.
+ * calculations in scheme-core.js.  Weekly play-calling lives on the
+ * Game Plan tab.
  *
  * Pure CSS — no Tailwind.  48px touch targets for mobile (v2: bumped from 44px).
  * v2: Scheme changes auto-save immediately on selection — no lag, no extra tap.
@@ -15,77 +15,10 @@
 
 import React, { useState, useEffect, useCallback, useRef } from "react";
 import {
-  OFFENSIVE_PLANS,
-  DEFENSIVE_PLANS,
-  RISK_PROFILES,
-} from "../../core/strategy.js";
-import {
   resolveOffensiveScheme, resolveDefensiveScheme,
   OFFENSIVE_SCHEMES,
   DEFENSIVE_SCHEMES,
 } from "../../core/scheme-core.js";
-
-function StrategyCard({ title, options, selectedId, onChange, description }) {
-  return (
-    <div className="card" style={{ padding: "var(--space-4)" }}>
-      <h3
-        style={{
-          fontSize: "var(--text-sm)",
-          color: "var(--text-muted)",
-          textTransform: "uppercase",
-          letterSpacing: "0.5px",
-          marginBottom: "var(--space-3)",
-        }}
-      >
-        {title}
-      </h3>
-      <select
-        value={selectedId || "BALANCED"}
-        onChange={(e) => onChange(e.target.value)}
-        style={{
-          width: "100%",
-          padding: "var(--space-2)",
-          borderRadius: "var(--radius-sm)",
-          border: "1px solid var(--hairline)",
-          background: "var(--surface)",
-          color: "var(--text)",
-          fontSize: "var(--text-base)",
-          marginBottom: "var(--space-2)",
-          minHeight: 44,
-          touchAction: "manipulation",
-        }}
-      >
-        {Object.values(options).map((opt) => (
-          <option key={opt.id} value={opt.id}>
-            {opt.name}
-          </option>
-        ))}
-      </select>
-      <div
-        style={{
-          fontSize: "var(--text-xs)",
-          color: "var(--text-subtle)",
-          lineHeight: 1.4,
-        }}
-      >
-        {options[selectedId]?.description || description}
-      </div>
-      {options[selectedId] && (
-        <div
-          style={{ marginTop: "var(--space-2)", fontSize: "var(--text-xs)" }}
-        >
-          <span style={{ color: "var(--success)" }}>
-            {options[selectedId].bonus}
-          </span>
-          {options[selectedId].bonus !== "None" && <br />}
-          <span style={{ color: "var(--danger)" }}>
-            {options[selectedId].penalty}
-          </span>
-        </div>
-      )}
-    </div>
-  );
-}
 
 function SchemeCard({ title, schemes, selectedId, onChange }) {
   const schemeArr = Object.values(schemes);
@@ -150,103 +83,38 @@ function SchemeCard({ title, schemes, selectedId, onChange }) {
   );
 }
 
-function StarSelector({ roster, selectedId, onChange }) {
-  // Filter for offensive skill positions
-  const candidates = roster
-    .filter((p) => ["QB", "RB", "WR", "TE"].includes(p.pos))
-    .sort((a, b) => b.ovr - a.ovr);
-
-  return (
-    <div className="card" style={{ padding: "var(--space-4)" }}>
-      <h3
-        style={{
-          fontSize: "var(--text-sm)",
-          color: "var(--text-muted)",
-          textTransform: "uppercase",
-          letterSpacing: "0.5px",
-          marginBottom: "var(--space-3)",
-        }}
-      >
-        Offensive Focal Point
-      </h3>
-      <select
-        value={selectedId || ""}
-        onChange={(e) => onChange(e.target.value || null)}
-        style={{
-          width: "100%",
-          padding: "var(--space-2)",
-          borderRadius: "var(--radius-sm)",
-          border: "1px solid var(--hairline)",
-          background: "var(--surface)",
-          color: "var(--text)",
-          fontSize: "var(--text-base)",
-          marginBottom: "var(--space-2)",
-          minHeight: 44,
-          touchAction: "manipulation",
-        }}
-      >
-        <option value="">No specific focus</option>
-        {candidates.map((p) => (
-          <option key={p.id} value={p.id}>
-            {p.pos} {p.name} ({p.ovr})
-          </option>
-        ))}
-      </select>
-      <div style={{ fontSize: "var(--text-xs)", color: "var(--text-subtle)" }}>
-        Selected player receives +25% target share priority.
-      </div>
-    </div>
-  );
+// Strategy is a sibling of Game Plan in the dashboard's sub-tab row, which is
+// always on screen here, so the link activates that tab.
+function openGamePlanTab() {
+  document.querySelector('[data-testid="section-tab-game-plan"]')?.click();
 }
 
 export default function StrategyPanel({ league, actions }) {
   const userTeam = league.teams.find((t) => t.id === league.userTeamId);
   const strategies = userTeam?.strategies || {};
-  const [offPlan, setOffPlan] = useState(strategies.offPlanId || "BALANCED");
-  const [defPlan, setDefPlan] = useState(strategies.defPlanId || "BALANCED");
-  const [risk, setRisk] = useState(strategies.riskId || "BALANCED");
-  const [star, setStar] = useState(strategies.starTargetId || null);
-  const [roster, setRoster] = useState([]);
 
   // Hydration/label normalization must never persist a tactical change.
   const localChange = useRef(false);
   const edit = (setter) => (value) => { localChange.current = true; setter(value); };
 
-  // Scheme selections (new)
   const [offScheme, setOffScheme] = useState(strategies.offSchemeId || "WEST_COAST");
   const [defScheme, setDefScheme] = useState(strategies.defSchemeId || "COVER_2");
 
-  // Fetch roster for star selector
-  useEffect(() => {
-    if (userTeam) {
-      actions.getRoster(userTeam.id).then((resp) => {
-        if (resp.payload?.players) setRoster(resp.payload.players);
-      });
-    }
-  }, [userTeam?.id, actions]);
-
   // Sync local state if remote changes (e.g. initial load)
   useEffect(() => {
-    if (strategies.offPlanId) setOffPlan(strategies.offPlanId);
-    if (strategies.defPlanId) setDefPlan(strategies.defPlanId);
-    if (strategies.riskId) setRisk(strategies.riskId);
-    if (strategies.starTargetId !== undefined) setStar(strategies.starTargetId);
     if (strategies.offSchemeId) setOffScheme(strategies.offSchemeId);
     if (strategies.defSchemeId) setDefScheme(strategies.defSchemeId);
   }, [strategies]);
 
-  // v2: Auto-save strategy immediately so scheme changes feel instant
+  // v2: Auto-save strategy immediately so scheme changes feel instant.
+  // Only schemes are sent; the worker keeps any older plan/risk/star keys as stored.
   const handleSave = useCallback(() => {
     if (typeof actions?.updateStrategy !== 'function') return;
     actions.updateStrategy({
-      offPlanId: offPlan,
-      defPlanId: defPlan,
-      riskId: risk,
-      starTargetId: star,
       offSchemeId: offScheme,
       defSchemeId: defScheme,
     });
-  }, [offPlan, defPlan, risk, star, offScheme, defScheme, actions]);
+  }, [offScheme, defScheme, actions]);
 
   // Auto-apply on any strategy change so scheme updates feel live with zero lag
   useEffect(() => {
@@ -254,7 +122,7 @@ export default function StrategyPanel({ league, actions }) {
       localChange.current = false;
       handleSave();
     }
-  }, [offPlan, defPlan, risk, star, offScheme, defScheme]);
+  }, [offScheme, defScheme]);
 
   return (
     <div style={{ maxWidth: 800, margin: "0 auto" }}>
@@ -278,7 +146,7 @@ export default function StrategyPanel({ league, actions }) {
         </button>
       </div>
 
-      {/* ── Scheme Selectors (new) ─────────────────────────── */}
+      {/* ── Scheme Selectors ─────────────────────────── */}
       <h3 style={{
         fontSize: "var(--text-base)",
         color: "var(--text)",
@@ -319,41 +187,28 @@ export default function StrategyPanel({ league, actions }) {
         />
       </div>
 
-      {/* ── Weekly Game Plan ─────────────────────────── */}
-      <h3 style={{
-        fontSize: "var(--text-base)",
-        color: "var(--text)",
-        marginBottom: "var(--space-3)",
-      }}>
-        Weekly Game Plan
-      </h3>
-      <div
-        style={{
-          display: "grid",
-          gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))",
-          gap: "var(--space-4)",
-        }}
+      {/* ── Weekly play-calling pointer ─────────────────────────── */}
+      <section
+        className="card"
+        aria-labelledby="strategy-game-plan-heading"
+        data-testid="strategy-game-plan-callout"
+        style={{ padding: "var(--space-4)" }}
       >
-        <StrategyCard
-          title="Offensive Plan"
-          options={OFFENSIVE_PLANS}
-          selectedId={offPlan}
-          onChange={edit(setOffPlan)}
-        />
-        <StrategyCard
-          title="Defensive Plan"
-          options={DEFENSIVE_PLANS}
-          selectedId={defPlan}
-          onChange={edit(setDefPlan)}
-        />
-        <StrategyCard
-          title="Risk Profile"
-          options={RISK_PROFILES}
-          selectedId={risk}
-          onChange={edit(setRisk)}
-        />
-        <StarSelector roster={roster} selectedId={star} onChange={edit(setStar)} />
-      </div>
+        <h3 id="strategy-game-plan-heading" style={{ margin: "0 0 var(--space-2)", fontSize: "var(--text-base)", color: "var(--text)" }}>
+          Weekly play-calling
+        </h3>
+        <p style={{ margin: "0 0 var(--space-3)", fontSize: "var(--text-sm)", color: "var(--text-muted)", lineHeight: 1.4 }}>
+          Set run / pass balance, aggression, pass depth and blitz rate on the Game Plan tab.
+        </p>
+        <button
+          type="button"
+          className="btn"
+          onClick={openGamePlanTab}
+          style={{ minHeight: 44, touchAction: "manipulation" }}
+        >
+          Open Game Plan
+        </button>
+      </section>
     </div>
   );
 }

@@ -189,7 +189,6 @@ describe('PR K1 Game Plan screen', () => {
     const sent = postMessage.mock.calls.map(([message]) => message).filter(({ type }) => type === toWorker.UPDATE_STRATEGY);
     expect(sent.map(({ payload }) => payload)).toEqual([{
       offSchemeId: 'SMASHMOUTH', defSchemeId: 'COVER_2',
-      offPlanId: 'BALANCED', defPlanId: 'BALANCED', riskId: 'BALANCED',
       gamePlan,
     }]);
   });

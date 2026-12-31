@@ -77,50 +77,33 @@ describe('GameDetailScreen canonical title and prep context', () => {
     expect(html).not.toContain('Completed Game Detail');
   });
 
-  it('renders preparation context strip with non-causal copy when markers are present', () => {
-    const html = renderToString(
-      <GameDetailScreen
-        gameId="2031_w1_1_2"
-        league={{
-          seasonId: '2031',
-          userTeamId: 1,
-          teams: [{
-            id: 1,
-            strategies: { gamePlan: { runPassBalance: 55 } },
-            weeklyDevelopmentFocus: { stamp: '2031:1', positionGroups: ['qb'] },
-            roster: [{ id: 4, injuryWeeksRemaining: 2 }],
-          }],
-          schedule: {
-            weeks: [{ week: 1, games: [{ gameId: '2031_w1_1_2', home: { id: 1, abbr: 'AAA' }, away: { id: 2, abbr: 'BBB' }, homeScore: 20, awayScore: 17, played: true }] }],
-          },
-        }}
-        actions={{ getBoxScore: async () => ({ game: null }) }}
-      />,
-    );
-
-    expect(html).toContain('Preparation Context');
-    expect(html).toContain('does not assign direct causality');
-    expect(html).toContain('Game plan was saved before kickoff');
-  });
-
-  it('compacts distinct unavailable preparation markers without implying zero risk', () => {
-    const html = renderToString(
+  it('makes no pregame plan, practice or injury claim from the current team state', () => {
+    // Every marker the old strip read is present; all of them describe today, not kickoff.
+    const { getByTestId, container } = render(
       <GameDetailScreen
         gameId="2031_w3_1_2"
-        league={{ ...league, gameById: { '2031_w3_1_2': archiveGame } }}
+        league={{
+          ...league,
+          teams: [{
+            ...league.teams[0],
+            strategies: { gamePlan: { runPassBalance: 55 } },
+            weeklyDevelopmentFocus: { stamp: '2031:3', positionGroups: ['qb'] },
+            roster: [{ id: 4, injuryWeeksRemaining: 2 }],
+          }, league.teams[1]],
+          gameById: { '2031_w3_1_2': archiveGame },
+        }}
         actions={{}}
       />,
     );
 
-    expect(html).toContain('game-book-prep-context__row');
-    expect(html).toContain('Game plan');
-    expect(html).toContain('Practice');
-    expect(html).toContain('Injury risk');
-    expect(html.match(/Not recorded/g)).toHaveLength(3);
-    expect(html).toContain('No pregame injury-risk marker was found');
+    const summary = getByTestId('game-book-decision-summary');
+    expect(summary.textContent).toMatch(/Next Steps/);
+    expect(summary.querySelectorAll('dl, dt, dd')).toHaveLength(0);
+    expect(container.textContent).not.toMatch(/Preparation Context|Not recorded|before kickoff|entering the week|No pregame|No weekly practice log/i);
+    cleanup();
   });
 
-  it('renders an archive-only generic fallback without inventing preparation categories', () => {
+  it('keeps the decision summary when nothing about the week is known', () => {
     const html = renderToString(
       <GameDetailScreen
         gameId="2031_w3_1_2"
@@ -129,11 +112,9 @@ describe('GameDetailScreen canonical title and prep context', () => {
       />,
     );
 
-    expect(html).toContain('game-book-prep-context-generic');
-    expect(html).toContain('No completed user game available yet.');
-    expect(html).not.toContain('<dt>Game plan</dt>');
-    expect(html).not.toContain('<dt>Practice</dt>');
-    expect(html).not.toContain('<dt>Injury risk</dt>');
+    expect(html).toContain('data-testid="game-book-decision-summary"');
+    expect(html).not.toContain('No completed user game available yet.');
+    expect(html).not.toContain('Not recorded');
   });
 
   it('shows the recovery surface for an unplayed schedule row instead of a fake 0-0 tie', () => {

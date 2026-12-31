@@ -19,7 +19,8 @@ describe('buildGamePlanImpact', () => {
   it('handles no opponent fallback safely', () => {
     const result = buildGamePlanImpact(buildInput({ nextGame: null }));
     expect(result.recommendedAdjustments.length).toBeGreaterThanOrEqual(2);
-    expect(result.summary).toMatch(/no matchup lock yet/i);
+    expect(result.summary).toBe('No upcoming game on your schedule.');
+    expect(JSON.stringify(result)).not.toMatch(/matchup lock|awaiting|opponent data yet|empty prep steps|sim penalties/i);
   });
 
   it('uses balanced messaging on equal ratings', () => {

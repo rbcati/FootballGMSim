@@ -132,9 +132,6 @@ export default function GamePlanScreen({ league, actions, onNavigate }) {
     actions.updateStrategy({
       offSchemeId: offScheme,
       defSchemeId: defScheme,
-      offPlanId: strategies.offPlanId || "BALANCED",
-      defPlanId: strategies.defPlanId || "BALANCED",
-      riskId: strategies.riskId || "BALANCED",
       gamePlan: plan,
     });
 

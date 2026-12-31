@@ -1310,6 +1310,10 @@ function buildViewState() {
     for (const player of roster) if (player && typeof player === 'object') {
       player.schemeFit = displayFits.get(player.id) ?? 50;
     }
+    // Readout-only: rate the units from the current roster and send just the two
+    // display fields. Never spread this result or store it on the team: sim prep
+    // reads a stored offenseRating/defenseRating before team.ovr.
+    const { offOvr, defOvr } = deriveTeamUnitRatings(t.id, roster);
     return ({
     id:        t.id,
     name:      t.name,
@@ -1334,8 +1338,8 @@ function buildViewState() {
     defenseRating: t.defenseRating ?? t.defRating ?? t.defOvr ?? 0,
     offRating: t.offRating ?? t.offenseRating ?? t.offOvr ?? 0,
     defRating: t.defRating ?? t.defenseRating ?? t.defOvr ?? 0,
-    offOvr: t.offOvr ?? t.offenseRating ?? t.offRating ?? 0,
-    defOvr: t.defOvr ?? t.defenseRating ?? t.defRating ?? 0,
+    offOvr,
+    defOvr,
     strategies: {
       offSchemeId: t?.strategies?.offSchemeId ?? t?.staff?.headCoach?.offScheme ?? null,
       defSchemeId: t?.strategies?.defSchemeId ?? t?.staff?.headCoach?.defScheme ?? null,

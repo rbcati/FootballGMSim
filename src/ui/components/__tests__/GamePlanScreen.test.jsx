@@ -53,6 +53,24 @@ describe('GamePlanScreen', () => {
     expect(getWeeklyPrepProgress(league).planReviewed).toBe(true);
   });
 
+  it.each([
+    ['no stored legacy keys', {}],
+    ['stored legacy keys', { offPlanId: 'AGGRESSIVE_PASSING', defPlanId: 'BLITZ_HEAVY', riskId: 'AGGRESSIVE' }],
+  ])('saves schemes and sliders only, with %s', (_label, legacy) => {
+    const actions = { updateStrategy: vi.fn() };
+    const teams = league.teams.map((team) => (team.id === 1 ? { ...team, strategies: { ...team.strategies, ...legacy } } : team));
+    render(<GamePlanScreen league={{ ...league, teams }} actions={actions} />);
+    fireEvent.click(screen.getByRole('button', { name: /Smashmouth/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Save Game Plan/i }));
+
+    expect(actions.updateStrategy).toHaveBeenCalledTimes(1);
+    expect(actions.updateStrategy).toHaveBeenCalledWith({
+      offSchemeId: 'SMASHMOUTH',
+      defSchemeId: 'COVER_2',
+      gamePlan: { runPassBalance: 50, aggressionLevel: 50, deepShortBalance: 50, blitzFrequency: 30 },
+    });
+  });
+
   it('renders missing opponent fallback safely', () => {
     const noOpp = { ...league, schedule: { weeks: [] } };
     render(<GamePlanScreen league={noOpp} actions={{ updateStrategy: vi.fn() }} />);
@@ -118,6 +136,9 @@ describe('GamePlanScreen in the playoffs', () => {
     render(<GamePlanScreen league={value} />);
     expect(hero()).toContain(label);
     expect(hero()).not.toMatch(/TBD|0-0|No opponent locked yet/);
+    const brief = screen.getByLabelText('Tactical brief').textContent;
+    expect(brief).toMatch(/so there is no game to plan for/);
+    expect(brief).not.toMatch(/matchup lock|opponent data yet|sim penalties/i);
   });
 
   it('keeps the TBD fallback when playoffSeeds are missing', () => {

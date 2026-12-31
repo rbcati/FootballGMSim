@@ -9,6 +9,13 @@ const IDLE_PLAYOFF_LABELS = Object.freeze({
   bye: 'First-round bye',
 });
 
+/** Tactical Brief summary for the same statuses. */
+const IDLE_PLAYOFF_SUMMARIES = Object.freeze({
+  missed: 'Your team missed the playoffs, so there is no game to plan for.',
+  eliminated: 'Your team is out of the playoffs, so there is no game to plan for.',
+  bye: 'Your team has a first-round bye, so there is no game to plan for this week.',
+});
+
 function safeNum(value, fallback = null) {
   const n = Number(value);
   return Number.isFinite(n) ? n : fallback;
@@ -68,7 +75,8 @@ export function buildGamePlanScreenModel({ league, prepProgress } = {}) {
     tag: item?.tag ?? null,
   }));
 
-  const idlePlayoffLabel = IDLE_PLAYOFF_LABELS[getUserPlayoffStatus(league)] ?? null;
+  const playoffStatus = getUserPlayoffStatus(league);
+  const idlePlayoffLabel = IDLE_PLAYOFF_LABELS[playoffStatus] ?? null;
   const strategySummary = summarizeStrategy(userTeam?.strategies ?? {});
   const matchupHeadline = opponent
     ? `${homeAway} matchup vs ${opponent?.abbr ?? opponent?.name ?? 'TBD'}`
@@ -92,6 +100,8 @@ export function buildGamePlanScreenModel({ league, prepProgress } = {}) {
     hasOpponent: Boolean(opponent),
     // No opponent is coming this round, so there is no "TBD" to show.
     hideOpponent: !opponent && idlePlayoffLabel != null,
-    impactSummary: impact?.summary ?? 'No matchup lock yet. Build your baseline plan before advancing.',
+    impactSummary: (opponent ? null : IDLE_PLAYOFF_SUMMARIES[playoffStatus])
+      ?? impact?.summary
+      ?? 'No upcoming game on your schedule.',
   };
 }
