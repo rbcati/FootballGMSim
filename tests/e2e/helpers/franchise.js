@@ -233,6 +233,31 @@ export async function selectScheduleWeekTab(page, weekNumber) {
   await weekRow.getByRole('tab', { name: String(weekNumber), exact: true }).click();
 }
 
+/**
+ * Close the weekly GM briefing if this week opens one. It renders shortly after
+ * the week lands (it loads the box score first), so wait for it only when the
+ * user's team has a result to brief and no Playoff Bracket replaced it.
+ */
+async function closeWeeklyBriefing(page) {
+  const expected = await page.evaluate(() => {
+    const { league, lastResults } = window?.state ?? {};
+    const uid = Number(league?.userTeamId);
+    return ['preseason', 'regular', 'playoffs'].includes(league?.phase)
+      && (lastResults ?? []).some((r) => Number(r?.homeId) === uid || Number(r?.awayId) === uid)
+      && !document.querySelector('[data-testid="playoff-bracket-dialog"]');
+  });
+  if (!expected) return;
+  const close = page.getByTestId('post-game-summary-close');
+  try {
+    await close.waitFor({ state: 'visible', timeout: 5000 });
+  } catch (err) {
+    if (err.name !== 'TimeoutError') throw err;
+    return;
+  }
+  await close.click();
+  await expect(close).toBeHidden();
+}
+
 export async function simulateSingleWeek(page, options = {}) {
   const { advanceAnyway = false } = options;
   const startWeek = await page.evaluate(() => window?.state?.league?.week ?? 1);
@@ -327,4 +352,5 @@ export async function simulateSingleWeek(page, options = {}) {
     startWeek,
     { timeout: 90000 },
   );
+  await closeWeeklyBriefing(page);
 }
