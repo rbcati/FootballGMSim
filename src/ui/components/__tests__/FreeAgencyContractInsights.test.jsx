@@ -1,7 +1,7 @@
 import React from 'react';
 import { describe, expect, it } from 'vitest';
 import { renderToString } from 'react-dom/server';
-import { ContractOfferInsightBlock } from '../FreeAgency.jsx';
+import { ContractOfferInsightBlock, PendingOffersPanel, SignInlineForm } from '../FreeAgency.jsx';
 
 const metaPlayer = {
   id: 1,
@@ -37,5 +37,16 @@ describe('FreeAgency contract insight UI', () => {
     expect(html).toContain('Replacement level');
     expect(html).toContain('model estimate for your cap');
     expect(html).toContain('Contract market read');
+  });
+
+  it('labels a pending bid by cap hit and the bid form by base salary', () => {
+    const offer = { id: 'o1', playerId: 1, playerName: 'Market QB', years: 3, totalValue: 69, annualCapHit: 23, status: 'pending' };
+    const pending = renderToString(<PendingOffersPanel pendingOffers={[offer]} onWithdraw={() => {}} />).replaceAll('<!-- -->', '');
+    expect(pending).toContain('3y / $69.0M (Cap hit/yr $23.0M)');
+
+    const form = renderToString(<SignInlineForm asDiv player={{ ...metaPlayer, _ask: 20 }} capRoom={55} onSubmit={() => {}} onCancel={() => {}} />).replaceAll('<!-- -->', '');
+    expect(form).toContain('Ask: Base/yr $');
+    expect(form).toContain('M Base/yr');
+    expect(form).toContain('Cap hit/yr (this contract)');
   });
 });

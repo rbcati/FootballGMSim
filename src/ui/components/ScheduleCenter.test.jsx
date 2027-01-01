@@ -62,4 +62,27 @@ describe('ScheduleCenter', () => {
     }
   });
 
+  describe('playoff weeks (team 0)', () => {
+    const teams = [{ id: 0, name: 'Buffalo Bills', abbr: 'BUF' }, { id: 1, name: 'Miami Dolphins', abbr: 'MIA' }, { id: 2, name: 'New York Jets', abbr: 'NYJ' }];
+    const show = ({ week, seeds, weeks, filters = null }) => {
+      const schedule = { weeks };
+      const playoffSeeds = { 0: seeds };
+      const league = { phase: 'playoffs', week, userTeamId: 0, teams, playoffSeeds, schedule };
+      return renderToString(<ScheduleCenter schedule={schedule} teams={teams} currentWeek={week} userTeamId={0} seasonId="s1" league={league} playoffSeeds={playoffSeeds} {...filters} />).replaceAll('<!-- -->', '');
+    };
+    const others = [{ teamId: 1, seed: 2 }, { teamId: 2, seed: 3 }];
+    const game = { id: 'wc', home: 1, away: 2 };
+
+    it.each([
+      ['missed', { week: 19, seeds: others, weeks: [{ week: 19, games: [game], teamsWithBye: [0] }] }, 'Missed the playoffs'],
+      ['missed, with no bye list', { week: 19, seeds: others, weeks: [{ week: 19, games: [game], teamsWithBye: [] }] }, 'Missed the playoffs'],
+      ['eliminated', { week: 20, seeds: [{ teamId: 0, seed: 4 }, ...others], weeks: [{ week: 19, games: [{ id: 'l', home: 0, away: 1, played: true, homeScore: 3, awayScore: 30 }] }, { week: 20, games: [game], teamsWithBye: [0] }] }, 'Eliminated'],
+      ['first-round bye', { week: 19, seeds: [{ teamId: 0, seed: 1 }, ...others], weeks: [{ week: 19, games: [game], teamsWithBye: [0] }] }, 'First-round bye'],
+    ])('%s', (_label, input, title) => {
+      const html = show(input);
+      expect(html).toContain(`Buffalo Bills — ${title}`);
+      expect(html).not.toContain('Bye week');
+      expect(html).not.toContain('regular-season game');
+    });
+  });
 });

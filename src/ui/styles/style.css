@@ -22,11 +22,13 @@
   --text: #E6EDF3;
   --text-muted: #9FB0C2;
   --text-subtle: #7C8E9B;
-  --accent: var(--accent);
+  /* Literal colours: base.css also sets --accent to a bare HSL triplet, which is
+     not a valid colour, and a var() pointing at itself is no colour at all. */
+  --accent: #3b82f6;
   --accent-hover: #409CFF;
   --accent-muted: rgba(10, 132, 255, 0.1);
-  --danger: var(--danger);
-  --success: var(--success);
+  --danger: #FF453A;
+  --success: #34C759;
   --warning: #FF9F0A;
 
   /* Glass Effects */
@@ -91,11 +93,79 @@ body.theme-light {
   --accent: #2563eb;
   --accent-hover: #1d4ed8;
   --accent-muted: rgba(37, 99, 235, 0.12);
+  --danger: #c81e1e;
+  --success: #15803d;
+  --error-text: #c81e1e;
   --glass-bg: rgba(255, 255, 255, 0.65);
   --glass-border: rgba(15, 23, 42, 0.08);
   --glass-shadow: 0 8px 32px rgba(15, 23, 42, 0.16);
   --modal-bg: rgba(255, 255, 255, 0.96);
   --modal-backdrop: rgba(0, 0, 0, 0.4);
+}
+
+/* System light: the bright :root red and green are unreadable on white. */
+@media (prefers-color-scheme: light) {
+  :root:not(.force-dark) {
+    --danger: #c81e1e;
+    --success: #15803d;
+    --error-text: #c81e1e;
+  }
+}
+
+/* Surfaces that stay dark in light mode keep the bright colours: the HQ action
+   button everywhere, and on phones the screens mobile-shell-density.css pins. */
+body.theme-light .hq-v2-primary { --success: #34C759; }
+@media (prefers-color-scheme: light) {
+  :root:not(.force-dark) .hq-v2-primary { --success: #34C759; }
+}
+@media (max-width: 767px) {
+  body.theme-light :is(.app-shell--hq .app-header, .dashboard--hq, .team-hub--lineup, .dashboard--league-intelligence,
+    .league-hub-mobile-surface, .league-stats-surface, .league-leaders-surface,
+    .schedule-center-screen, .standings-center-screen, .player-profile-shell) {
+    --accent: #3b82f6;
+    --danger: #FF453A;
+    --success: #34C759;
+  }
+}
+@media (max-width: 767px) and (prefers-color-scheme: light) {
+  :root:not(.force-dark) :is(.app-shell--hq .app-header, .dashboard--hq, .team-hub--lineup, .dashboard--league-intelligence,
+    .league-hub-mobile-surface, .league-stats-surface, .league-leaders-surface,
+    .schedule-center-screen, .standings-center-screen, .player-profile-shell) {
+    --accent: #3b82f6;
+    --danger: #FF453A;
+    --success: #34C759;
+  }
+}
+
+/* Solid fills under a white label. The bright colours are for text on dark
+   surfaces; white on them is below 4.5:1, so each filled control takes a darker
+   shade of the same colour. */
+.btn.primary,
+.btn.danger,
+.btn-primary,
+.btn-danger,
+.app-action-primary,
+.standings-tab.active,
+.division-tab.active,
+.resign-decision-tab--active .resign-decision-tab-count,
+.bs-sheet-tab.is-active,
+.depth-view-switcher button.is-active,
+.canonical-lineup__units button.is-active,
+.bs-sheet-team-switcher button.is-active,
+.bs-sheet-lineup-units button.is-active,
+.lineup-unit-tabs button[aria-selected="true"],
+.roster-decision-board__pill[aria-pressed="true"],
+.lg-final-card__cta,
+.mobile-bottom-tab__badge,
+[class*="bg-[color:var(--accent)]"]:not(.btn),
+[class*="bg-[color:var(--danger)]"]:not(.btn),
+[class*="bg-[color:var(--success)]"]:not(.btn),
+button[style*="background: var(--accent);"],
+button[style*="background: var(--success);"] {
+  --accent: #2563eb;
+  --accent-hover: #1d4ed8;
+  --danger: #c81e1e;
+  --success: #15803d;
 }
 
 /* Base Styles with Enhanced Background - Zen GM font size */
@@ -511,7 +581,7 @@ html, body {
 }
 
 .btn.danger { 
-  background: linear-gradient(135deg, var(--danger), #FF6B5A);
+  background: linear-gradient(135deg, var(--danger), #b91c1c);
   border-color: var(--danger); 
   color: white;
 }

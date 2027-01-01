@@ -105,4 +105,10 @@ describe('ExtensionNegotiationModal', () => {
     fireEvent.click(await submit());
     await waitFor(() => expect(actions.extendContract).toHaveBeenLastCalledWith(42, 0, { ...terms, baseAnnual: 21 }));
   });
+
+  it('labels base salary and cap hit apart (PR L2a-1)', async () => {
+    const { view } = open();
+    expect((await view.findByTestId('extension-cap-hit')).textContent).toBe('Cap hit/yr: $23.0M');
+    expect(view.getByText('Base/yr: $20.0M')).toBeTruthy();
+  });
 });

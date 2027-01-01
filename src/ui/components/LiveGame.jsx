@@ -35,6 +35,7 @@ import React, {
 import { getClickableCardProps } from "../utils/clickableCard.js";
 import { buildCompletedGamePresentation, openResolvedBoxScore } from "../utils/boxScoreAccess.js";
 import { buildWeeklyRecapMetrics } from "../utils/weeklyRecapMetrics.js";
+import { getUserPlayoffStatus } from "../utils/userWeeklyGames.js";
 
 // ── Momentum Bar ───────────────────────────────────────────────────────────────
 // Shows which team has the momentum based on recent plays.
@@ -133,6 +134,20 @@ function QuarterScores({ homeAbbr, awayAbbr, quarterScores }) {
       </div>
     </div>
   );
+}
+
+// ── Idle-team copy ────────────────────────────────────────────────────────────
+
+/** Why the user has no game: a real bye, or a postseason the team is not playing in. */
+function getIdleTeamLabel(league) {
+  const status = getUserPlayoffStatus(league);
+  if (status === "missed") return "Your team missed the playoffs";
+  if (status === "eliminated") return "Your team is out of the playoffs";
+  if (status === "bye") return "Your team has a first-round bye";
+  const phase = league?.phase;
+  return !phase || phase === "regular" || phase === "preseason"
+    ? "Your team is on a bye this week"
+    : "Your team has no game this week";
 }
 
 // ── Numeric helper ─────────────────────────────────────────────────────────────
@@ -1164,7 +1179,7 @@ export default function LiveGame({
               >
                 {userPendingGames.length === 0 && (userGame || userEvent)
                   ? "Waiting for this week's results…"
-                  : "Your team is on a bye this week — no game to display."}
+                  : `${getIdleTeamLabel(league)} — no game to display.`}
               </p>
             )}
           </div>
@@ -1292,7 +1307,7 @@ export default function LiveGame({
               >
                 {userGame || userEvent
                   ? "Simulation starting…"
-                  : "Your team is on a bye this week."}
+                  : `${getIdleTeamLabel(league)}.`}
               </p>
             )}
             {skipping && (

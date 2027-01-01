@@ -108,6 +108,9 @@ test('2026 Buffalo Week 1 and two independent slots survive live startup and rel
   await expect(gameBook).toBeInViewport();
   await gameBook.click();
   await expect(page.getByTestId('game-book-final-score')).toBeVisible();
+  // The Game Book covers the page, so leave it through its own close button.
+  await page.getByTestId('game-book-return').click();
+  await expect(page.getByTestId('game-book')).toHaveCount(0);
   await goToTab(page, 'hq');
   await quickSave(page, trace);
   const played = await readFranchise(page);

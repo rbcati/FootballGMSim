@@ -168,3 +168,31 @@ describe('LiveGame — resilience', () => {
     expect(screen.queryByTestId('live-scoreboard-empty')).toBeTruthy();
   });
 });
+
+describe('LiveGame — why the user has no game', () => {
+  afterEach(() => cleanup());
+
+  // Buffalo is team id 0. Seeds and the round decide the copy, never a falsy id.
+  const teams = [{ id: 0, abbr: 'BUF', name: 'Bills' }, ...baseTeams];
+  const game = (home, away, homeScore, awayScore) => ({ id: `${home}-${away}`, home, away, played: true, homeScore, awayScore });
+  const playoffs = ({ week, seeds, weeks }) => ({
+    week, seasonId: 's9', userTeamId: 0, phase: 'playoffs', teams,
+    playoffSeeds: { 0: seeds }, schedule: { weeks },
+  });
+  const seeded = (seed) => [{ teamId: 0, seed }, { teamId: 10, seed: 3 }, { teamId: 11, seed: 4 }];
+  const wildCard = { week: 19, games: [{ home: 10, away: 11 }] };
+
+  it.each([
+    ['missed the playoffs', playoffs({ week: 19, seeds: seeded(1).slice(1), weeks: [wildCard] }), 'Your team missed the playoffs'],
+    ['was eliminated', playoffs({ week: 20, seeds: seeded(2), weeks: [{ week: 19, games: [game(0, 10, 10, 20)] }, { week: 20, games: [{ home: 10, away: 11 }] }] }), 'Your team is out of the playoffs'],
+    ['has the first-round bye', playoffs({ week: 19, seeds: seeded(1), weeks: [wildCard] }), 'Your team has a first-round bye'],
+    ['is in the offseason', { ...playoffs({ week: 22, seeds: [], weeks: [] }), phase: 'offseason_resign' }, 'Your team has no game this week'],
+    ['is on a regular-season bye', { week: 9, seasonId: 's9', userTeamId: 0, phase: 'regular', teams, schedule: { weeks: [] } }, 'Your team is on a bye this week'],
+  ])('says so when the team %s', (_label, league, copy) => {
+    const view = render(<LiveGame simulating simProgress={10} league={league} gameEvents={[]} lastResults={[]} simulatedWeek={league.week} />);
+    expect(document.body.textContent).toContain(`${copy}.`);
+    view.rerender(<LiveGame simulating={false} simProgress={100} league={league} gameEvents={[]} lastResults={[]} simulatedWeek={league.week} />);
+    expect(screen.getByTestId('live-scoreboard-empty').textContent).toBe(`${copy} — no game to display.`);
+    if (!/on a bye this week/.test(copy)) expect(document.body.textContent).not.toContain('on a bye this week');
+  });
+});

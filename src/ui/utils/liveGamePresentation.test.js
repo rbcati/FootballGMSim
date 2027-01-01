@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { getCurrentStandoutPlayers, summarizeGameSwing, getEventTags } from './liveGamePresentation.js';
+import { getCurrentStandoutPlayers, summarizeGameSwing, getEventTags, fixIndefiniteArticle } from './liveGamePresentation.js';
 
 // Helper to build a minimal log entry with a player object
 function makeLog(type, player, extras = {}) {
@@ -115,4 +115,14 @@ describe('summarizeGameSwing', () => {
     ];
     expect(summarizeGameSwing(events, events.length).tone).toBe('defense');
   });
+});
+
+describe('fixIndefiniteArticle', () => {
+  it.each([
+    ['Away drive ends with a interception.', 'Away drive ends with an interception.'],
+    ['A interception', 'An interception'],
+    ['ends with an interception', 'ends with an interception'],
+    ['ends with a fumble', 'ends with a fumble'],
+    [null, null],
+  ])('%s', (input, output) => expect(fixIndefiniteArticle(input)).toBe(output));
 });
