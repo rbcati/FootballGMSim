@@ -109,8 +109,9 @@ describe.sequential('PR H draft, cut-down and cap over two seasons', () => {
       for (const rec of userRecs.filter((r) => r.round <= 4)) expect(['K', 'P']).not.toContain(rec.pos);
 
       // --- post-draft validator: every over-cap team named, judged against next season's cap ---
-      const toast = notes.find((n) => n.startsWith('[post-draft]') && /over cap/.test(n));
+      const toast = notes.find((n) => /teams are over cap/.test(n));
       expect(toast, `notes: ${notes.slice(-6).join(' | ')}`).toBeTruthy();
+      expect(toast, 'no internal stage tag in user-facing copy').not.toMatch(/^\[|post-draft/);
       expect(toast).toMatch(/MIA/);
       expect(toast).toMatch(/NE/);
       const denominators = [...toast.matchAll(/\/ (\d+(?:\.\d+)?)M/g)].map((m) => Number(m[1]));

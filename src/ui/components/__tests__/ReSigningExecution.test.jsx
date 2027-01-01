@@ -82,7 +82,7 @@ describe('Re-signing Center execution', () => {
 
   it('no longer reserves projected cap room for deferred players', () => {
     const { view } = setup();
-    expect(view.container.textContent).toContain('Cap room (committed)');
+    expect(view.container.textContent).toContain('2026 cap room (committed)');
     expect(view.container.textContent).not.toContain('Projected cap room (pending)');
   });
 });

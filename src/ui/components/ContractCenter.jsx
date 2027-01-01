@@ -65,7 +65,12 @@ function groupRows(board = []) {
   };
 }
 
-function estimateDemand(player) {
+/**
+ * The worker's ask for an expiring player (`extensionAsk`): the same terms the
+ * extension modal shows and the offer check uses. The numbers below it are a
+ * stand-in, labelled as an estimate, for a snapshot that carries no ask.
+ */
+function resolveDemand(player) {
   const baseAnnual = toNumber(
     player?.extensionAsk?.baseAnnual,
     Math.max(
@@ -190,7 +195,7 @@ function ReSigningCenter({ league, team, actions, onNavigate, statusMessage, set
 
   const rows = useMemo(() => {
     return expiringPlayers.map((player) => {
-      const demand = estimateDemand(player);
+      const demand = resolveDemand(player);
       // Current-year cap hit exactly as the worker counts it in capUsed.
       const currentCapHit = playerCurrentCapHit(player);
       const projectedCapHit = demand.baseAnnual + (demand.signingBonus / Math.max(1, demand.yearsTotal));
@@ -231,6 +236,11 @@ function ReSigningCenter({ league, team, actions, onNavigate, statusMessage, set
     return clone;
   }, [rows, sortPreset]);
 
+  const hasWorkerAsks = rows.every((row) => row.player?.extensionAsk?.baseAnnual != null);
+  const estimateSuffix = hasWorkerAsks ? '' : ' (estimate)';
+  // Re-Signing is checked against the current season's cap, not next season's.
+  const season = capYear(league?.year);
+  const capRoomLabel = season ? `${season} cap room` : 'Cap room';
   const unresolvedKey = rows.filter((row) => row.unresolved && isKeyPlayer(row.player)).length;
   const premiumAtRisk = rows.filter((row) => row.premium && row.decision !== 'extended' && row.decision !== 'tagged').length;
   // Only committed extensions change the cap; they are already in capRoom.
@@ -357,7 +367,7 @@ function ReSigningCenter({ league, team, actions, onNavigate, statusMessage, set
         metadata={[
           { label: 'Total expirings', value: rows.length },
           { label: 'Key unresolved', value: unresolvedKey },
-          { label: 'Cap room', value: money(capSnapshot.capRoom) },
+          { label: capRoomLabel, value: money(capSnapshot.capRoom) },
         ]}
         actions={[
           { label: 'Financials', onClick: () => onNavigate?.('Financials') },
@@ -369,7 +379,7 @@ function ReSigningCenter({ league, team, actions, onNavigate, statusMessage, set
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: 8 }}>
         <div className="card" style={{ padding: 10 }}><div style={{ fontSize: 11, color: 'var(--text-muted)' }}>Total expirings</div><div style={{ fontWeight: 800 }}>{rows.length}</div></div>
         <div className="card" style={{ padding: 10 }}><div style={{ fontSize: 11, color: 'var(--text-muted)' }}>Unresolved key expirings</div><div data-testid="unresolved-key-expirings" style={{ fontWeight: 800, color: unresolvedKey ? 'var(--warning)' : 'var(--success)' }}>{unresolvedKey}</div></div>
-        <div className="card" style={{ padding: 10 }}><div style={{ fontSize: 11, color: 'var(--text-muted)' }}>Cap room (committed)</div><div style={{ fontWeight: 800, color: projectedCapRoom != null && projectedCapRoom < 8 ? 'var(--warning)' : 'var(--text)' }}>{money(projectedCapRoom)}</div></div>
+        <div className="card" style={{ padding: 10 }}><div style={{ fontSize: 11, color: 'var(--text-muted)' }}>{`${capRoomLabel} (committed)`}</div><div style={{ fontWeight: 800, color: projectedCapRoom != null && projectedCapRoom < 8 ? 'var(--warning)' : 'var(--text)' }}>{money(projectedCapRoom)}</div></div>
         <div className="card" style={{ padding: 10 }}><div style={{ fontSize: 11, color: 'var(--text-muted)' }}>Premium positions at risk</div><div style={{ fontWeight: 800, color: premiumAtRisk ? 'var(--warning)' : 'var(--success)' }}>{premiumAtRisk}</div></div>
       </div>
 
@@ -404,7 +414,7 @@ function ReSigningCenter({ league, team, actions, onNavigate, statusMessage, set
           <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
             <div style={{ fontWeight: 800 }}>Extension preview · {previewRow.player.name}</div>
             <div style={{ fontSize: 12, color: capRoomAfterPreview != null && capRoomAfterPreview < 5 ? 'var(--danger)' : 'var(--text-muted)' }}>
-              Cap room after signing: {money(capRoomAfterPreview)}
+              {capRoomLabel} after signing: {money(capRoomAfterPreview)}
             </div>
           </div>
           <div style={{ marginTop: 6, fontSize: 12, color: 'var(--text-muted)' }} data-testid="extension-preview-terms">
@@ -439,7 +449,7 @@ function ReSigningCenter({ league, team, actions, onNavigate, statusMessage, set
         <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
           <thead>
             <tr style={{ background: 'var(--surface)', textAlign: 'left' }}>
-              <th style={{ padding: 8 }}>Player</th><th style={{ padding: 8 }}>Age</th><th style={{ padding: 8 }}>OVR</th><th style={{ padding: 8 }}>Status</th><th style={{ padding: 8 }}>Ask (estimate)</th><th style={{ padding: 8 }}>Current hit</th><th style={{ padding: 8 }}>Projected hit (estimate)</th><th style={{ padding: 8 }}>Scheme</th><th style={{ padding: 8 }}>Role</th><th style={{ padding: 8 }}>Replaceability</th><th style={{ padding: 8 }}>Decision</th><th style={{ padding: 8 }}>Actions</th>
+              <th style={{ padding: 8 }}>Player</th><th style={{ padding: 8 }}>Age</th><th style={{ padding: 8 }}>OVR</th><th style={{ padding: 8 }}>Status</th><th style={{ padding: 8 }}>{`Ask${estimateSuffix}`}</th><th style={{ padding: 8 }}>Current hit</th><th style={{ padding: 8 }}>{`Projected hit${estimateSuffix}`}</th><th style={{ padding: 8 }}>Scheme</th><th style={{ padding: 8 }}>Role</th><th style={{ padding: 8 }}>Replaceability</th><th style={{ padding: 8 }}>Decision</th><th style={{ padding: 8 }}>Actions</th>
             </tr>
           </thead>
           <tbody>
@@ -479,7 +489,9 @@ function ReSigningCenter({ league, team, actions, onNavigate, statusMessage, set
           </tbody>
         </table>
         <div data-testid="resign-estimate-note" style={{ padding: 8, fontSize: 11, color: 'var(--text-muted)' }}>
-          Ask and projected hit are estimates. Choose Extend to get the exact terms from the player's agent.
+          {hasWorkerAsks
+            ? 'Ask and projected hit are the agent\'s current terms. Choose Extend to check them against your cap and sign.'
+            : 'Ask and projected hit are estimates. Choose Extend to get the exact terms from the player\'s agent.'}
         </div>
       </section>
     </div>
@@ -543,6 +555,7 @@ export default function ContractCenter({ league, actions, compact = false, onNav
     return <ReSigningCenter league={league} team={team} actions={actions} onNavigate={onNavigate} statusMessage={statusMessage} setStatusMessage={setStatusMessage} onTag={handleTag} />;
   }
 
+  const season = capYear(league?.year);
   const nextSeason = capYear(league?.year, 1);
 
   return (
@@ -553,7 +566,7 @@ export default function ContractCenter({ league, actions, compact = false, onNav
         eyebrow={team?.name ?? 'Contract Center'}
         metadata={[
           { label: 'Expiring', value: expiringLabel, testId: 'contract-center-expiring' },
-          { label: 'Cap room', value: money(capSnapshot.capRoom) },
+          { label: season ? `${season} cap room` : 'Cap room', value: money(capSnapshot.capRoom) },
           { label: nextSeason ? `Projected ${nextSeason} cap room` : 'Projected next-year cap room', value: money(capOutlook.projectedCapRoomNextYear) },
         ]}
         actions={[

@@ -8,6 +8,8 @@ import {
   getStoredGamePlan,
   saveStoredGamePlan,
   resetStoredGamePlan,
+  getWeeklyPrepDraftPlan,
+  saveWeeklyPrepDraftPlan,
   GAME_PLAN_DEFAULTS,
   GAME_PLAN_PRESETS,
   recommendGamePlanPreset,
@@ -206,7 +208,7 @@ describe('game plan write helpers', () => {
     })).toMatchObject({ runPassBalance: 41, kickReturn: 'safe' });
   });
 
-  it('keeps scoped plans isolated and lets them override persisted values', () => {
+  it('keeps scoped plans isolated and never lets them override the saved plan', () => {
     const saveA = { ...league, activeLeagueId: 'league_A' };
     const saveB = { ...league, activeLeagueId: 'league_B' };
     saveStoredGamePlan(saveA, { runPassBalance: 65, kickReturn: 'aggressive' });
@@ -214,8 +216,43 @@ describe('game plan write helpers', () => {
     expect(resolveGamePlanForLeague({
       scopedPlan: getStoredGamePlan(saveA),
       persistedPlan: { runPassBalance: 41, kickReturn: 'safe' },
-    })).toMatchObject({ runPassBalance: 65, kickReturn: 'aggressive' });
+    })).toMatchObject({ runPassBalance: 41, kickReturn: 'safe' });
     expect(getStoredGamePlan(saveB)).toEqual({});
+  });
+
+  it('keeps an unsaved Weekly Prep draft out of the saved plan', () => {
+    const withSavedPlan = {
+      ...league,
+      teams: league.teams.map((team) => (team.id === league.userTeamId
+        ? { ...team, strategies: { ...team.strategies, gamePlan: { runPassBalance: 69 } } }
+        : team)),
+    };
+    saveStoredGamePlan(withSavedPlan, { runPassBalance: 69 });
+    saveWeeklyPrepDraftPlan(withSavedPlan, { runPassBalance: 20 });
+
+    expect(getStoredGamePlan(withSavedPlan).runPassBalance).toBe(69);
+    expect(getWeeklyPrepDraftPlan(withSavedPlan).runPassBalance).toBe(20);
+    const prep = deriveWeeklyPrepState(withSavedPlan);
+    expect(prep.gamePlan.runPassBalance).toBe(69);
+    expect(prep.draftPlan.runPassBalance).toBe(20);
+  });
+
+  it('shows the worker plan when the local copy is out of date', () => {
+    saveStoredGamePlan(league, { runPassBalance: 50 });
+    const prep = deriveWeeklyPrepState({
+      ...league,
+      teams: league.teams.map((team) => (team.id === league.userTeamId
+        ? { ...team, strategies: { gamePlan: { runPassBalance: 69 } } }
+        : team)),
+    });
+    expect(prep.gamePlan.runPassBalance).toBe(69);
+    expect(prep.draftPlan).toBeNull();
+  });
+
+  it('drops the draft once a plan is saved on the Game Plan screen', () => {
+    saveWeeklyPrepDraftPlan(league, { runPassBalance: 20 });
+    saveStoredGamePlan(league, { runPassBalance: 69 });
+    expect(getWeeklyPrepDraftPlan(league)).toBeNull();
   });
 
   it('resetStoredGamePlan restores defaults', () => {

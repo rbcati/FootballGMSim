@@ -182,7 +182,6 @@ import {
 import {
   computePlayerLeverage,
   computeFranchiseReputation,
-  applyNegotiationModifiers,
   getNegotiationContext,
 } from '../core/contracts/negotiationModifiers.js';
 import { classifyDeadlinePosture, DEADLINE_POSTURE } from '../core/trades/tradeDeadlinePressure.js';
@@ -226,7 +225,7 @@ import { processPlayerProgression } from '../core/progression-logic.js';
 import { getZeroStats as getZeroSeasonStatsSchema } from '../state/statsSchema.js';
 import { getDevelopmentRateModifier } from '../core/coaching-philosophy-effects.js';
 import { normalizeTeamStaff } from '../core/staff/staffPhilosophy.js';
-import { processOffseasonEvolution, processWeeklyEvolution, capPositiveAttributeGainsAtPotential } from '../core/progression/evolutionEngine.ts';
+import { processOffseasonEvolution, processWeeklyEvolution, capPositiveAttributeGainsAtPotential, hashString32 } from '../core/progression/evolutionEngine.ts';
 import { buildTeamDevelopmentFocusMap as buildCanonicalDevelopmentFocusMap } from './developmentFocus.js';
 import { derivePlayerVisibleRatingsPatch, calculateOverallFromAttributesV2, computeV2OvrOffset } from './playerDerivedRatings.js';
 import { evaluateRetirements }     from '../core/retirement-system.js';
@@ -1310,6 +1309,9 @@ function buildViewState() {
     for (const player of roster) if (player && typeof player === 'object') {
       player.schemeFit = displayFits.get(player.id) ?? 50;
     }
+    if (meta?.phase === 'offseason_resign' && sameEntityId(t.id, meta?.userTeamId)) {
+      attachExtensionAsks(roster, t, meta);
+    }
     // Readout-only: rate the units from the current roster and send just the two
     // display fields. Never spread this result or store it on the team: sim prep
     // reads a stored offenseRating/defenseRating before team.ovr.
@@ -1343,6 +1345,9 @@ function buildViewState() {
     strategies: {
       offSchemeId: t?.strategies?.offSchemeId ?? t?.staff?.headCoach?.offScheme ?? null,
       defSchemeId: t?.strategies?.defSchemeId ?? t?.staff?.headCoach?.defScheme ?? null,
+      // The saved plan the sim reads. A copy, so the last-sent state keeps its own
+      // values for the delta; absent until a plan has been saved.
+      ...(t?.strategies?.gamePlan ? { gamePlan: { ...t.strategies.gamePlan } } : {}),
     },
     rosterCount: roster.length,
     roster,
@@ -2875,7 +2880,7 @@ async function handleLoadSave({ leagueId }, id) {
       if (loadResult.status === 'repaired_with_warning') {
         post(toUI.NOTIFICATION, {
           level: 'warn',
-          message: `[load-save] ${loadResult.message}`,
+          message: loadResult.message,
         });
       }
     } else {
@@ -3058,7 +3063,9 @@ async function handleNewLeague(payload, id) {
       baseSalaryCap: resolvedSettings.salaryCap,
       currentSalaryCap: resolvedSettings.salaryCap,
     }, { year: league.year });
-    const meta = ensureLeagueMemoryMeta({
+    // Run the save migrations now, so a new save already has every current-schema
+    // field and its first reload is not reported as an upgrade.
+    const meta = migrateSaveMetaToCurrent(ensureLeagueMemoryMeta({
       id:              'league',
       franchiseGenerationId: createFranchiseGenerationId(),
       generationDiagnostics,
@@ -3096,7 +3103,7 @@ async function handleNewLeague(payload, id) {
         mostChampionships: null,
         highestOvrPlayer: null,
       },
-    });
+    })).migrated;
 
     // Separate flat data from the league blob
     // Teams — strip rosters (players stored separately)
@@ -3394,7 +3401,9 @@ async function handleUseSafeStarterLeague(payload, id) {
       leagueName: safeLeague.name,
     });
 
-    const meta = ensureLeagueMemoryMeta({
+    // Run the save migrations now, so a new save already has every current-schema
+    // field and its first reload is not reported as an upgrade.
+    const meta = migrateSaveMetaToCurrent(ensureLeagueMemoryMeta({
       id: 'league',
       franchiseGenerationId: createFranchiseGenerationId(),
       name: String(safeLeague.name ?? `Safe Starter ${slotKey?.split('_')?.[2] ?? '1'}`).slice(0, 80),
@@ -3420,7 +3429,7 @@ async function handleUseSafeStarterLeague(payload, id) {
         mostChampionships: null,
         highestOvrPlayer: null,
       },
-    });
+    })).migrated;
 
     const teams = safeLeague.teams.map((team) => {
       const { roster, players, ...teamWithoutRoster } = team;
@@ -9265,38 +9274,25 @@ async function handleGetExtensionAsk({ playerId }, id) {
   const team = cache.getTeam(player.teamId ?? meta.userTeamId);
   const profile = buildContractProfile(player);
   const marketHeat = computeMarketHeat(player.pos, cache.getAllPlayers().filter((p) => isSignableFreeAgent(p)));
+  // Read for the scouting notes only. The price comes from the extension quote.
   const demandFromProfile = inflateContract(buildDemandFromProfile(player, profile, {
     marketHeat,
     morale: calculateMorale(player, team, true),
     fit: player.schemeFit ?? 65,
     teamSuccess: ((team?.wins ?? 0) + (team?.ties ?? 0) * 0.5) / Math.max(1, (team?.wins ?? 0) + (team?.losses ?? 0) + (team?.ties ?? 0)),
   }), inflationMult);
-  const baselineAsk = inflateContract(calculateExtensionDemand(player, meta?.difficulty ?? 'Normal') ?? {}, inflationMult);
-  const baseAsk = {
-    ...baselineAsk,
-    baseAnnual: Math.max(baselineAsk?.baseAnnual ?? 0, demandFromProfile.baseAnnual),
-    signingBonus: Math.max(baselineAsk?.signingBonus ?? 0, demandFromProfile.signingBonus),
-    years: demandFromProfile.years,
-    yearsTotal: demandFromProfile.yearsTotal,
-    guaranteedPct: Math.max(baselineAsk?.guaranteedPct ?? 0.45, demandFromProfile.guaranteedPct ?? 0.45),
+  const extNegCtx = getNegotiationContext(player, meta, {
+    moraleSummary: getPlayerMoraleSummary(player),
+    awardSummary: getPlayerAwardSummary(player),
+    currentSeason: Number(meta?.season ?? 0),
+    userTeamId: Number(meta?.userTeamId ?? 0),
+  });
+  const ask = {
+    ...buildExtensionQuote({ player, team, resolvedTeamId: team?.id, meta }).terms,
     willingness: demandFromProfile.willingness,
     profileHeadline: profile.headline,
     marketHeat: Math.round(marketHeat * 100) / 100,
     marketHeatLabel: marketHeatLabel(marketHeat),
-  };
-  // V2: apply negotiation modifiers
-  const extMoraleSummary = getPlayerMoraleSummary(player);
-  const extAwardSummary = getPlayerAwardSummary(player);
-  const extSeason = Number(meta?.season ?? 0);
-  const extTeamId = Number(meta?.userTeamId ?? 0);
-  const extLeverage = computePlayerLeverage(player, { moraleSummary: extMoraleSummary, awardSummary: extAwardSummary, currentSeason: extSeason });
-  const extUserTeam = cache.getTeam(extTeamId);
-  const extInstability = getCoachingInstabilityPenalty(extUserTeam?.coachHistory ?? [], 3);
-  const extFranchiseRep = computeFranchiseReputation(meta, { userTeamId: extTeamId, currentSeason: extSeason, coachingInstabilityPenalty: extInstability });
-  const modifiedAsk = applyNegotiationModifiers(baseAsk, extLeverage, extFranchiseRep);
-  const extNegCtx = getNegotiationContext(player, meta, { moraleSummary: extMoraleSummary, awardSummary: extAwardSummary, currentSeason: extSeason, userTeamId: extTeamId });
-  const ask = {
-    ...modifiedAsk,
     leverageLabel: extNegCtx.leverageLabel,
     reputationLabel: extNegCtx.reputationLabel,
     feedbackLine: extNegCtx.feedbackLine,
@@ -9307,32 +9303,42 @@ async function handleGetExtensionAsk({ playerId }, id) {
   post(toUI.EXTENSION_ASK, { ask }, id);
 }
 
+// calculateExtensionDemand() draws its term length and market value from the
+// global RNG. Each demand is therefore drawn from its own seed: one fixed demand
+// per player for the current season and ratings, the same after a reload. The
+// live stream is put back, so looking at a price never shifts a later sim.
+function withIsolatedRng(seedKey, read) {
+  const liveSeed = Utils.getSeed();
+  try {
+    Utils.setSeed(hashString32(seedKey));
+    return read();
+  } finally {
+    Utils.setSeed(liveSeed);
+  }
+}
+
+function getExtensionDemand(player, meta) {
+  const inflationMult = getSalaryInflationMultiplier(meta?.economy ?? {});
+  const seedKey = [
+    'extension-demand', meta?.globalSeed ?? 0, String(player?.id),
+    meta?.currentSeasonId ?? meta?.season ?? '', meta?.phase === 'offseason_resign' ? 'resign' : 'season',
+    player?.ovr ?? '', player?.age ?? '', player?.pos ?? '',
+  ].join('|');
+  return withIsolatedRng(seedKey, () => inflateContract(calculateExtensionDemand(player, meta?.difficulty ?? 'Normal') ?? {}, inflationMult));
+}
+
+/** "Current-season (2026) cap room": extensions are checked against this year's cap. */
+function currentSeasonCapRoomLabel(meta) {
+  const year = Number(meta?.year);
+  return Number.isInteger(year) && year > 0 ? `Current-season (${year}) cap room` : 'Cap room';
+}
+
 /**
  * Single authority for whether the worker will accept a set of extension
  * terms. Pure with respect to the cache (it never writes); both the preview
  * quote (GET_EXTENSION_QUOTE) and the commit (EXTEND_CONTRACT) use it, so the
  * terms the Re-signing Center shows are exactly the terms that will commit.
  */
-// calculateExtensionDemand() draws its term length and market value from the
-// global RNG, so every call returned a different "requested" contract. The
-// Re-signing Center quote and the Confirm click therefore evaluated different
-// demands and identical terms could be accepted once and refused the next
-// time. One demand is now fixed per player for the current season and ratings
-// (the valuation itself is unchanged).
-const extensionDemandMemo = new Map();
-function getExtensionDemand(player, meta) {
-  const inflationMult = getSalaryInflationMultiplier(meta?.economy ?? {});
-  const key = [
-    String(player?.id), meta?.currentSeasonId ?? meta?.season ?? '', meta?.phase === 'offseason_resign' ? 'resign' : 'season',
-    player?.ovr ?? '', player?.age ?? '', player?.pos ?? '', meta?.difficulty ?? 'Normal', inflationMult,
-  ].join('|');
-  if (!extensionDemandMemo.has(key)) {
-    if (extensionDemandMemo.size > 5000) extensionDemandMemo.clear();
-    extensionDemandMemo.set(key, inflateContract(calculateExtensionDemand(player, meta?.difficulty ?? 'Normal') ?? {}, inflationMult));
-  }
-  return { ...extensionDemandMemo.get(key) };
-}
-
 export function evaluateExtensionTerms({ player, team, resolvedTeamId, contract, meta }) {
   const requested = getExtensionDemand(player, meta);
   const offeredAnnual = Number(contract?.baseAnnual ?? 0);
@@ -9355,7 +9361,8 @@ export function evaluateExtensionTerms({ player, team, resolvedTeamId, contract,
     return { ...base, status: 'declined', code: ROOKIE_LOCKOUT_CODE, rookieLockout: rookieLock, reason: describeRookieLockout(rookieLock, player?.name ?? 'This player') };
   }
   const inSeason = ['regular', 'preseason', 'playoffs'].includes(meta?.phase);
-  const contractPersonality = contractPersonalityModifier(player.personalityProfile ?? ensurePersonalityProfile(player));
+  const contractPersonality = contractPersonalityModifier(player.personalityProfile
+    ?? withIsolatedRng(`extension-personality|${player?.id}`, () => ensurePersonalityProfile(player)));
   if (inSeason && ((player.personality?.moneyPriority ?? 0.6) > 0.75 || contractPersonality.inSeasonNegotiationPenalty > 0)) {
     return { ...base, status: 'declined', code: 'IN_SEASON', reason: 'Won\'t negotiate in-season' };
   }
@@ -9393,7 +9400,7 @@ export function evaluateExtensionTerms({ player, team, resolvedTeamId, contract,
         status: 'declined',
         code: 'CAP_ROOM',
         capHitDelta: diff,
-        reason: `Cap room short by $${(diff - (team.capRoom || 0)).toFixed(1)}M (extension adds $${diff.toFixed(1)}M, room is $${Number(team.capRoom || 0).toFixed(1)}M)`,
+        reason: `${currentSeasonCapRoomLabel(meta)} short by $${(diff - (team.capRoom || 0)).toFixed(1)}M (extension adds $${diff.toFixed(1)}M, room is $${Number(team.capRoom || 0).toFixed(1)}M)`,
       };
     }
     return { ...base, status: 'accepted', capHitDelta: diff };
@@ -9401,21 +9408,13 @@ export function evaluateExtensionTerms({ player, team, resolvedTeamId, contract,
   return { ...base, status: 'counter' };
 }
 
-// ── Handler: GET_EXTENSION_QUOTE ─────────────────────────────────────────────
-// Returns the cheapest terms (at or above the player's extension demand) that
-// evaluateExtensionTerms will accept right now, or the exact reason no terms
-// can be committed (cap room, frozen negotiations, ring-chaser refusal, …).
-async function handleGetExtensionQuote({ playerId, teamId }, id) {
-  const teamCtx = resolveTeamContext(teamId);
-  if (!teamCtx.ok) { post(toUI.ERROR, { message: teamCtx.message }, id); return; }
-  const { teamId: resolvedTeamId, team } = teamCtx;
-  const player = cache.getPlayer(playerId);
-  if (!player) { post(toUI.ERROR, { message: 'Player not found' }, id); return; }
-  if (String(player.teamId) !== String(resolvedTeamId)) {
-    post(toUI.EXTENSION_QUOTE, { playerId, canCommit: false, blockReason: `${player.name ?? 'This player'} is no longer on your roster.` }, id);
-    return;
-  }
-  const meta = ensureDynastyMeta(cache.getMeta());
+/**
+ * The player's extension ask: the cheapest terms, at or above his demand, that
+ * evaluateExtensionTerms accepts right now, or the last terms tried and the
+ * reason when no deal can be committed. Every surface that prices an extension
+ * (view-state `extensionAsk`, GET_EXTENSION_ASK, GET_EXTENSION_QUOTE) reads it.
+ */
+function buildExtensionQuote({ player, team, resolvedTeamId, meta }) {
   const requested = getExtensionDemand(player, meta);
   const years = Math.max(1, Math.round(Number(requested?.yearsTotal ?? requested?.years ?? 2)));
   let terms = {
@@ -9440,13 +9439,44 @@ async function handleGetExtensionQuote({ playerId, teamId }, id) {
     }
     break;
   }
-  const canCommit = evaluation?.status === 'accepted';
+  return { terms, evaluation, canCommit: evaluation?.status === 'accepted' };
+}
+
+/**
+ * Put each expiring player's ask on the Re-Signing view roster (view clones
+ * only), so the table lists the price the modal and the offer check use.
+ */
+function attachExtensionAsks(viewRoster, team, meta) {
+  for (const player of viewRoster) {
+    if (!player || typeof player !== 'object' || Number(player.contract?.years ?? 0) > 1) continue;
+    const rawPlayer = cache.getPlayer(player.id);
+    if (rawPlayer) player.extensionAsk = buildExtensionQuote({ player: rawPlayer, team, resolvedTeamId: team.id, meta }).terms;
+  }
+}
+
+// ── Handler: GET_EXTENSION_QUOTE ─────────────────────────────────────────────
+// Returns the ask above, or the exact reason no terms can be committed (cap
+// room, frozen negotiations, ring-chaser refusal, …).
+async function handleGetExtensionQuote({ playerId, teamId }, id) {
+  const teamCtx = resolveTeamContext(teamId);
+  if (!teamCtx.ok) { post(toUI.ERROR, { message: teamCtx.message }, id); return; }
+  const { teamId: resolvedTeamId, team } = teamCtx;
+  const player = cache.getPlayer(playerId);
+  if (!player) { post(toUI.ERROR, { message: 'Player not found' }, id); return; }
+  if (String(player.teamId) !== String(resolvedTeamId)) {
+    post(toUI.EXTENSION_QUOTE, { playerId, canCommit: false, blockReason: `${player.name ?? 'This player'} is no longer on your roster.` }, id);
+    return;
+  }
+  const meta = ensureDynastyMeta(cache.getMeta());
+  const { terms, evaluation, canCommit } = buildExtensionQuote({ player, team, resolvedTeamId, meta });
   post(toUI.EXTENSION_QUOTE, {
     playerId,
     canCommit,
     terms,
     capHitDelta: evaluation?.capHitDelta ?? null,
     capRoom: Number(team.capRoom ?? 0),
+    // The year that room belongs to: the current season, also during Re-Signing.
+    capYear: Number(meta?.year) || null,
     blockReason: canCommit ? null : (evaluation?.reason ?? 'The player will not extend right now.'),
     blockCode: canCommit ? null : (evaluation?.code ?? null),
   }, id);
@@ -10645,10 +10675,10 @@ function runLegalityValidation({ stage = 'action', teamIds = null, notify = fals
     const first = result.issues[0];
     // Every over-cap team is named, not just whichever sorts first.
     const message = overCapTeams.length > 1
-      ? `[${stage}] ${overCapTeams.length} teams are over cap: ${overCapTeams
+      ? `${overCapTeams.length} teams are over cap: ${overCapTeams
         .map((row) => `${row.abbr ?? `Team ${row.teamId}`} (${Number(row.projectedCap).toFixed(1)}M / ${Number(row.hardCap).toFixed(1)}M)`)
         .join(', ')}.`
-      : `[${stage}] ${first?.message}`;
+      : String(first?.message ?? 'League roster check found an issue.');
     post(toUI.NOTIFICATION, { level: first?.severity === 'error' ? 'warn' : 'info', message });
   }
   return { ...result, overCapTeams };

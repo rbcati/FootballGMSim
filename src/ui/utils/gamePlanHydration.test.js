@@ -13,12 +13,12 @@ describe('resolveGamePlanForLeague', () => {
     });
   });
 
-  it('prefers scoped values over persisted save values', () => {
+  it("prefers the worker's saved plan over local storage, including zero", () => {
     const resolved = resolveGamePlanForLeague({
-      scopedPlan: { kickReturn: 'aggressive', coverage: 'protect_lead' },
-      persistedPlan: { kickReturn: 'balanced', coverage: 'balanced' },
+      scopedPlan: { runPassBalance: 50, blitzFrequency: 60, kickReturn: 'aggressive', coverage: 'protect_lead' },
+      persistedPlan: { runPassBalance: 69, blitzFrequency: 0, kickReturn: 'balanced', coverage: 'balanced' },
     });
-    expect(resolved).toMatchObject({ kickReturn: 'aggressive', coverage: 'protect_lead' });
+    expect(resolved).toMatchObject({ runPassBalance: 69, blitzFrequency: 0, kickReturn: 'balanced', coverage: 'balanced' });
   });
 
   it('falls through field-by-field instead of treating scoped storage as all-or-nothing', () => {

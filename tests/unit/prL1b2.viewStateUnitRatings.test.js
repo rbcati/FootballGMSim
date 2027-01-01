@@ -84,7 +84,9 @@ describe.sequential('PR L1b-2 display-only unit ratings in buildViewState', () =
     // The worker queue is sequential, so this reply means both saves are done.
     const team = (await viewTeams()).find(({ id }) => id === 0);
 
-    expect(team.strategies).toEqual({ offSchemeId: 'SMASHMOUTH', defSchemeId: 'COVER_2' });
+    expect(team.strategies).toEqual({ offSchemeId: 'SMASHMOUTH', defSchemeId: 'COVER_2', gamePlan: { runPassBalance: 35 } });
+    // A copy, so the last state sent keeps its own values for the next delta.
+    expect(team.strategies.gamePlan).not.toBe(cache.getTeam(0).strategies.gamePlan);
     expect(cache.getTeam(0).strategies).toMatchObject({
       ...legacy, offSchemeId: 'SMASHMOUTH', defSchemeId: 'COVER_2', gamePlan: { runPassBalance: 35 },
     });
