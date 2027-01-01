@@ -34,8 +34,8 @@ describe('FreeAgency inline sign form — cap impact summary', () => {
 
     // Current room row.
     expect(summary.textContent).toContain(fmt(capRoom));
-    // "This contract (annual)" deduction row.
-    expect(summary.textContent).toContain('This contract (annual)');
+    // "Cap hit/yr (this contract)" deduction row.
+    expect(summary.textContent).toContain('Cap hit/yr (this contract)');
     expect(summary.textContent).toContain(`-${fmt(annual)}`);
     // Projected room row matches the form's own post-move figure.
     expect(summary.textContent).toContain(fmt(projected));

@@ -25,6 +25,14 @@ import { buildCompletedGamePresentation, openResolvedBoxScore } from "../utils/b
 import { resolveCompletedGameId } from "../utils/gameResultIdentity.js";
 import { getGame as getArchivedGame } from "../../core/archive/gameArchive.ts";
 import { getScheduleViewModel } from "../../state/selectors.js";
+import { getUserPlayoffStatus } from "../utils/userWeeklyGames.js";
+
+/** Why a team has no game in the current playoff round (see getUserPlayoffStatus). */
+const IDLE_PLAYOFF_COPY = {
+  missed: { title: "Missed the playoffs", subtitle: "No playoff games this season." },
+  eliminated: { title: "Eliminated", subtitle: "Out of the playoffs." },
+  bye: { title: "First-round bye", subtitle: "Plays in the Divisional Round." },
+};
 
 const VIEW_LABELS = {
   my_team: "My Team View",
@@ -143,6 +151,25 @@ export default function ScheduleCenter({
     return resolveCanonicalCompletedGame({ league, gameId, scheduleGame: game, archivedGame: archiveState?.key === archiveKey ? archiveState.games[gameId] : null });
   });
   const isPlayoffs = selectedWeek >= 19;
+  const playoffStatus = isPlayoffs && viewMode !== "all_week" && focusTeamId != null && Number(currentWeek) === selectedWeek
+    ? getUserPlayoffStatus({ ...league, userTeamId: focusTeamId })
+    : null;
+  const focusTeamName = teamById[focusTeamId]?.name ?? "Your team";
+  // In the playoffs, a team without a game is usually out, not on a bye.
+  const idleCard = (() => {
+    const idle = IDLE_PLAYOFF_COPY[playoffStatus];
+    if (idle) return { title: `${focusTeamName} — ${idle.title}`, subtitle: idle.subtitle };
+    if (!byeTeamIds.length) return null;
+    const teamList = byeTeamIds.map((id) => teamById[id]?.abbr ?? String(id)).join(", ");
+    if (isPlayoffs) {
+      return focusTeamOnBye
+        ? { title: `${focusTeamName} — No playoff game`, subtitle: `No game in Week ${selectedWeek}.` }
+        : { title: "Not playing this round", subtitle: teamList };
+    }
+    return focusTeamOnBye
+      ? { title: `${focusTeamName} — Bye week`, subtitle: `No regular-season game in Week ${selectedWeek}.` }
+      : { title: "Teams on bye", subtitle: teamList };
+  })();
   const scheduleModel = getScheduleViewModel({ week: currentWeek, userTeamId, schedule }, {
     week: selectedWeek,
     teamId: selectedTeamId,
@@ -264,15 +291,7 @@ export default function ScheduleCenter({
         </div>
       </StickySubnav>
 
-      {byeTeamIds.length > 0 ? (
-        <CompactInsightCard
-          title={focusTeamOnBye ? `${teamById[focusTeamId]?.name ?? "Your team"} — Bye week` : "Teams on bye"}
-          subtitle={focusTeamOnBye
-            ? `No regular-season game in Week ${selectedWeek}.`
-            : byeTeamIds.map((id) => teamById[id]?.abbr ?? String(id)).join(", ")}
-          tone="info"
-        />
-      ) : null}
+      {idleCard ? <CompactInsightCard title={idleCard.title} subtitle={idleCard.subtitle} tone="info" /> : null}
 
       {weekRecapItems.length > 0 ? (
         <SectionCard

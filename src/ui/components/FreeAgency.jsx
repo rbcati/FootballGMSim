@@ -473,7 +473,7 @@ export function PendingOffersPanel({ pendingOffers = [], capSummary = null, onWi
                   <div style={{ fontWeight: 700, fontSize: "var(--text-sm)" }}>
                     {offer.playerName ?? `Player ${offer.playerId}`}{offer.pos ? ` · ${offer.pos}` : ''}
                     <span style={{ color: "var(--text-muted)", fontWeight: 500 }}>
-                      {' '}— {offer.years}y / ${Number(offer.totalValue ?? 0).toFixed(1)}M (${Number(offer.annualCapHit ?? 0).toFixed(1)}M cap/yr)
+                      {' '}— {offer.years}y / ${Number(offer.totalValue ?? 0).toFixed(1)}M (Cap hit/yr ${Number(offer.annualCapHit ?? 0).toFixed(1)}M)
                     </span>
                   </div>
                   <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
@@ -710,7 +710,7 @@ export function SignInlineForm({ player, capRoom, rosterCount = 53, rosterLimit 
               marginTop: 2,
             }}
           >
-            Ask: ${(player._ask ?? resolveDisplayedAskAnnual(player) ?? 0).toFixed(1)}M / yr · {askYearsShown}{" "}
+            Ask: Base/yr ${(player._ask ?? resolveDisplayedAskAnnual(player) ?? 0).toFixed(1)}M · {askYearsShown}{" "}
             years{askBonusShown != null && askBonusShown > 0 ? ` · $${askBonusShown.toFixed(1)}M bonus` : ""}
           </div>
           <ContractOfferInsightBlock player={player} capRoom={capRoom} compact offer={{ contract: offerContract }} />
@@ -754,7 +754,7 @@ export function SignInlineForm({ player, capRoom, rosterCount = 53, rosterLimit 
             <span
               style={{ fontSize: "var(--text-xs)", color: "var(--text-muted)" }}
             >
-              M/yr
+              M Base/yr
             </span>
           </div>
           <span style={{ color: "var(--hairline)" }}>×</span>
@@ -855,7 +855,7 @@ export function SignInlineForm({ player, capRoom, rosterCount = 53, rosterLimit 
           incoming={capBreakdown?.capHit ?? offerCapHit}
           outgoing={0}
           projectedRoom={capBreakdown?.roomAfterSigning}
-          incomingLabel="This contract (annual)"
+          incomingLabel="Cap hit/yr (this contract)"
           projectedLabel="Cap room after signing"
           holds={[
             { label: 'Other pending offers', amount: capBreakdown?.otherPending ?? 0 },
@@ -2108,7 +2108,7 @@ export default function FreeAgency({
                     <div style={{ fontSize: 12, color: "var(--text-muted)" }}>{player?._eval?.archetype?.archetype ?? "Balanced"} · Fit {player?._eval?.schemeFit?.score ?? player.schemeFit ?? 50} ({player?._eval?.schemeFit?.tier ?? "Neutral"})</div>
                     <div style={{ fontSize: 12, color: "var(--text-muted)" }}>{player?._eval?.roleProjection?.replaceContext ?? "Depth option"} · {player?._eval?.simImpact?.summary}</div>
                     <div style={{ fontSize: 12, color: "var(--text-muted)" }}>Playbook {formatPlaybookKnowledge(player?.playbookKnowledge)}</div>
-                    <div style={{ fontSize: 12, marginTop: 4 }}>Demand {(player?.demandProfile?.askAnnual ?? player._ask ?? 0).toFixed(1)}M / yr</div>
+                    <div style={{ fontSize: 12, marginTop: 4 }}>Demand: Base/yr ${(player?.demandProfile?.askAnnual ?? player._ask ?? 0).toFixed(1)}M</div>
                     <ContractOfferInsightBlock player={player} capRoom={capRoom} showReasons />
                     <div style={{ display: "flex", flexWrap: "wrap", gap: 4, marginTop: 4 }}>
                       {getMarketPlayerTags(player, { capRoom, needs: needsSummary?.needs ?? [], surplus: needsSummary?.surplus ?? [] }).map((tag) => (
@@ -2160,7 +2160,7 @@ export default function FreeAgency({
                                    <OvrBadge ovr={player.ovr} />
                                </div>
                                 <div style={{ fontSize: "var(--text-xs)", color: "var(--text-muted)", marginTop: 2 }}>
-                                   Age {player.age} · Ask: ${(player?.demandProfile?.askAnnual ?? player._ask ?? 0).toFixed(1)}M/yr ({askYrs} yr)
+                                   Age {player.age} · Ask: Base/yr ${(player?.demandProfile?.askAnnual ?? player._ask ?? 0).toFixed(1)}M ({askYrs} yr)
                                 </div>
                                 <ContractOfferInsightBlock player={player} capRoom={capRoom} compact />
                                <div style={{ fontSize: 10, color: "var(--text-subtle)", marginTop: 2 }}>

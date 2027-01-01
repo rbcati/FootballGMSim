@@ -20,6 +20,11 @@ function playerName(player) {
   return parts.length >= 2 ? `${parts[0][0]}. ${parts[parts.length - 1]}` : name;
 }
 
+/** "ends with a interception" -> "ends with an interception". */
+export function fixIndefiniteArticle(text) {
+  return typeof text === 'string' ? text.replace(/\b([Aa]) (?=interception\b)/g, '$1n ') : text;
+}
+
 export function getCurrentStandoutPlayers(events = [], visibleCount = events.length) {
   const totals = {
     qb: new Map(),

@@ -180,6 +180,39 @@ describe('buildBoxScoreViewModel', () => {
     expect(vm.statLeaderCards.find((card) => card.key === 'kicking')?.line).toContain('Home K');
   });
 
+  describe('defense leader', () => {
+    const defenseCard = (home) => buildBoxScoreViewModel({
+      game: { homeId: 0, awayId: 2, homeScore: 20, awayScore: 17, playerStats: { home, away: {} } },
+    }).statLeaderCards.find((card) => card.key === 'defense');
+
+    it('compares interceptions, then tackles, when nobody has a sack', () => {
+      const corner = { name: 'Two Picks', stats: { tackles: 3, sacks: 0, interceptions: 2, passesDefended: 2 } };
+      const backer = { name: 'Tackle Machine', stats: { tackles: 12, sacks: 0, interceptions: 0, passesDefended: 0 } };
+      const safety = { name: 'Quiet Safety', stats: { tackles: 2, sacks: 0, interceptions: 0, passesDefended: 4 } };
+      expect(defenseCard({ 1: safety, 2: backer, 3: corner })).toMatchObject({ playerId: 3, statKey: 'interceptions', line: 'Two Picks — 3 tkl, 2 INT, 2 PD' });
+      expect(defenseCard({ 1: safety, 2: backer })).toMatchObject({ playerId: 2, statKey: 'tackles', line: 'Tackle Machine — 12 tkl' });
+    });
+
+    it('still ranks a sack first, and prints passes defended when they are the stat', () => {
+      expect(defenseCard({ 1: { name: 'Edge', stats: { tackles: 1, sacks: 1 } }, 2: { name: 'Backer', stats: { tackles: 12, sacks: 0 } } })).toMatchObject({ playerId: 1, statKey: 'sacks' });
+      expect(defenseCard({ 1: { name: 'Corner', stats: { tackles: 0, sacks: 0, passesDefended: 3 } } }).line).toBe('Corner — 3 PD');
+    });
+  });
+
+  it('writes "an interception" in plays, turning points and scoring rows', () => {
+    const text = 'Home drive ends with a interception.';
+    const vm = buildBoxScoreViewModel({
+      game: {
+        homeId: 0, awayId: 2, homeScore: 20, awayScore: 17,
+        playLog: [{ id: 'p1', text }], turningPoints: [{ id: 't1', text }], scoringSummary: [{ id: 's1', text }],
+      },
+    });
+    const fixed = 'Home drive ends with an interception.';
+    expect(vm.playByPlayRows[0].text).toBe(fixed);
+    expect(vm.turningPointRows[0].text).toBe(fixed);
+    expect(vm.scoringSummary[0].description).toBe(fixed);
+  });
+
   it('exposes winner/tie and unique, deterministic key performers', () => {
     const input = {
       game: {

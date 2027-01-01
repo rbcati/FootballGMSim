@@ -98,6 +98,8 @@ import {
   normalizeShellSectionId,
 } from "../utils/shellNavigation.js";
 import { usePhaseRouteHydration } from "../hooks/usePhaseRouteHydration.js";
+import useModalLayer from "../hooks/useModalLayer.js";
+import { createFocusReturn } from "../utils/focusReturn.js";
 import { getPlayerProfileId, hasValidPlayerProfileId } from "../utils/playerProfileNavigation.js";
 import {
   getSectionSubtitle,
@@ -459,6 +461,9 @@ function LeadersTab({ teams }) {
 // ── Main Component ─────────────────────────────────────────────────────────────
 
 // ── Quick-Jump FAB ─────────────────────────────────────────────────────────
+/** Same as .player-profile-modal in components.css. */
+const GAME_BOOK_Z_INDEX = 1150;
+
 function QuickJumpFab({ onNavigate }) {
   const [open, setOpen] = useState(false);
 
@@ -645,6 +650,32 @@ function AllTimeRecordsPanel({ league, onPlayerSelect }) {
   );
 }
 
+/**
+ * Game Book over the page. It owns focus while it is on top; while a player or
+ * team surface covers it (`covered`), it lets go so that surface can hold focus.
+ * The styles and stacking order are in components.css.
+ */
+function GameBookModal({ onClose, covered, children }) {
+  const modalRef = React.useRef(null);
+  const contentRef = React.useRef(null);
+  const [returnFocus] = useState(() => createFocusReturn({ element: document.activeElement }));
+  const { onKeyDown, zIndex } = useModalLayer(modalRef, {
+    open: !covered,
+    baseZIndex: GAME_BOOK_Z_INDEX,
+    initialFocusRef: contentRef,
+    restoreFocus: !covered,
+    returnFocus,
+  });
+  return (
+    <div ref={modalRef} className="player-profile-modal" role="dialog" aria-modal="true" aria-label="Game Book" style={{ zIndex: covered ? GAME_BOOK_Z_INDEX : zIndex }} onKeyDown={onKeyDown}>
+      <button type="button" className="player-profile-modal-backdrop" onClick={onClose} aria-label="Close Game Book" tabIndex={-1} />
+      <div ref={contentRef} tabIndex={-1} className="player-profile-modal-content" style={{ maxWidth: 'min(1200px, 100vw)', width: '100%', height: '100%', maxHeight: '100dvh' }}>
+        {children}
+      </div>
+    </div>
+  );
+}
+
 export default function LeagueDashboard({
   league,
   lastResults = [],
@@ -697,10 +728,21 @@ export default function LeagueDashboard({
     setSelectedPlayerId(null);
     setSelectedPlayerContext(null);
   }, []);
+  const gameBookOpen = gameDetailModal.open;
+  const closeGameBook = React.useCallback(() => {
+    onGameDetailBack?.();
+    setGameDetailModal({ open: false, gameId: null, source: null });
+  }, [onGameDetailBack]);
+  // The Game Book covers the page, so a link that changes tab from it, or from a
+  // profile opened on top of it, closes it: the new tab would open unseen.
+  const navigateFromOverlay = React.useCallback((destination) => {
+    if (gameBookOpen) closeGameBook();
+    setActiveTab(destination);
+  }, [gameBookOpen, closeGameBook]);
   const handlePlayerProfileNavigate = React.useCallback((destination) => {
     closePlayerProfile();
-    setActiveTab(destination);
-  }, [closePlayerProfile]);
+    navigateFromOverlay(destination);
+  }, [closePlayerProfile, navigateFromOverlay]);
   const [selectedTeamId, setSelectedTeamId] = useState(null);
   const handleTeamSelect = (teamOrId) => {
     const teamId = typeof teamOrId === 'object' ? teamOrId?.id ?? teamOrId?.teamId : teamOrId;
@@ -1749,32 +1791,21 @@ export default function LeagueDashboard({
 
 
       {gameDetailModal.open && gameDetailModal.gameId && (
-        <div className="player-profile-modal" role="dialog" aria-modal="true" aria-label="Game Book">
-          <button
-            type="button"
-            className="player-profile-modal-backdrop"
-            onClick={() => {
-              onGameDetailBack?.();
-              setGameDetailModal({ open: false, gameId: null, source: null });
-            }}
-            aria-label="Close Game Book"
+        <GameBookModal
+          onClose={closeGameBook}
+          covered={quickViewPlayerId != null || selectedPlayerId != null || selectedTeamId != null}
+        >
+          <GameDetailScreen
+            gameId={gameDetailModal.gameId}
+            league={league}
+            actions={actions}
+            onBack={closeGameBook}
+            onNavigate={navigateFromOverlay}
+            onPlayerSelect={handlePlayerSelect}
+            onTeamSelect={handleTeamSelect}
+            backLabel={gameDetailModal.source === 'weekly-results' ? 'Back to Weekly Results' : gameDetailModal.source === 'postgame' ? 'Back to Weekly Briefing' : 'Return to HQ'}
           />
-          <div className="player-profile-modal-content" style={{ maxWidth: 'min(1200px, 100vw)', width: '100%', height: '100%', maxHeight: '100dvh' }}>
-            <GameDetailScreen
-              gameId={gameDetailModal.gameId}
-              league={league}
-              actions={actions}
-              onBack={() => {
-                onGameDetailBack?.();
-                setGameDetailModal({ open: false, gameId: null, source: null });
-              }}
-              onNavigate={setActiveTab}
-              onPlayerSelect={handlePlayerSelect}
-              onTeamSelect={handleTeamSelect}
-              backLabel={gameDetailModal.source === 'weekly-results' ? 'Back to Weekly Results' : gameDetailModal.source === 'postgame' ? 'Back to Weekly Briefing' : 'Return to HQ'}
-            />
-          </div>
-        </div>
+        </GameBookModal>
       )}
 
       {/* ── Player Profile modal ── */}
@@ -1799,7 +1830,7 @@ export default function LeagueDashboard({
               onOpenBoxScore={(gameId) => openGameDetail(gameId, selectedPlayerContext?.source === 'weekly-results' ? 'Weekly Results' : 'Game Detail')}
               onFocusLeagueHistorySeason={(seasonId) => {
                 setHistorySelectedSeasonId(seasonId);
-                setActiveTab('History');
+                navigateFromOverlay('History');
               }}
             />
           </PlayerProfileModalBoundary>
@@ -1818,7 +1849,7 @@ export default function LeagueDashboard({
             }}
             actions={actions}
             league={league}
-            onNavigate={setActiveTab}
+            onNavigate={navigateFromOverlay}
           />
         </TabErrorBoundary>
       )}

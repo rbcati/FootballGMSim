@@ -100,6 +100,26 @@
   overflow: hidden;
 }
 
+/* The card stays dark in light mode, so its scores and labels keep light text. */
+body.theme-light .matchup-card {
+  --text: #f4f7fb;
+  --text-muted: rgba(244, 247, 251, 0.76);
+  --text-subtle: rgba(244, 247, 251, 0.66);
+  --accent: #6ea8ff;
+  --success: #34C759;
+  --hairline-strong: rgba(255, 255, 255, 0.15);
+}
+@media (prefers-color-scheme: light) {
+  :root:not(.force-dark) .matchup-card {
+    --text: #f4f7fb;
+    --text-muted: rgba(244, 247, 251, 0.76);
+    --text-subtle: rgba(244, 247, 251, 0.66);
+    --accent: #6ea8ff;
+    --success: #34C759;
+    --hairline-strong: rgba(255, 255, 255, 0.15);
+  }
+}
+
 .clickable-card {
   cursor: pointer;
   transition: transform 0.16s ease, box-shadow 0.16s ease, border-color 0.16s ease, filter 0.16s ease;

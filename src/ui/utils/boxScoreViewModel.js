@@ -3,6 +3,7 @@ import { isScoringLikeLog, normalizePlayLogEntry } from '../../core/gameEvents.j
 import { buildGameFlowSummary } from '../../core/sim/gameFlowSummary.js';
 import { buildLeaguePlayerMap, resolvePlayerName } from './playerNameResolver.js';
 import { buildSpecialTeamsSummary } from './specialTeamsSummary.js';
+import { fixIndefiniteArticle } from './liveGamePresentation.js';
 
 const QUALITY = { full: 'Full detail', partial: 'Partial detail', score: 'Score only', missing: 'Missing detail' };
 
@@ -175,23 +176,20 @@ function formatPlayerName(player) {
   return player?.name ?? player?.playerName ?? (player?.playerId != null ? `Player #${player.playerId}` : 'Player');
 }
 
-function firstFiniteStat(stats = {}, keys = []) {
-  for (const key of keys) {
-    const value = toNum(stats?.[key]);
-    if (value != null) return { key, value };
-  }
-  return null;
+/** The stat a leader is known for: the first one above zero, else the first recorded. */
+function leadingStatKey(stats = {}, keys = []) {
+  return keys.find((key) => toNum(stats?.[key]) > 0)
+    ?? keys.find((key) => toNum(stats?.[key]) != null)
+    ?? null;
 }
 
 function sortLeaderCandidates(players, primaryKeys = [], tieKeys = []) {
   return [...players].sort((a, b) => {
-    const aPrimary = firstFiniteStat(a?.stats, primaryKeys)?.value ?? -Infinity;
-    const bPrimary = firstFiniteStat(b?.stats, primaryKeys)?.value ?? -Infinity;
-    if (aPrimary !== bPrimary) return bPrimary - aPrimary;
-    for (const key of tieKeys) {
-      const aTie = toNum(a?.stats?.[key]) ?? -Infinity;
-      const bTie = toNum(b?.stats?.[key]) ?? -Infinity;
-      if (aTie !== bTie) return bTie - aTie;
+    // Every key is compared in order, so players level on one stat (often zero
+    // sacks) are separated by the next. An unrecorded stat counts as zero.
+    for (const key of [...primaryKeys, ...tieKeys]) {
+      const diff = (toNum(b?.stats?.[key]) ?? 0) - (toNum(a?.stats?.[key]) ?? 0);
+      if (diff !== 0) return diff;
     }
     return String(a?.teamSide ?? '').localeCompare(String(b?.teamSide ?? ''))
       || String(formatPlayerName(a)).localeCompare(String(formatPlayerName(b)))
@@ -215,7 +213,7 @@ const LEADER_SPECS = [
   { key: 'passing', label: 'Passing', includeKeys: ['passAtt', 'passYd'], primaryKeys: ['passYd'], tieKeys: ['passTD', 'passComp'], lineKeys: [['passYd', 'yds'], ['passTD', 'TD'], ['interceptions', 'INT']] },
   { key: 'rushing', label: 'Rushing', includeKeys: ['rushAtt', 'rushYd'], primaryKeys: ['rushYd'], tieKeys: ['rushTD', 'rushAtt'], lineKeys: [['rushYd', 'yds'], ['rushTD', 'TD'], ['rushAtt', 'att']] },
   { key: 'receiving', label: 'Receiving', includeKeys: ['targets', 'receptions', 'recYd'], primaryKeys: ['recYd'], tieKeys: ['recTD', 'receptions'], lineKeys: [['recYd', 'yds'], ['recTD', 'TD'], ['receptions', 'rec']] },
-  { key: 'defense', label: 'Defense', includeKeys: ['tackles', 'sacks', 'interceptions', 'passesDefended', 'forcedFumbles'], primaryKeys: ['sacks', 'interceptions', 'tackles'], tieKeys: ['passesDefended', 'forcedFumbles'], lineKeys: [['tackles', 'tkl'], ['sacks', 'sack'], ['interceptions', 'INT'], ['forcedFumbles', 'FF']] },
+  { key: 'defense', label: 'Defense', includeKeys: ['tackles', 'sacks', 'interceptions', 'passesDefended', 'forcedFumbles'], primaryKeys: ['sacks', 'interceptions', 'tackles'], tieKeys: ['passesDefended', 'forcedFumbles'], lineKeys: [['tackles', 'tkl'], ['sacks', 'sack'], ['interceptions', 'INT'], ['passesDefended', 'PD'], ['forcedFumbles', 'FF']] },
   { key: 'kicking', label: 'Kicking', includeKeys: ['fieldGoalsAttempted', 'extraPointsAttempted', 'points'], primaryKeys: ['points', 'fieldGoalsMade'], tieKeys: ['extraPointsMade'], lineKeys: [['points', 'pts'], ['fieldGoalsMade', 'FGM'], ['fieldGoalsAttempted', 'FGA'], ['extraPointsMade', 'XPM']] },
 ];
 
@@ -238,7 +236,7 @@ export function buildStatLeaderCards(playerTables = {}) {
       playerId: player?.playerId ?? null,
       teamSide: player?.teamSide ?? null,
       teamId: player?.teamId ?? null,
-      statKey: player ? firstFiniteStat(player?.stats, spec.primaryKeys)?.key ?? null : null,
+      statKey: player ? leadingStatKey(player?.stats, spec.primaryKeys) : null,
       line: formatLeaderLine(player, spec.lineKeys),
       available: Boolean(player),
     };
@@ -257,7 +255,7 @@ function normalizeScoringSummary(rows) {
     time: row?.time ?? row?.clock ?? null,
     teamAbbr: row?.teamAbbr ?? row?.team ?? null,
     type: row?.type ?? row?.scoreType ?? null,
-    description: row?.description ?? row?.text ?? null,
+    description: fixIndefiniteArticle(row?.description ?? row?.text ?? null),
     scoreAfter: row?.scoreAfter ?? row?.runningScore ?? row?.score ?? null,
   }));
 }
@@ -360,9 +358,9 @@ function normalizePlayByPlayRows(payload = {}, teams = {}) {
     .filter((row) => row && typeof row === 'object')
     .map((row, idx) => {
       const normalized = normalizePlayLogEntry(row, idx, { homeId: teams.home?.id, awayId: teams.away?.id });
-      const text = normalized.text && normalized.text !== 'Play'
+      const text = fixIndefiniteArticle(normalized.text && normalized.text !== 'Play'
         ? normalized.text
-        : (row?.playText ?? row?.description ?? row?.summary ?? row?.result ?? 'Play');
+        : (row?.playText ?? row?.description ?? row?.summary ?? row?.result ?? 'Play'));
       const tagData = classifyPlayRow({ ...normalized, text });
       const teamId = normalized.teamId ?? normalized.offenseTeamId ?? row?.teamId ?? row?.scoringTeamId ?? null;
       const rawClock = normalized.clock || row?.clockSec || row?.timeSec || row?.timeLeftSec || row?.time || row?.timeLeft;
@@ -407,7 +405,7 @@ function normalizeTurningPointRows({ payload = {}, scoringSummary = [], playByPl
           clock: pickFirst(row, ['clock', 'time', 'timeLeft']),
           teamId,
           teamAbbr: row?.teamAbbr ?? row?.abbr ?? row?.team ?? teamAbbrForId(teamId, teams),
-          text: pickFirst(row, ['text', 'description', 'summary']) ?? 'Turning point',
+          text: fixIndefiniteArticle(pickFirst(row, ['text', 'description', 'summary'])) ?? 'Turning point',
           source: 'recorded',
           inferred: false,
         };

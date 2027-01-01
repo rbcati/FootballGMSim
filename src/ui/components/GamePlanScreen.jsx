@@ -67,7 +67,7 @@ function PlanSlider({ label, leftLabel, rightLabel, value, onChange, color = "va
       </div>
       <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
         <span style={{ fontSize: "0.62rem", color: "var(--text-subtle)", width: 48, flexShrink: 0, textAlign: "right" }}>{leftLabel}</span>
-        <input type="range" min={0} max={100} value={value} onChange={e => onChange(Number(e.target.value))} style={{ flex: 1, accentColor: color, height: 4, cursor: "pointer", WebkitAppearance: "none", appearance: "none" }} />
+        <input type="range" min={0} max={100} value={value} onChange={e => onChange(Number(e.target.value))} className="app-range-slider" style={{ flex: 1, "--range-color": color }} />
         <span style={{ fontSize: "0.62rem", color: "var(--text-subtle)", width: 48, flexShrink: 0 }}>{rightLabel}</span>
       </div>
       {hint ? <p style={{ margin: "6px 0 0", fontSize: "0.68rem", lineHeight: 1.4, color: "var(--text-muted)" }}>{hint}</p> : null}

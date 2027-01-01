@@ -71,6 +71,16 @@ describe('GamePlanScreen', () => {
     });
   });
 
+  it('gives every plan slider the shared visible style', () => {
+    render(<GamePlanScreen league={league} actions={{ updateStrategy: vi.fn() }} />);
+    const sliders = screen.getAllByRole('slider');
+    expect(sliders.length).toBeGreaterThanOrEqual(4);
+    for (const slider of sliders) {
+      expect(slider.className).toBe('app-range-slider');
+      expect(slider.style.getPropertyValue('--range-color')).not.toBe('');
+    }
+  });
+
   it('renders missing opponent fallback safely', () => {
     const noOpp = { ...league, schedule: { weeks: [] } };
     render(<GamePlanScreen league={noOpp} actions={{ updateStrategy: vi.fn() }} />);

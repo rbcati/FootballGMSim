@@ -4,8 +4,45 @@ import { buildDraftProfileContext } from '../utils/playerProfileContext.js';
 import { buildProspectScoutingReport } from '../../core/scoutingModel.js';
 
 const POS_FILTERS = ['ALL', 'QB', 'WR', 'RB', 'TE', 'OL', 'DL', 'LB', 'CB', 'S', 'K', 'P'];
-const FILTERS = ['all', 'need', 'starter_path', 'young_upside', 'safe_pick', 'high_risk', 'bargain'];
-const SORTS = ['board_rank', 'best_fit', 'ovr', 'potential', 'projected_round', 'scouting_confidence', 'lowest_risk'];
+const FILTERS = [
+  ['all', 'All'],
+  ['need', 'Team need'],
+  ['starter_path', 'Starter path'],
+  ['young_upside', 'Young upside'],
+  ['safe_pick', 'Safe pick'],
+  ['high_risk', 'High risk'],
+  ['bargain', 'Bargain'],
+];
+const SORTS = [
+  ['board_rank', 'Board rank'],
+  ['best_fit', 'Best fit'],
+  ['ovr', 'OVR'],
+  ['potential', 'Potential'],
+  ['projected_round', 'Projected round'],
+  ['scouting_confidence', 'Scouting confidence'],
+  ['lowest_risk', 'Lowest risk'],
+];
+
+/**
+ * Picks for this draft: the live draft's own list once it has one, else the
+ * picks the team holds for the current draft season (`pick.season` is on the
+ * `league.year` clock). Slots are not known before the draft order is set, so
+ * only the round is passed on.
+ */
+function getCurrentDraftPicks(league, userTeam) {
+  const livePicks = league?.draftState?.picks;
+  if (Array.isArray(livePicks) && livePicks.length) return livePicks;
+  if (!Array.isArray(userTeam?.picks)) return userTeam?.draftPicks ?? [];
+  return userTeam.picks
+    .filter((pick) => Number(pick?.season) === Number(league?.year))
+    .map((pick) => ({
+      id: pick.id,
+      round: pick.round,
+      year: pick.season,
+      teamId: pick.currentOwner ?? userTeam.id,
+      originalTeamId: pick.originalOwner ?? null,
+    }));
+}
 
 export default function DraftBigBoard({ league, onPlayerSelect }) {
   const prospects = Array.isArray(league?.draftClass) ? league?.draftClass : [];
@@ -22,12 +59,12 @@ export default function DraftBigBoard({ league, onPlayerSelect }) {
     team: userTeam,
     roster: userTeam?.roster ?? [],
     prospects,
-    draftPicks: league?.draftState?.picks ?? userTeam?.draftPicks ?? [],
+    draftPicks: getCurrentDraftPicks(league, userTeam),
     teamBuilder: league?.teamBuilderAnalysis ?? null,
     shortlistIds: watchlist,
     manualOrderIds: manualOrder,
     phase: league?.phase,
-  }), [userTeam, prospects, league?.draftState?.picks, league?.teamBuilderAnalysis, league?.phase, watchlist, manualOrder]);
+  }), [userTeam, prospects, league?.draftState?.picks, league?.year, league?.teamBuilderAnalysis, league?.phase, watchlist, manualOrder]);
 
   const visibleProspects = useMemo(() => analysis.prospectRows.filter((p) => {
     if (viewMode === 'watchlist' && !p.isShortlist) return false;
@@ -82,8 +119,8 @@ export default function DraftBigBoard({ league, onPlayerSelect }) {
     <h4 style={{ marginTop: 10 }}>Board Controls</h4>
     <div><button className="btn" onClick={() => setViewMode('board')}>Board</button><button className="btn" onClick={() => setViewMode('watchlist')}>Watchlist</button></div>
     <input aria-label="Search prospects" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search name / pos / college" style={{ width: '100%', marginTop: 6 }} />
-    <div style={{ display:'flex', gap:6, flexWrap:'wrap' }}>{FILTERS.map((f)=><button key={f} className="btn" onClick={()=>setActiveFilter(f)}>{f}</button>)}{POS_FILTERS.map((p)=><button key={p} className="btn" onClick={()=>setPositionFilter(p)}>{p}</button>)}</div>
-    <select aria-label="Sort prospects" value={sortBy} onChange={(e) => setSortBy(e.target.value)}>{SORTS.map((s) => <option key={s} value={s}>{s}</option>)}</select>
+    <div style={{ display:'flex', gap:6, flexWrap:'wrap' }}>{FILTERS.map(([key, label])=><button key={key} className="btn" onClick={()=>setActiveFilter(key)}>{label}</button>)}{POS_FILTERS.map((p)=><button key={p} className="btn" onClick={()=>setPositionFilter(p)}>{p}</button>)}</div>
+    <select aria-label="Sort prospects" value={sortBy} onChange={(e) => setSortBy(e.target.value)}>{SORTS.map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select>
     <h4 style={{ marginTop: 10 }}>Prospect Board</h4>
     {visibleProspects.length===0 ? <div style={{fontSize:12}}>No prospects available for current filters.</div> : visibleProspects.map((p) => {
       const rawProspect = (prospects ?? []).find((x) => String(x?.id) === String(p.prospectId)) ?? p;
@@ -103,6 +140,6 @@ export default function DraftBigBoard({ league, onPlayerSelect }) {
       );
     })}
     <h4 style={{ marginTop: 10 }}>Pick Assets</h4>
-    {analysis.pickAssets.length===0 ? <div style={{fontSize:12}}>No user picks available.</div> : analysis.pickAssets.slice(0,6).map((pick)=><div key={pick.pickId} style={{fontSize:12}}>{pick.label} · value {pick.pickValue} · {pick.targetTier}</div>)}
+    {analysis.pickAssets.length===0 ? <div style={{fontSize:12}}>No user picks available.</div> : analysis.pickAssets.map((pick)=><div key={pick.pickId} style={{fontSize:12}}>{pick.label} · value {pick.pickValue} · {pick.targetTier}</div>)}
   </div>;
 }

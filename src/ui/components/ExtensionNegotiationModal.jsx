@@ -287,7 +287,11 @@ export default function ExtensionNegotiationModal({
                 {safeRound(toFiniteNumber(offer?.yearsTotal ?? offer?.years, askYears), 0)} Years
                 <br />
                 <span style={{ fontSize: "0.62em", color: "var(--text)" }}>
-                  {formatMoneyM(toFiniteNumber(offer?.baseAnnual, askBaseAnnual))} / yr
+                  Base/yr: {formatMoneyM(toFiniteNumber(offer?.baseAnnual, askBaseAnnual))}
+                </span>
+                <br />
+                <span data-testid="extension-cap-hit" style={{ fontSize: "0.62em", color: "var(--text)" }}>
+                  Cap hit/yr: {formatMoneyM(annualCapHit(offer ?? ask))}
                 </span>
               </div>
               <div
