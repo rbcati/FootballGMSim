@@ -1070,6 +1070,8 @@ function repairRosterAndTeamLinks({ reason = 'load' } = {}) {
       playerTeamMap.set(teamId, rosterFromPool);
     }
 
+    // Roster links only. Loading must not store ovr or unit ratings on the team:
+    // sim prep reads them, so a reload would change the next week's inputs.
     const repairedRoster = rosterFromPool;
     const shouldRepair = (team?.roster ?? []).length === 0 && (Number(team?.rosterCount ?? 0) >= 53 || repairedRoster.length >= 53);
     if (shouldRepair || repairedRoster.length !== (team?.roster ?? []).length) {
@@ -1077,11 +1079,8 @@ function repairRosterAndTeamLinks({ reason = 'load' } = {}) {
         roster: repairedRoster,
         rosterIds: repairedRoster.map((p) => p.id),
         rosterCount: repairedRoster.length,
-        ...deriveTeamUnitRatings(teamId, repairedRoster),
       });
       repairedTeams += 1;
-    } else {
-      cache.updateTeam(teamId, deriveTeamUnitRatings(teamId, repairedRoster));
     }
   }
 
@@ -1312,10 +1311,10 @@ function buildViewState() {
     if (meta?.phase === 'offseason_resign' && sameEntityId(t.id, meta?.userTeamId)) {
       attachExtensionAsks(roster, t, meta);
     }
-    // Readout-only: rate the units from the current roster and send just the two
-    // display fields. Never spread this result or store it on the team: sim prep
+    // Readout-only: rate the units from the current roster, and fill in ratings
+    // the team does not store. Never store this result on the team: sim prep
     // reads a stored offenseRating/defenseRating before team.ovr.
-    const { offOvr, defOvr } = deriveTeamUnitRatings(t.id, roster);
+    const { offOvr, defOvr, ovr: rosterOvr } = deriveTeamUnitRatings(t.id, roster);
     return ({
     id:        t.id,
     name:      t.name,
@@ -1335,11 +1334,11 @@ function buildViewState() {
     ...(Number.isFinite(Number(t.projectedCapRoomNextYear)) && t.projectedCapRoomNextYear != null
       ? { projectedCapRoomNextYear: Number(t.projectedCapRoomNextYear) }
       : {}),
-    ovr:       t.ovr       ?? 75,
-    offenseRating: t.offenseRating ?? t.offRating ?? t.offOvr ?? 0,
-    defenseRating: t.defenseRating ?? t.defRating ?? t.defOvr ?? 0,
-    offRating: t.offRating ?? t.offenseRating ?? t.offOvr ?? 0,
-    defRating: t.defRating ?? t.defenseRating ?? t.defOvr ?? 0,
+    ovr:       t.ovr       ?? (rosterOvr || 75),
+    offenseRating: t.offenseRating ?? t.offRating ?? t.offOvr ?? offOvr,
+    defenseRating: t.defenseRating ?? t.defRating ?? t.defOvr ?? defOvr,
+    offRating: t.offRating ?? t.offenseRating ?? t.offOvr ?? offOvr,
+    defRating: t.defRating ?? t.defenseRating ?? t.defOvr ?? defOvr,
     offOvr,
     defOvr,
     strategies: {
@@ -2763,7 +2762,7 @@ async function handleLoadSave({ leagueId }, id) {
       for (const team of cache.getAllTeams()) {
         recalculateTeamCap(team.id, { debugReason: 'load-save' });
         const normalizedStaff = ensureTeamStaff(team, { year: Number(meta?.year ?? 2025) });
-        cache.updateTeam(team.id, { staff: normalizedStaff, ...deriveTeamUnitRatings(team.id) });
+        cache.updateTeam(team.id, { staff: normalizedStaff });
       }
       const loadDepthIntegrity = validateAndRepairAllTeamDepthCharts('load-save');
       if (loadDepthIntegrity.modifiedCount > 0) {
@@ -7757,7 +7756,6 @@ async function handleImportSave({ data, saveName }, id) {
     repairRosterAndTeamLinks({ reason: 'import-save' });
     for (const team of cache.getAllTeams()) {
       recalculateTeamCap(team.id);
-      cache.updateTeam(team.id, deriveTeamUnitRatings(team.id));
     }
     const importedEconomy = normalizeLeagueEconomy(meta?.economy ?? {}, { year: meta?.year });
     cache.setMeta({

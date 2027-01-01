@@ -51,8 +51,10 @@ describe.sequential('PR L1b-2 display-only unit ratings in buildViewState', () =
       expect(team.defOvr).toBe(meanOfBest(roster, DEFENSE));
       expect(team.offOvr).toBeGreaterThan(0);
       expect(team.defOvr).toBeGreaterThan(0);
-      // The sim-facing fields are not filled in from the display rating.
-      expect(team).toMatchObject({ offenseRating: 0, defenseRating: 0, offRating: 0, defRating: 0 });
+      // Screens read these first, so a team that stores none shows its real units, not 0.
+      expect(team).toMatchObject({
+        offenseRating: team.offOvr, defenseRating: team.defOvr, offRating: team.offOvr, defRating: team.defOvr,
+      });
     }
     // Absent before, absent after: sim prep still falls back to team.ovr.
     expect(cache.getAllTeams()).toEqual(before);
