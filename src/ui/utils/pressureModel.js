@@ -133,14 +133,15 @@ export function deriveFranchisePressure(league, { intel = null, direction = 'bal
   const wins = safeNum(userTeam?.wins, 0);
   const losses = safeNum(userTeam?.losses, 0);
   const ties = safeNum(userTeam?.ties, 0);
-  const games = Math.max(1, wins + losses + ties);
+  const games = wins + losses + ties;
   const week = safeNum(league?.week, 1);
-  const winPct = (wins + ties * 0.5) / games;
+  const expected = expectedWinPctByDirection(direction);
+  // Before the first game there is no record to judge: 0-0 is on pace, not 0%.
+  const winPct = games > 0 ? (wins + ties * 0.5) / games : expected;
   const streak = computeStreak(userTeam?.recentResults ?? []);
   const capRoom = safeNum(userTeam?.capRoom ?? userTeam?.capSpace, 0);
   const ownerApprovalBase = safeNum(league?.ownerApproval ?? league?.ownerMood, 60);
   const fanApprovalBase = safeNum(userTeam?.fanApproval ?? league?.fanApproval, Math.round(30 + winPct * 70));
-  const expected = expectedWinPctByDirection(direction);
   const performanceDelta = winPct - expected;
   const roster = Array.isArray(userTeam?.roster) ? userTeam.roster : [];
   const starCount = roster.filter((p) => safeNum(p?.ovr, 0) >= 88).length;

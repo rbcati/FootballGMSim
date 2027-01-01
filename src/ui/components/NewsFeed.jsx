@@ -2,6 +2,7 @@ import React, { useMemo, useState, useEffect } from 'react';
 import { deriveFranchisePressure } from '../utils/pressureModel.js';
 import { buildTeamIntelligence } from '../utils/teamIntelligence.js';
 import { buildNewsDeskModel } from '../utils/newsDesk.js';
+import { formatPhase } from '../utils/displayLabels.js';
 import {
   CompactInsightCard,
   CompactListRow,
@@ -101,7 +102,7 @@ function LeadStory({ item, league, onTeamSelect, onOpenBoxScore, onPlayerSelect 
   return (
     <SectionCard
       title={<><NewsIcon item={item} />{item?.headline}</>}
-      subtitle={`Week ${item?.week ?? '-'} · ${item?.phase ?? 'season'}${item?._teamRelevant ? ' · Your team context' : ''}`}
+      subtitle={`Week ${item?.week ?? '-'} · ${formatPhase(item?.phase, 'Season')}${item?._teamRelevant ? ' · Your team context' : ''}`}
       variant="info"
       actions={(
         <div className="app-news-row-chips">
@@ -124,7 +125,7 @@ function StoryRow({ item, league, onTeamSelect, onOpenBoxScore, onPlayerSelect }
       subtitle={item?.body}
       meta={(
         <div className="app-news-row-meta">
-          <span>W{item?.week ?? '-'} · {item?.phase ?? 'season'}{item?._teamRelevant ? ' · Team' : ''}</span>
+          <span>W{item?.week ?? '-'} · {formatPhase(item?.phase, 'Season')}{item?._teamRelevant ? ' · Team' : ''}</span>
           <div className="app-news-row-chips">
             <StatusChip label={item?._categoryLabel} tone="league" />
             <StatusChip label={item?.priority ?? 'low'} tone={priorityTone[item?.priority] ?? 'league'} />

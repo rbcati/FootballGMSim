@@ -3,6 +3,7 @@ import React from 'react';
 import { afterEach, describe, expect, it } from 'vitest';
 import { cleanup, render, screen } from '@testing-library/react';
 import FranchiseSummaryPanel from './FranchiseSummaryPanel.jsx';
+import { deriveLineupRatingSnapshot } from '../utils/lineupCommandCenter.js';
 import { planContractExpiry } from '../../core/contracts/contractExpiry.js';
 import {
   deriveExpiringContractCount,
@@ -223,13 +224,20 @@ describe('FranchiseSummaryPanel phase, ratings and roster spots', () => {
     expect(text('phase')).toBe('Phase: Regular Season');
   });
 
-  it('shows "—" for unit ratings the worker has not set, and real ones as they are', () => {
-    show({ offOvr: 0, defOvr: 0 });
+  it('falls back to worker ratings without a roster, and "—" when those are unset', () => {
+    show({ roster: [], offOvr: 0, defOvr: 0 });
     expect(text('team-ovr')).toBe('76 (O — / D —)');
-    show();
+    show({ roster: undefined });
     expect(text('team-ovr')).toBe('76 (O — / D —)');
-    show({ offOvr: 80, defOvr: 83 });
+    show({ roster: [], offOvr: 80, defOvr: 83 });
     expect(text('team-ovr')).toBe('76 (O 80 / D 83)');
+  });
+
+  it('rates a hydrated roster from its lineup, not the stored worker values', () => {
+    const roster = [{ id: 'q', pos: 'QB', ovr: 88, teamId: USER }, { id: 'c', pos: 'CB', ovr: 70, teamId: USER }];
+    const snapshot = deriveLineupRatingSnapshot({ team: { id: USER }, roster });
+    show({ roster, ovr: 12, offOvr: 13, defOvr: 14 });
+    expect(text('team-ovr')).toBe(`${snapshot.overall} (O ${snapshot.offense} / D ${snapshot.defense})`);
   });
 
   it('counts roster spots from the roster, then the summary count, else "—"', () => {

@@ -47,6 +47,14 @@ describe('NewsFeed', () => {
 
 
 
+  it('formats story phases in the lead and in every row', () => {
+    const newsItems = league.newsItems.map((item) => ({ ...item, phase: 'offseason_resign' }));
+    const { container } = render(<NewsFeed league={{ ...league, newsItems }} />);
+    expect(container.textContent).toContain('Week 7 · Re-Signing');
+    expect(container.textContent).toContain('W7 · Re-Signing');
+    expect(container.textContent).not.toContain('offseason_resign');
+  });
+
   it('renders recoverable unavailable actions for stale player and team references', () => {
     const html = renderToString(
       <NewsFeed

@@ -2,17 +2,12 @@ import React, { useMemo } from "react";
 import { deriveTeamCapSnapshot, formatMoneyM, formatPercent } from "../utils/numberFormatting.js";
 import { deriveFranchisePressure } from "../utils/pressureModel.js";
 import { formatPhase } from "../utils/displayLabels.js";
+import { deriveTeamDisplayRatings } from "../utils/hqCommandCenterV2.js";
 import { deriveExpiringContractCount, deriveNextDraftPickCount } from "../utils/franchiseSummaryCounters.js";
 
 function safeNumber(value, fallback = 0) {
   const n = Number(value);
   return Number.isFinite(n) ? n : fallback;
-}
-
-/** A unit rating of 0 means the worker has not rated the unit yet, not a real 0. */
-function ratingLabel(value) {
-  const rating = safeNumber(value);
-  return rating > 0 ? String(rating) : "—";
 }
 
 /** Prefer the hydrated roster over the summary count; "—" when neither is known. */
@@ -52,6 +47,8 @@ export default function FranchiseSummaryPanel({ league, compact = false, classNa
     () => (league?.teams ?? []).find((t) => Number(t.id) === Number(league?.userTeamId)),
     [league],
   );
+  // Same canonical lineup ratings as the Dashboard and Team Hub.
+  const ratings = useMemo(() => (userTeam ? deriveTeamDisplayRatings(userTeam) : null), [userTeam]);
   if (!league || !userTeam) return null;
 
   // Baseline cap snapshot: canonical worker fields, "—" when unavailable.
@@ -76,7 +73,7 @@ export default function FranchiseSummaryPanel({ league, compact = false, classNa
         <div className="franchise-summary-grid primary">
           <Tile label="Record" value={record} />
           <Tile label="Conf / Playoff line" value={`#${rank?.confRank ?? "—"} conf · line ${rank?.playoffLineRecord ?? "—"}`} />
-          <Tile label="Team OVR" value={`${safeNumber(userTeam.ovr, "—")} (O ${ratingLabel(userTeam.offOvr)} / D ${ratingLabel(userTeam.defOvr)})`} testId="franchise-summary-team-ovr" />
+          <Tile label="Team OVR" value={`${ratings.overall ?? "—"} (O ${ratings.offense ?? "—"} / D ${ratings.defense ?? "—"})`} testId="franchise-summary-team-ovr" />
           <Tile label="Cap Room" value={formatMoneyM(cap.capRoom)} testId="franchise-summary-cap-room" />
           <Tile label="Owner / Fans / Media" value={`${formatPercent(league.ownerApproval ?? league.ownerMood, "—", { digits: 0 })} · ${pressure?.fans?.state ?? "Steady"} · ${pressure?.media?.state ?? "Neutral"}`} />
         </div>

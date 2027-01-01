@@ -25,6 +25,12 @@ describe('MobileNav', () => {
     expect(BOTTOM_TABS.filter((tab) => tab.action === 'section').map((tab) => tab.value)).toEqual(Object.values(SHELL_SECTIONS));
   });
 
+  it('names the phase in the More menu instead of the raw token', () => {
+    const html = renderToString(<MobileNav activeSection={SHELL_SECTIONS.dashboard} league={{ year: 2026, phase: 'DRAFT_COMBINE' }} />);
+    expect(html).toContain('Draft Combine');
+    expect(html).not.toContain('DRAFT_COMBINE');
+  });
+
   it('routes Saves to its App owner and closes the drawer', () => {
     const onAppAction = vi.fn();
     const onDestinationChange = vi.fn();

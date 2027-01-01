@@ -68,6 +68,7 @@ import {
   shouldShowNewFranchiseBootstrapGate,
   summarizeBootstrapState,
 } from './utils/leagueBootstrap.js';
+import { formatPhase } from './utils/displayLabels.js';
 import { pruneWeeklyPrepStorage } from './utils/weeklyPrep.js';
 import { transitionWeeklyPrep } from './utils/weeklyPrepTransition.js';
 import { getLeagueIdentity } from './utils/leagueIdentity.js';
@@ -765,7 +766,7 @@ function AppContent() {
     if (!Array.isArray(lastResults) || lastResults.length === 0) return;
     if (userGameLogs) return; // watch mode handles its own PostGameScreen
     if (postGameResult) return; // watch-mode overlay already up
-    if (!league?.userTeamId) return;
+    if (league?.userTeamId == null) return; // team id 0 (Buffalo) is a real team
 
     const simWeek = lastSimWeek ?? Math.max(1, (league?.week ?? 1) - 1);
     if (lastShownSkipWeekRef.current === simWeek) return; // already shown for this week
@@ -1384,16 +1385,7 @@ function AppContent() {
             <span className="app-season-sep">&middot;</span>
             <span>{safeWeek ? `Week ${safeWeek}` : 'Offseason'}</span>
             <span className="app-season-sep">&middot;</span>
-            <span className="app-phase-badge">{
-              safePhase === 'regular' ? 'Regular Season' :
-              safePhase === 'playoffs' ? 'Playoffs' :
-              safePhase === 'preseason' ? 'Preseason' :
-              safePhase === 'offseason_resign' ? 'Re-Signing' :
-              safePhase === 'offseason' ? 'Offseason' :
-              safePhase === 'free_agency' ? 'Free Agency' :
-              safePhase === 'draft' ? 'Draft' :
-              safePhase
-            }</span>
+            <span className="app-phase-badge">{formatPhase(safePhase)}</span>
             {userTeam && (
               <>
                 <span className="app-season-sep">&middot;</span>

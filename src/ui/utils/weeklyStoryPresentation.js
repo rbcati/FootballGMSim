@@ -119,6 +119,9 @@ function buildUserTakeaways(vm) {
   return [`${winner} won ${vm.finalScore[winnerSide]}–${vm.finalScore[loserSide]}; detailed game evidence was not recorded.`];
 }
 
+// Always sorts first, above every other headline.
+const LEAD_SIGNIFICANCE = 1000;
+
 function buildGameCandidates(games, teamMap, userTeamId) {
   const rows = games.filter(completed).map((game) => {
     const teams = gameTeams(game, teamMap);
@@ -129,24 +132,38 @@ function buildGameCandidates(games, teamMap, userTeamId) {
     const winner = winnerSide ? teams[winnerSide] : null;
     const loser = winnerSide ? teams[winnerSide === 'home' ? 'away' : 'home'] : null;
     const scoreLine = `${label(teams.away, 'Away')} ${awayScore}–${homeScore} ${label(teams.home, 'Home')}`;
-    return { game, ...teams, homeScore, awayScore, margin, winnerSide, winner, loser, scoreLine, key: gameId(game), userRelevant: teams.homeId === id(userTeamId) || teams.awayId === id(userTeamId) };
+    return { game, ...teams, homeScore, awayScore, margin, winnerSide, winner, loser, scoreLine, key: gameId(game), userRelevant: id(userTeamId) !== '' && [teams.homeId, teams.awayId].includes(id(userTeamId)) };
   });
   if (!rows.length) return [];
   const candidates = [];
   const largest = [...rows].sort((a, b) => (b.margin - a.margin) || a.key.localeCompare(b.key))[0];
-  if (largest?.winner) candidates.push({ type: 'largest-margin', significance: 60 + largest.margin, key: `margin:${largest.key}`, teamIds: [id(largest.winner)], text: `${label(largest.winner)} posted the week's largest margin, beating ${label(largest.loser)} ${Math.max(largest.homeScore, largest.awayScore)}–${Math.min(largest.homeScore, largest.awayScore)}.` });
+  if (largest?.winner) candidates.push({ type: 'largest-margin', significance: 60 + largest.margin, key: `margin:${largest.key}`, gameKey: largest.key, teamIds: [id(largest.winner)], text: `${label(largest.winner)} posted the week's largest margin, beating ${label(largest.loser)} ${Math.max(largest.homeScore, largest.awayScore)}–${Math.min(largest.homeScore, largest.awayScore)}.` });
   const closest = [...rows].sort((a, b) => (a.margin - b.margin) || a.key.localeCompare(b.key))[0];
-  if (closest) candidates.push({ type: 'closest', significance: 75 - closest.margin, key: `closest:${closest.key}`, teamIds: [closest.homeId, closest.awayId], text: closest.margin === 0 ? `${closest.scoreLine} ended in the week's closest finish: a tie.` : `${label(closest.winner)} edged ${label(closest.loser)} ${Math.max(closest.homeScore, closest.awayScore)}–${Math.min(closest.homeScore, closest.awayScore)} in the week's closest finish.` });
+  if (closest) candidates.push({ type: 'closest', significance: 75 - closest.margin, key: `closest:${closest.key}`, gameKey: closest.key, teamIds: [closest.homeId, closest.awayId], text: closest.margin === 0 ? `${closest.scoreLine} ended in the week's closest finish: a tie.` : `${label(closest.winner)} edged ${label(closest.loser)} ${Math.max(closest.homeScore, closest.awayScore)}–${Math.min(closest.homeScore, closest.awayScore)} in the week's closest finish.` });
   const highestScoring = [...rows].sort((a, b) => ((b.homeScore + b.awayScore) - (a.homeScore + a.awayScore)) || a.key.localeCompare(b.key))[0];
-  if (highestScoring) candidates.push({ type: 'highest-scoring', significance: 50 + highestScoring.homeScore + highestScoring.awayScore, key: `scoring:${highestScoring.key}`, teamIds: [highestScoring.homeId, highestScoring.awayId], text: `${highestScoring.scoreLine} produced the week's highest combined score (${highestScoring.homeScore + highestScoring.awayScore} points).` });
+  if (highestScoring) candidates.push({ type: 'highest-scoring', significance: 50 + highestScoring.homeScore + highestScoring.awayScore, key: `scoring:${highestScoring.key}`, gameKey: highestScoring.key, teamIds: [highestScoring.homeId, highestScoring.awayId], text: `${highestScoring.scoreLine} produced the week's highest combined score (${highestScoring.homeScore + highestScoring.awayScore} points).` });
 
   for (const row of rows) {
     const expectedHome = number(row.game?.pregameExpectation?.homeWinProbability ?? row.game?.homeWinProbability);
     if (!row.winner || expectedHome == null || expectedHome < 0 || expectedHome > 1) continue;
     const winnerProbability = row.winnerSide === 'home' ? expectedHome : 1 - expectedHome;
-    if (winnerProbability <= 0.35) candidates.push({ type: 'upset', significance: 90 + Math.round((0.5 - winnerProbability) * 100), key: `upset:${row.key}`, teamIds: [id(row.winner)], text: `${label(row.winner)} upset ${label(row.loser)} ${Math.max(row.homeScore, row.awayScore)}–${Math.min(row.homeScore, row.awayScore)} after entering with a ${Math.round(winnerProbability * 100)}% win probability.` });
+    if (winnerProbability <= 0.35) candidates.push({ type: 'upset', significance: 90 + Math.round((0.5 - winnerProbability) * 100), key: `upset:${row.key}`, gameKey: row.key, teamIds: [id(row.winner)], text: `${label(row.winner)} upset ${label(row.loser)} ${Math.max(row.homeScore, row.awayScore)}–${Math.min(row.homeScore, row.awayScore)} after entering with a ${Math.round(winnerProbability * 100)}% win probability.` });
   }
-  return candidates;
+
+  // The week's lead is the user's own game. Only when the user had no game does
+  // the closest finish lead (told as an upset when that is what it was).
+  const userRow = rows.find((row) => row.userRelevant);
+  if (userRow) {
+    const text = userRow.winner
+      ? `${label(userRow.winner)} beat ${label(userRow.loser)} ${Math.max(userRow.homeScore, userRow.awayScore)}–${Math.min(userRow.homeScore, userRow.awayScore)}.`
+      : `${label(userRow.away, 'Away')} and ${label(userRow.home, 'Home')} tied ${userRow.awayScore}–${userRow.homeScore}.`;
+    return [
+      { type: 'user-game', isLead: true, significance: LEAD_SIGNIFICANCE, key: `user:${userRow.key}`, teamIds: [userRow.homeId, userRow.awayId], text },
+      ...candidates,
+    ];
+  }
+  const lead = candidates.find((row) => row.type === 'upset' && row.gameKey === closest.key) ?? candidates.find((row) => row.type === 'closest');
+  return [{ ...lead, isLead: true, significance: LEAD_SIGNIFICANCE }, ...candidates.filter((row) => row.gameKey !== closest.key)];
 }
 
 function standingsStories(before, after, teamMap) {
@@ -196,7 +213,9 @@ export function buildWeeklyStoryPresentation({ league = {}, week, userTeamId = l
     if (leagueHeadlines.length >= 5 || seenTypes.has(candidate.type)) continue;
     const subject = candidate.teamIds?.[0];
     if (subject && seenSubjects.has(subject)) continue;
-    leagueHeadlines.push(candidate); seenTypes.add(candidate.type); (candidate.teamIds ?? []).forEach((teamId) => seenSubjects.add(teamId));
+    leagueHeadlines.push(candidate); seenTypes.add(candidate.type);
+    // The lead must not hide a standings or injury story about the same team.
+    if (!candidate.isLead) (candidate.teamIds ?? []).forEach((teamId) => seenSubjects.add(teamId));
   }
   const standingsImpact = leagueHeadlines.filter((row) => row.type === 'division-lead' || row.type === 'playoff-seed');
   const hook = nextHook(nextWeek);

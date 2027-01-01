@@ -43,6 +43,11 @@ export default function LeagueHub({
   // Early in a week (or a new playoff round) the pulse still recaps the last completed week.
   const recapsPriorWeek = seasonPulse.omittedReasons.headlines == null && seasonPulse.week !== week;
   const latestCompletedLabel = `Latest completed: Week ${seasonPulse.week}`;
+  // Every headline names its own week, so last week's recap never reads as this week's.
+  const storyWeekLabel = (story) => [
+    seasonPulse.week != null ? `Week ${seasonPulse.week}` : null,
+    story.type === 'user-game' ? 'Your game' : null,
+  ].filter(Boolean).join(' · ');
   const recap = useMemo(() => buildWeeklyLeagueRecap(league, { week }), [league, week]);
   const newsDesk = useMemo(() => buildNewsDeskModel(league, { segment: 'league', limit: 80 }), [league]);
   const transactionRows = useMemo(() => {
@@ -90,7 +95,7 @@ export default function LeagueHub({
           {seasonPulse.availableData.headlines && <SectionCard title="Around the League" subtitle={recapsPriorWeek ? latestCompletedLabel : `The most meaningful recorded results from Week ${seasonPulse.week}.`} variant="compact">
             <div className="app-row-stack">
               {seasonPulse.headlineStories.map((story) => (
-                <CompactInsightCard key={story.key} title={story.text} tone="info" />
+                <CompactInsightCard key={story.key} title={story.text} subtitle={storyWeekLabel(story)} tone="info" />
               ))}
             </div>
           </SectionCard>}

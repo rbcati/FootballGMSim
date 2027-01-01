@@ -51,6 +51,11 @@ describe('TeamHub', () => {
     expect(sectionIndexes).toEqual([...sectionIndexes].sort((a, b) => a - b));
   });
 
+  it.each([['offseason_resign', 'Re-Signing'], ['DRAFT_COMBINE', 'Draft Combine'], [undefined, 'Regular Season']])('formats phase %s', (phase, label) => {
+    const html = renderToString(<TeamHub league={{ ...league, phase }} actions={{}} initialSection="Overview" />);
+    expect(html).toContain(`2026 · Week 5 · ${label}`);
+  });
+
   it('supports direct section entry for team-context deep links', () => {
     const html = renderToString(
       <TeamHub
