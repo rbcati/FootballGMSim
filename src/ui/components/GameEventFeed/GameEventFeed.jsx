@@ -1,5 +1,5 @@
 import React from 'react';
-import { getEventTags } from '../../utils/liveGamePresentation.js';
+import { fixIndefiniteArticle, getEventTags } from '../../utils/liveGamePresentation.js';
 
 const TAG_CLASS = {
   TD:         'feed-tag-td',
@@ -65,7 +65,7 @@ export default function GameEventFeed({ events = [], activeIndex = 0 }) {
                 {periodText && event.sequence != null ? <span className="feed-clock">#{event.sequence}</span> : null}
               </div>
               <div className="feed-body">
-                <div className="feed-headline">{event.headline}</div>
+                <div className="feed-headline">{fixIndefiniteArticle(event.headline)}</div>
                 {(scoreText || tags.length > 0) ? (
                   <div className="feed-meta">
                     {scoreText ? (

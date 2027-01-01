@@ -77,16 +77,30 @@ export function buildHqDivisionSnapshot(league = {}) {
   };
 }
 
+const firstValidRating = (...values) => values.map(validRating).find((rating) => rating != null) ?? null;
+
+/**
+ * Canonical TEAM / OFF / DEF shown by the Dashboard, Team Hub and Franchise
+ * Summary: the starting-lineup snapshot. Stored worker ratings are used only
+ * when the roster has no starters to rate. Read-only; never writes to `team`.
+ */
+export function deriveTeamDisplayRatings(team = {}) {
+  const snapshot = deriveLineupRatingSnapshot({ team, roster: Array.isArray(team?.roster) ? team.roster : [] });
+  const hasOffense = snapshot.offenseStarterIds.length > 0;
+  const hasDefense = snapshot.defenseStarterIds.length > 0;
+  return {
+    overall: hasOffense && hasDefense ? validRating(snapshot.overall) : firstValidRating(team?.ovr, team?.overallRating, team?.ratings?.overall),
+    offense: hasOffense ? validRating(snapshot.offense) : firstValidRating(team?.offenseRating, team?.ratings?.offense, team?.offOvr),
+    defense: hasDefense ? validRating(snapshot.defense) : firstValidRating(team?.defenseRating, team?.ratings?.defense, team?.defOvr),
+  };
+}
+
 function unitRatings(league) {
-  return (league?.teams ?? []).map((team) => {
-    const snapshot = deriveLineupRatingSnapshot({ team, roster: team?.roster ?? [] });
-    return {
-      id: team?.id,
-      abbr: String(team?.abbr ?? team?.id ?? ''),
-      offense: snapshot.offenseStarterIds.length ? validRating(snapshot.offense) : validRating(team?.offenseRating ?? team?.ratings?.offense),
-      defense: snapshot.defenseStarterIds.length ? validRating(snapshot.defense) : validRating(team?.defenseRating ?? team?.ratings?.defense),
-    };
-  });
+  return (league?.teams ?? []).map((team) => ({
+    id: team?.id,
+    abbr: String(team?.abbr ?? team?.id ?? ''),
+    ...deriveTeamDisplayRatings(team),
+  }));
 }
 
 function rankUnit(rows, field, teamId) {
@@ -111,11 +125,11 @@ export function deriveSpecialTeamsPresentationRating(team = {}) {
 
 export function buildHqStrengthSnapshot({ league = {}, team = {} } = {}) {
   const ratings = unitRatings(league);
-  const userRatings = ratings.find((row) => String(row.id) === String(team.id)) ?? {};
+  const userRatings = ratings.find((row) => String(row.id) === String(team.id)) ?? deriveTeamDisplayRatings(team);
   const canonicalSpecial = validRating(team?.specialTeamsRating ?? team?.ratings?.specialTeams);
   const power = buildPowerRankings(league, { limit: (league.teams ?? []).length });
   return {
-    teamOvr: validRating(team?.ovr ?? team?.overallRating ?? team?.ratings?.overall),
+    teamOvr: userRatings.overall ?? null,
     offenseOvr: userRatings.offense ?? null,
     defenseOvr: userRatings.defense ?? null,
     specialTeamsOvr: canonicalSpecial ?? deriveSpecialTeamsPresentationRating(team),

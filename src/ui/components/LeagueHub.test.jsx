@@ -173,6 +173,20 @@ describe('LeagueHub latest completed week and transaction counts', () => {
     expect(container.textContent).not.toContain('Divisional matchup');
   });
 
+  it("leads with the user's game and names the recapped week on every headline", () => {
+    const pulse = { ...week19, phase: 'regular', week: 18, userTeamId: 0, teams: [...teams, { id: 0, abbr: 'BUF', name: 'Buffalo', conf: 0, div: 1, roster: [] }, { id: 3, abbr: 'NYJ', name: 'New York', conf: 0, div: 1, roster: [] }], schedule: { weeks: [
+      { week: 17, games: [{ id: 'x', home: 1, away: 2, homeScore: 24, awayScore: 23 }, { id: 'y', home: 0, away: 3, homeScore: 31, awayScore: 10 }] },
+      { week: 18, games: [{ id: 'z', home: 0, away: 1 }] },
+    ] } };
+    render(<LeagueHub league={pulse} />);
+    const section = screen.getByText('Around the League').closest('section');
+    const cards = [...section.querySelectorAll('.app-compact-insight')];
+    expect(cards[0].textContent).toBe('BUF beat NYJ 31–10.Week 17 · Your game');
+    expect(cards.length).toBeGreaterThan(1);
+    for (const card of cards) expect(card.textContent).toContain('Week 17');
+    expect(section.textContent).not.toContain('Week 18');
+  });
+
   it('keeps the current-week label when that week is the one recapped, or nothing was played', () => {
     const { container, rerender } = render(<LeagueHub league={league} />);
     expect(container.textContent).toContain('2026 · Week 4');

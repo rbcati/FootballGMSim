@@ -14,6 +14,7 @@ import { buildGameDayReadinessModel } from '../utils/gameDayReadinessModel.js';
 import { getNextUserGame, getPreviousUserGame } from '../utils/userWeeklyGames.js';
 import FranchiseLegacyView from './FranchiseLegacyView.jsx';
 import { getPlayerRookieLockout } from '../utils/rookieLockoutView.js';
+import { formatPhase } from '../utils/displayLabels.js';
 
 export const TEAM_SECTIONS = ['Lineup', 'Overview', 'Roster / Depth', 'Contracts', 'Development', 'Injuries'];
 const CRITICAL_POSITION_MIN = { QB: 2, RB: 3, WR: 5, TE: 3, OL: 8, DL: 8, LB: 6, CB: 5, S: 4, K: 1, P: 1 };
@@ -114,7 +115,7 @@ export default function TeamHub({ league, actions, onOpenGameDetail, onPlayerSel
   return (
     <div className={`app-screen-stack team-hub-mobile-surface pfgm-density-surface ${subtab === 'Lineup' ? 'team-hub--lineup' : ''}`}>
       {subtab !== 'Lineup' && <HeroCard
-        eyebrow={`${league?.year ?? 'Season'} · Week ${league?.week ?? '—'} · ${league?.phase ?? 'regular'}`}
+        eyebrow={`${league?.year ?? 'Season'} · Week ${league?.week ?? '—'} · ${formatPhase(league?.phase, 'Regular Season')}`}
         title="Lineup Check Before Kickoff"
         subtitle={`${team?.name ?? 'Team'} · ${team?.wins ?? 0}-${team?.losses ?? 0}${team?.ties ? `-${team.ties}` : ''}`}
         rightMeta={<StatusChip label={gameDayReadiness.status === 'ready' ? 'Ready' : `${gameDayReadiness.unavailableCount} unavailable`} tone={gameDayReadiness.status === 'ready' ? 'ok' : 'warning'} />}

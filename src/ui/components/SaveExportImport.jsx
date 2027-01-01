@@ -5,6 +5,7 @@
  */
 
 import React, { useState, useCallback, useRef } from "react";
+import { formatPhase } from "../utils/displayLabels.js";
 
 function formatBytes(bytes) {
   if (bytes < 1024) return `${bytes} B`;
@@ -238,7 +239,7 @@ export default function SaveExportImport({ league, actions }) {
         {league && (
           <div style={{ fontSize: 12, color: "var(--text-muted)", marginBottom: 12, lineHeight: 1.6 }}>
             <div>Team: <strong style={{ color: "var(--text)" }}>{league.teams?.find(t => t.id === league.userTeamId)?.name || "N/A"}</strong></div>
-            <div>Season: <strong style={{ color: "var(--text)" }}>{league.year}</strong> · Week {league.week} · {league.phase}</div>
+            <div>Season: <strong style={{ color: "var(--text)" }}>{league.year}</strong> · Week {league.week} · {formatPhase(league.phase)}</div>
           </div>
         )}
 
@@ -300,7 +301,7 @@ export default function SaveExportImport({ league, actions }) {
               <div>File: <strong>{importPreview.fileName}</strong> ({importPreview.fileSize})</div>
               <div>Team: <strong style={{ color: "var(--text)" }}>{importPreview.teamName} ({importPreview.teamAbbr})</strong></div>
               <div>Record: <strong>{importPreview.teamRecord}</strong></div>
-              <div>Season: <strong>{importPreview.year}</strong> · Week {importPreview.week} · {importPreview.phase}</div>
+              <div>Season: <strong>{importPreview.year}</strong> · Week {importPreview.week} · {formatPhase(importPreview.phase)}</div>
               <div>Type: {importPreview.fileType === "config" ? "League Config" : "Full Save"} · Teams: {importPreview.teamsCount} · Version: {importPreview.version}</div>
               {importPreview.exportDate && <div>Exported: {formatDate(importPreview.exportDate)}</div>}
             </div>

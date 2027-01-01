@@ -68,6 +68,7 @@ import {
   shouldShowNewFranchiseBootstrapGate,
   summarizeBootstrapState,
 } from './utils/leagueBootstrap.js';
+import { formatPhase } from './utils/displayLabels.js';
 import { pruneWeeklyPrepStorage } from './utils/weeklyPrep.js';
 import { transitionWeeklyPrep } from './utils/weeklyPrepTransition.js';
 import { getLeagueIdentity } from './utils/leagueIdentity.js';
@@ -351,6 +352,15 @@ function AppContent() {
   const nextWeekBriefingContext = useMemo(() => buildNextWeekStoryContext(league), [league]);
   const lastShownSkipWeekRef = useRef(null);
   const skipStoryRequestRef = useRef(0);
+  // The Playoff Bracket (MilestoneModal) opens on its own when the regular
+  // season ends and owns the screen until dismissed. WEEK_COMPLETE flips the
+  // phase before the seeds arrive, so it counts as up while they are missing.
+  const [dismissedBracketKey, setDismissedBracketKey] = useState(null);
+  const playoffBracketKey = useMemo(
+    () => (league?.phase === 'playoffs' ? JSON.stringify(league?.playoffSeeds ?? null) : null),
+    [league?.phase, league?.playoffSeeds],
+  );
+  const isPlayoffBracketUp = playoffBracketKey !== null && playoffBracketKey !== dismissedBracketKey;
   const [initFlow, setInitFlow] = useState(null);
   const [bootRequestId, setBootRequestId] = useState(null);
   const [safeStarterWarning, setSafeStarterWarning] = useState('');
@@ -747,6 +757,15 @@ function AppContent() {
     setActiveView('saves');
   }, [actions, bootRequestId]);
 
+  // The bracket replaces any weekly briefing: drop one that is open, still
+  // loading or stashed behind Game Book, so none returns when it closes.
+  useEffect(() => {
+    if (!isPlayoffBracketUp) return;
+    skipStoryRequestRef.current += 1;
+    setSkipGameSummary(null);
+    setGameBookBriefingStash(null);
+  }, [isPlayoffBracketUp]);
+
   // ── Skip-mode post-game summary ──────────────────────────────────────────
   // After advanceWeek({ skipUserGame: true }), WEEK_COMPLETE fires with lastResults.
   // Show a PostGameSummary overlay so the user sees the final score.
@@ -765,7 +784,7 @@ function AppContent() {
     if (!Array.isArray(lastResults) || lastResults.length === 0) return;
     if (userGameLogs) return; // watch mode handles its own PostGameScreen
     if (postGameResult) return; // watch-mode overlay already up
-    if (!league?.userTeamId) return;
+    if (league?.userTeamId == null) return; // team id 0 (Buffalo) is a real team
 
     const simWeek = lastSimWeek ?? Math.max(1, (league?.week ?? 1) - 1);
     if (lastShownSkipWeekRef.current === simWeek) return; // already shown for this week
@@ -834,6 +853,8 @@ function AppContent() {
     // so weekly takeaways receive the same detailed evidence as Game Book.
     const storyRequestId = ++skipStoryRequestRef.current;
     lastShownSkipWeekRef.current = simWeek;
+    // The week is archived and counts as shown, so it cannot open later either.
+    if (isPlayoffBracketUp) return;
     const showBriefing = async () => {
       let recordedGame = localArchive;
       try {
@@ -860,7 +881,7 @@ function AppContent() {
       });
     };
     showBriefing();
-  }, [simulating, isWeeklyResultPhase, lastResults, lastSimWeek, userGameLogs, postGameResult, league, actions.getBoxScore]);
+  }, [simulating, isWeeklyResultPhase, isPlayoffBracketUp, lastResults, lastSimWeek, userGameLogs, postGameResult, league, actions.getBoxScore]);
 
   // ── Auto-dismiss routine info notices ─────────────────────────────────────
   // Post-sim info notices ("Weekly simulation ran…", "development updated…")
@@ -1384,16 +1405,7 @@ function AppContent() {
             <span className="app-season-sep">&middot;</span>
             <span>{safeWeek ? `Week ${safeWeek}` : 'Offseason'}</span>
             <span className="app-season-sep">&middot;</span>
-            <span className="app-phase-badge">{
-              safePhase === 'regular' ? 'Regular Season' :
-              safePhase === 'playoffs' ? 'Playoffs' :
-              safePhase === 'preseason' ? 'Preseason' :
-              safePhase === 'offseason_resign' ? 'Re-Signing' :
-              safePhase === 'offseason' ? 'Offseason' :
-              safePhase === 'free_agency' ? 'Free Agency' :
-              safePhase === 'draft' ? 'Draft' :
-              safePhase
-            }</span>
+            <span className="app-phase-badge">{formatPhase(safePhase)}</span>
             {userTeam && (
               <>
                 <span className="app-season-sep">&middot;</span>
@@ -1838,7 +1850,12 @@ function AppContent() {
 
       {/* ── Milestone modals (playoff bracket, season complete) ─────── */}
       {leagueReady && league && (
-        <MilestoneModal league={league} seasonFinale={state.seasonFinale} returnFocus={progressionFocusReturn} />
+        <MilestoneModal
+          league={league}
+          seasonFinale={state.seasonFinale}
+          returnFocus={progressionFocusReturn}
+          onDismissPlayoffs={() => setDismissedBracketKey(playoffBracketKey)}
+        />
       )}
 
       {/* ── Simulation Progress Spinner (CSS-only, prevents frozen-UI appearance) ── */}

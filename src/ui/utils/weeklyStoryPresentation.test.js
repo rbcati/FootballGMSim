@@ -78,7 +78,41 @@ describe('buildWeeklyStoryPresentation', () => {
     expect(new Set(first.map((row) => row.type)).size).toBe(first.length);
     expect(first.some((row) => row.type === 'largest-margin' && row.text.includes('31–10'))).toBe(true);
     expect(first.some((row) => row.type === 'closest' && row.text.includes('17–16'))).toBe(true);
-    expect(first).toHaveLength(3);
+    // The user's game leads; BUF/MIA also keep the week's highest-scoring note.
+    expect(first.map((row) => row.type)).toEqual(['user-game', 'highest-scoring', 'largest-margin', 'closest']);
+  });
+
+  it("leads with the user's own game, whatever else happened", () => {
+    expect(build().leagueHeadlines[0]).toMatchObject({ type: 'user-game', text: 'BUF beat MIA 27–20.' });
+    const loss = build({ completedGames: [
+      { gameId: 'g1', homeId: 1, awayId: 2, homeScore: 10, awayScore: 13 },
+      { gameId: 'up', homeId: 3, awayId: 4, homeScore: 17, awayScore: 20, homeWinProbability: 0.9 },
+    ], standingsBefore: [{ teamId: 1, seed: 1 }], standingsAfter: [{ teamId: 1, seed: 9 }] });
+    expect(loss.leagueHeadlines[0].text).toBe('MIA beat BUF 13–10.');
+    // The lead does not hide the user's own standings story.
+    expect(loss.standingsImpact[0].text).toContain('BUF moved from playoff seed');
+    const tie = build({ completedGames: [{ gameId: 'g1', homeId: 1, awayId: 2, homeScore: 20, awayScore: 20 }] });
+    expect(tie.leagueHeadlines[0].text).toBe('MIA and BUF tied 20–20.');
+  });
+
+  it('recognises the user game of team id 0', () => {
+    const vm = buildWeeklyStoryPresentation({
+      league: { teams: [{ id: 0, abbr: 'BUF' }, { id: 2, abbr: 'MIA' }, { id: 5, abbr: 'DAL' }, { id: 6, abbr: 'NYG' }], userTeamId: 0 },
+      week: 17,
+      completedGames: [{ gameId: 'a', homeId: 5, awayId: 6, homeScore: 17, awayScore: 16 }, { gameId: 'b', homeId: 0, awayId: 2, homeScore: 30, awayScore: 3 }],
+    });
+    expect(vm.leagueHeadlines[0]).toMatchObject({ type: 'user-game', text: 'BUF beat MIA 30–3.' });
+  });
+
+  it('leads with the closest league game only when the user had none', () => {
+    const completedGames = [
+      { gameId: 'g2', homeId: 3, awayId: 4, homeScore: 45, awayScore: 3 },
+      { gameId: 'g3', homeId: 5, awayId: 6, homeScore: 17, awayScore: 16 },
+    ];
+    const bye = build({ userGame: null, completedGames }).leagueHeadlines;
+    expect(bye[0]).toMatchObject({ type: 'closest', text: "DAL edged NYG 17–16 in the week's closest finish." });
+    expect(bye.some((row) => row.type === 'user-game')).toBe(false);
+    expect(build({ userTeamId: null, userGame: null, completedGames }).leagueHeadlines[0].type).toBe('closest');
   });
 
   it('omits unsupported upset and uses a recorded pregame probability when present', () => {

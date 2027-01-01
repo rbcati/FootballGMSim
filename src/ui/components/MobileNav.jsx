@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { SHELL_SECTIONS } from '../utils/shellNavigation.js';
+import { formatPhase } from '../utils/displayLabels.js';
 import GlossaryPopover from './GlossaryPopover.jsx';
 
 // More-drawer destinations, grouped by the five primary sections. Entries are
@@ -134,7 +135,7 @@ export default function MobileNav({ activeSection, activeTab, onSectionChange, o
       <nav className={`mobile-nav-panel mobile-nav-panel-premium ${menuOpen ? 'open' : ''}`} aria-label="More navigation">
         <div className="mobile-nav-header">
           <h2 className="mobile-nav-title">Command Menu</h2>
-          {league && <p className="mobile-nav-subtitle">{league.year ?? league.seasonId} · {league.phase}</p>}
+          {league && <p className="mobile-nav-subtitle">{league.year ?? league.seasonId} · {formatPhase(league.phase)}</p>}
         </div>
 
         <div className="mobile-nav-items grouped">

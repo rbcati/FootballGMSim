@@ -44,4 +44,24 @@ describe('deriveFranchisePressure', () => {
     const b = deriveFranchisePressure(makeLeague(), { direction: 'balanced', intel: { expiringStarters: 0 } });
     expect(a).toEqual(b);
   });
+
+  const withRecord = (record, over = {}) => {
+    const base = makeLeague({ ownerApproval: 70, week: 1, ...over });
+    return { ...base, teams: [{ ...base.teams[0], capRoom: 5, recentResults: [], ...record }] };
+  };
+
+  it.each(['balanced', 'contender', 'rebuilding'])('does not judge a %s owner target at 0-0', (direction) => {
+    const { owner, media, context } = deriveFranchisePressure(withRecord({ wins: 0, losses: 0 }), { direction });
+    expect(owner).toMatchObject({ score: 70, state: 'Stable' });
+    expect(owner.reasons).not.toContain('Missed owner win target');
+    expect(owner.reasons).not.toContain('Beating ownership expectations');
+    expect(media.reasons).not.toContain('Media questions contender underperformance');
+    expect(context.winPct).toBe(context.expectedWinPct);
+  });
+
+  it('still applies the penalty once a game has been lost', () => {
+    const { owner } = deriveFranchisePressure(withRecord({ wins: 0, losses: 1 }));
+    expect(owner.score).toBe(58);
+    expect(owner.reasons).toContain('Missed owner win target');
+  });
 });

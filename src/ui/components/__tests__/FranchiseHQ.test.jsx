@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import FranchiseHQ from '../FranchiseHQ.jsx';
 import { buildHqDivisionSnapshot, buildHqNextAction, buildHqStrengthSnapshot, deriveSpecialTeamsPresentationRating } from '../../utils/hqCommandCenterV2.js';
+import { deriveLineupRatingSnapshot } from '../../utils/lineupCommandCenter.js';
 import { prepareStandingsView } from '../../../views/standingsView.js';
 import { buildPowerRankings } from '../../utils/franchiseCommandCenter.js';
 import { markWeeklyPrepStep } from '../../utils/weeklyPrep.js';
@@ -101,6 +102,19 @@ describe('HQ Command Center V2', () => {
     for (const label of ['TEAM', 'OFF', 'DEF', 'SPEC']) expect(within(card).getByText(label)).toBeTruthy();
     expect(deriveSpecialTeamsPresentationRating(league().teams[0])).toBe(76);
     expect(deriveSpecialTeamsPresentationRating({ roster: specialists.slice(0, 2) })).toBeNull();
+  });
+
+  it('reports the lineup snapshot as TEAM / OFF / DEF without touching the team', () => {
+    const state = league();
+    const team = { ...state.teams[0], ovr: 51, offOvr: 52, defOvr: 53, offenseRating: 54, defenseRating: 55 };
+    state.teams[0] = team;
+    const before = structuredClone(state);
+    const canonical = deriveLineupRatingSnapshot({ team, roster: team.roster });
+    expect(buildHqStrengthSnapshot({ league: state, team })).toMatchObject({ teamOvr: canonical.overall, offenseOvr: canonical.offense, defenseOvr: canonical.defense });
+    expect(state).toEqual(before);
+    // No starters to rate: keep the stored ratings instead of showing 0.
+    const cle = state.teams.find((row) => row.id === 6);
+    expect(buildHqStrengthSnapshot({ league: state, team: cle })).toMatchObject({ teamOvr: 82, offenseOvr: 81, defenseOvr: 83 });
   });
 
   it('matches existing power rank and deterministically ranks displayed unit strength', () => {
