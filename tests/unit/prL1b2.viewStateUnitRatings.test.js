@@ -51,8 +51,10 @@ describe.sequential('PR L1b-2 display-only unit ratings in buildViewState', () =
       expect(team.defOvr).toBe(meanOfBest(roster, DEFENSE));
       expect(team.offOvr).toBeGreaterThan(0);
       expect(team.defOvr).toBeGreaterThan(0);
-      // The sim-facing fields are not filled in from the display rating.
-      expect(team).toMatchObject({ offenseRating: 0, defenseRating: 0, offRating: 0, defRating: 0 });
+      // Screens read these first, so a team that stores none shows its real units, not 0.
+      expect(team).toMatchObject({
+        offenseRating: team.offOvr, defenseRating: team.defOvr, offRating: team.offOvr, defRating: team.defOvr,
+      });
     }
     // Absent before, absent after: sim prep still falls back to team.ovr.
     expect(cache.getAllTeams()).toEqual(before);
@@ -84,7 +86,9 @@ describe.sequential('PR L1b-2 display-only unit ratings in buildViewState', () =
     // The worker queue is sequential, so this reply means both saves are done.
     const team = (await viewTeams()).find(({ id }) => id === 0);
 
-    expect(team.strategies).toEqual({ offSchemeId: 'SMASHMOUTH', defSchemeId: 'COVER_2' });
+    expect(team.strategies).toEqual({ offSchemeId: 'SMASHMOUTH', defSchemeId: 'COVER_2', gamePlan: { runPassBalance: 35 } });
+    // A copy, so the last state sent keeps its own values for the next delta.
+    expect(team.strategies.gamePlan).not.toBe(cache.getTeam(0).strategies.gamePlan);
     expect(cache.getTeam(0).strategies).toMatchObject({
       ...legacy, offSchemeId: 'SMASHMOUTH', defSchemeId: 'COVER_2', gamePlan: { runPassBalance: 35 },
     });

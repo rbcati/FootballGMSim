@@ -6,6 +6,9 @@ import { getLeagueIdentity, getLeagueScopedStorageKey } from './leagueIdentity.j
 
 const PREP_STORAGE_KEY = 'footballgm_weekly_prep_v1';
 const GAME_PLAN_STORAGE_KEY = 'footballgm_gameplan_v1';
+// Unsaved Weekly Prep sliders. Kept apart from the saved-plan copy above so a
+// draft can never stand in for the plan games use.
+const WEEKLY_PREP_DRAFT_STORAGE_KEY = 'footballgm_weekly_prep_draft_v1';
 
 function safeNum(value, fallback = 0) {
   const parsed = Number(value);
@@ -259,9 +262,9 @@ function parseStoredObject(value) {
   }
 }
 
-function readStoredGamePlan(league) {
+function readStoredGamePlan(league, baseKey = GAME_PLAN_STORAGE_KEY) {
   if (typeof window === 'undefined') return {};
-  const storageKey = getLeagueScopedStorageKey(GAME_PLAN_STORAGE_KEY, league);
+  const storageKey = getLeagueScopedStorageKey(baseKey, league);
   if (!storageKey) return {};
   try {
     const scopedValue = window.localStorage.getItem(storageKey);
@@ -370,6 +373,24 @@ export function getStoredGamePlan(league) {
   return readStoredGamePlan(league);
 }
 
+/** The user's unsaved Weekly Prep sliders, or null when there is no draft. */
+export function getWeeklyPrepDraftPlan(league) {
+  const draft = readStoredGamePlan(league, WEEKLY_PREP_DRAFT_STORAGE_KEY);
+  return Object.keys(draft).length > 0 ? normalizeGamePlan(draft) : null;
+}
+
+export function saveWeeklyPrepDraftPlan(league, nextPlan) {
+  if (typeof window === 'undefined') return;
+  const storageKey = getLeagueScopedStorageKey(WEEKLY_PREP_DRAFT_STORAGE_KEY, league);
+  if (!storageKey) return;
+  try {
+    window.localStorage.setItem(storageKey, JSON.stringify(normalizeGamePlan(nextPlan)));
+  } catch {
+    // no-op on quota/permission issues
+  }
+}
+
+/** Local copy of a plan saved on the Game Plan screen. It replaces any draft. */
 export function saveStoredGamePlan(league, nextPlan) {
   if (typeof window === 'undefined') return;
   const storageKey = getLeagueScopedStorageKey(GAME_PLAN_STORAGE_KEY, league);
@@ -384,6 +405,7 @@ export function saveStoredGamePlan(league, nextPlan) {
     } : {};
     const existing = readStoredGamePlan(league);
     window.localStorage.setItem(storageKey, JSON.stringify({ ...existing, ...normalized, ...extended }));
+    window.localStorage.removeItem(getLeagueScopedStorageKey(WEEKLY_PREP_DRAFT_STORAGE_KEY, league));
   } catch {
     // no-op on quota/permission issues
   }
@@ -437,9 +459,10 @@ export function deriveWeeklyPrepState(league) {
 
   const lineupIssues = buildLineupReadiness(userTeam, league);
   const recommendations = createRecommendationCards({ userTeam, opponent, matchup });
+  // The worker's saved plan wins; an unsaved draft is reported separately.
   const gamePlan = {
-    ...(userTeam?.strategies?.gamePlan ?? {}),
     ...readStoredGamePlan(league),
+    ...(userTeam?.strategies?.gamePlan ?? {}),
   };
   const insights = {
     weakSecondary: oppDef <= 76 || matchup.offenseGap >= 6,
@@ -513,6 +536,7 @@ export function deriveWeeklyPrepState(league) {
     remaining,
     readinessLabel,
     gamePlan,
+    draftPlan: getWeeklyPrepDraftPlan(league),
     insights,
     prepMultipliers,
     prepSummary,

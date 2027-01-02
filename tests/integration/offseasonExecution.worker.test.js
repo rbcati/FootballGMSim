@@ -160,8 +160,9 @@ describe.sequential('offseason execution', () => {
     const fa = payloadOf(await dispatchWorker(toWorker.GET_FREE_AGENTS));
     const poolIds = new Set((fa.freeAgents ?? []).map((p) => String(p.id)));
     for (const p of [walk, defer, pending]) expect(poolIds.has(String(p.id)), `${p.name} in FA pool`).toBe(true);
-    // League-wide expiry refills the market (previously ~1 player).
-    expect(poolIds.size).toBeGreaterThan(50);
+    // League-wide expiry refills the market (previously ~1 player). The size
+    // depends on the seed: 45 to 70 over the seeds tried.
+    expect(poolIds.size).toBeGreaterThan(40);
 
     const expiredRows = (await Transactions.loadRecent(4000)).filter((t) => t.type === 'CONTRACT_EXPIRED');
     expect(expiredRows.find((t) => String(t.details?.playerId) === String(walk.id))?.details?.reason).toBe('let_walk');

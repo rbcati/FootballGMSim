@@ -204,6 +204,14 @@ function pickInventorySignature(picks) {
 }
 
 /**
+ * Did the saved game plan (strategies.gamePlan) change? buildViewState clones
+ * the plan, so the last-sent copy is never mutated in place by the worker.
+ */
+function gamePlanChanged(plan, previousPlan) {
+  return plan !== previousPlan && JSON.stringify(plan ?? null) !== JSON.stringify(previousPlan ?? null);
+}
+
+/**
  * Build a minimal "tick-update" delta from the current full view state.
  * Only fields that differ from `previousState` are included.
  *
@@ -258,7 +266,8 @@ export function serializeLeagueDelta(fullState, previousState) {
   SENT_OBJECT_FINGERPRINTS.set(fullState, currentPrints);
 
   // ── Teams (with roster — backward compatible) ────────────────────────────
-  // Include roster decisions and contracts even when team totals stay unchanged.
+  // Include roster decisions, contracts, ratings and injuries even when team
+  // totals stay unchanged, and the saved game plan, which changes nothing else.
   // Include draft-pick inventory changes too: a picks-only trade, commissioner
   // reassignment or compensatory award changes no other compared field.
   const teams = fullState.teams ?? [];
@@ -280,10 +289,18 @@ export function serializeLeagueDelta(fullState, previousState) {
         t.rosterCount !== pt.rosterCount ||
         t.strategies?.offSchemeId !== pt.strategies?.offSchemeId ||
         t.strategies?.defSchemeId !== pt.strategies?.defSchemeId ||
+        gamePlanChanged(t.strategies?.gamePlan, pt.strategies?.gamePlan) ||
         (t.picks !== pt.picks && pickInventorySignature(t.picks) !== pickInventorySignature(pt.picks)) ||
         (t.roster ?? []).some((player, playerIndex) => {
           const previousPlayer = pt.roster?.[playerIndex];
           return player?.extensionDecision !== previousPlayer?.extensionDecision
+            // A practice injury or an in-season rating change can arrive with no
+            // change to the team's record, cap or membership.
+            || player?.ovr !== previousPlayer?.ovr
+            || Boolean(player?.injured) !== Boolean(previousPlayer?.injured)
+            || Number(player?.injuryWeeksRemaining ?? 0) !== Number(previousPlayer?.injuryWeeksRemaining ?? 0)
+            || (player?.extensionAsk !== previousPlayer?.extensionAsk
+              && JSON.stringify(player?.extensionAsk) !== JSON.stringify(previousPlayer?.extensionAsk))
             || player?.tradeStatus !== previousPlayer?.tradeStatus
             || player?.onTradeBlock !== previousPlayer?.onTradeBlock
             || (player?.contractPlan !== previousPlayer?.contractPlan

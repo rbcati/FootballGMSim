@@ -5,7 +5,7 @@ import {
   markWeeklyPrepStep,
   GAME_PLAN_PRESETS,
   normalizeGamePlan,
-  saveStoredGamePlan,
+  saveWeeklyPrepDraftPlan,
   recommendGamePlanPreset,
 } from '../utils/weeklyPrep.js';
 import {
@@ -99,7 +99,7 @@ function GamePlanControlCenter({ prep, league, plan, liveSummary, onPlanChange, 
   const applyPlan = useCallback((nextPlan) => {
     const normalized = normalizeGamePlan(nextPlan);
     onPlanChange(normalized);
-    saveStoredGamePlan(league, normalized);
+    saveWeeklyPrepDraftPlan(league, normalized);
     markWeeklyPrepStep(league, 'planReviewed', true);
     onPlanReviewed?.();
   }, [league, onPlanChange, onPlanReviewed]);
@@ -121,7 +121,7 @@ function GamePlanControlCenter({ prep, league, plan, liveSummary, onPlanChange, 
     <SectionCard title="Game Plan Control Center">
       <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 'var(--space-2)', marginBottom: 'var(--space-3)' }} data-testid="weekly-prep-draft-note">
         <span className="weekly-prep-caption" style={{ flex: '1 1 220px' }}>
-          These sliders are a planning draft. Save them on the Game Plan screen to use them in games.
+          These sliders are a planning draft and do not change your saved plan. To use these values in games, set and save them on the Game Plan screen.
         </span>
         {onOpenGamePlan ? <Button size="sm" variant="outline" onClick={onOpenGamePlan}>Open Game Plan</Button> : null}
       </div>
@@ -258,7 +258,7 @@ export default function WeeklyPrepScreen({ league, onNavigate, onOpenBoxScore })
   );
 
   // Single source of truth: live plan state lives here, not inside GamePlanControlCenter.
-  const [plan, setPlan] = useState(() => normalizeGamePlan(prep?.gamePlan ?? {}));
+  const [plan, setPlan] = useState(() => normalizeGamePlan(prep?.draftPlan ?? prep?.gamePlan ?? {}));
   const [localPlanReviewed, setLocalPlanReviewed] = useState(false);
   // Tracks the auto-mark from useEffect so checklist and readiness update on first render.
   const [localOpponentScouted, setLocalOpponentScouted] = useState(false);
@@ -271,8 +271,8 @@ export default function WeeklyPrepScreen({ league, onNavigate, onOpenBoxScore })
     markWeeklyPrepStep(league, 'opponentScouted', true);
     setLocalOpponentScouted(true);
     setLocalPlanReviewed(false);
-    // Sync plan to stored state whenever the week/season changes.
-    setPlan(normalizeGamePlan(prep?.gamePlan ?? {}));
+    // Sync to the user's draft, else the saved plan, whenever the week/season changes.
+    setPlan(normalizeGamePlan(prep?.draftPlan ?? prep?.gamePlan ?? {}));
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [league?.seasonId, league?.week, league?.userTeamId]);
 

@@ -40,6 +40,15 @@ describe('leaguePulse.js', () => {
   });
 
   describe('rankLeaguePulseItems', () => {
+    it('boosts stories about team 0 when it is the user team', () => {
+      const items = [
+        { id: 'high', importance: PULSE_IMPORTANCE.HIGH, relatedTeamId: 5, season: 1, week: 1 },
+        { id: 'user', importance: PULSE_IMPORTANCE.MEDIUM, relatedTeamId: 0, season: 1, week: 1 },
+      ];
+      expect(rankLeaguePulseItems(items, 0)[0].id).toBe('user');
+      expect(rankLeaguePulseItems(items, null)[0].id).toBe('high');
+    });
+
     it('prioritizes user team stories but respects critical league events', () => {
       const items = [
         { id: 1, importance: PULSE_IMPORTANCE.LOW, relatedTeamId: 'USER', season: 1, week: 1 }, // Score: 25 + 35 = 60
@@ -57,6 +66,20 @@ describe('leaguePulse.js', () => {
   });
 
   describe('generateLeaguePulseItems', () => {
+    it.each([0, 7])('reports the week result for user team %s', (userTeamId) => {
+      const items = generateLeaguePulseItems(
+        { season: 1, week: 1, userTeamId },
+        { games: [{ home: userTeamId, away: 3, scoreHome: 31, scoreAway: 10 }] },
+      );
+      expect(items.some((item) => item.headline === 'Statement Victory')).toBe(true);
+    });
+
+    it.each([null, undefined])('has nothing to report without a user team (%s)', (userTeamId) => {
+      expect(generateLeaguePulseItems({ season: 1, week: 1, userTeamId }, {
+        games: [{ home: 0, away: 3, scoreHome: 31, scoreAway: 10 }],
+      })).toEqual([]);
+    });
+
     it('handles empty data safely', () => {
       const meta = { userTeamId: '10' };
       const items = generateLeaguePulseItems(meta, {});

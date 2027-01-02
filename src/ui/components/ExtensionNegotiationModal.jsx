@@ -37,7 +37,8 @@ function describeOfferBlock(quote, offer) {
   if (quote.capHitDelta == null || quote.capRoom == null || !quote.terms || !offer) return null;
   const added = quote.capHitDelta + annualCapHit(offer) - annualCapHit(quote.terms);
   const short = added - quote.capRoom;
-  return short > 1e-6 ? `Cap room short by $${short.toFixed(1)}M (extension adds $${added.toFixed(1)}M, room is $${quote.capRoom.toFixed(1)}M)` : null;
+  const label = quote.capYear ? `Current-season (${quote.capYear}) cap room` : 'Cap room';
+  return short > 1e-6 ? `${label} short by $${short.toFixed(1)}M (extension adds $${added.toFixed(1)}M, room is $${quote.capRoom.toFixed(1)}M)` : null;
 }
 
 export default function ExtensionNegotiationModal({
@@ -59,7 +60,14 @@ export default function ExtensionNegotiationModal({
   const [submitCount, setSubmitCount] = useState(0);
   // Asked again after each submission: a refusal can freeze negotiations.
   const { quote, loading: quoteLoading } = useExtensionQuote({ actions, playerId: player?.id, teamId, refreshKey: submitCount });
-  const requestKey = useMemo(() => buildRouteRequestKey("extension-ask", player?.id), [player?.id]);
+  // The cache lasts all week, so the key also carries what reprices an ask: a
+  // new table ask, rating or phase fetches again instead of showing the old one.
+  const tableAsk = player?.extensionAsk;
+  const askVersion = [league?.phase, player?.ovr, tableAsk?.years, tableAsk?.baseAnnual, tableAsk?.signingBonus].map((part) => part ?? "").join("|");
+  const requestKey = useMemo(
+    () => (buildRouteRequestKey("extension-ask", player?.id) ? `${buildRouteRequestKey("extension-ask", player.id)}|${askVersion}` : null),
+    [player?.id, askVersion],
+  );
   const fetchExtensionAsk = React.useCallback(async () => {
     const resp = await actions?.getExtensionAsk?.(player?.id);
     return resp?.payload?.ask ?? null;
@@ -303,6 +311,11 @@ export default function ExtensionNegotiationModal({
                 }}
               >
                 Includes {formatMoneyM(toFiniteNumber(offer?.signingBonus, askSigningBonus))} signing bonus
+                {quote?.capYear && quote.capRoom != null ? (
+                  <div data-testid="extension-cap-year">
+                    Checked against current-season ({quote.capYear}) cap room: {formatMoneyM(quote.capRoom)}
+                  </div>
+                ) : null}
               </div>
               {response?.rejectionCode === 'NEGOTIATIONS_FROZEN' && (
                 <div

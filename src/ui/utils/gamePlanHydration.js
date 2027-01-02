@@ -10,11 +10,16 @@ const GAME_PLAN_DEFAULTS = Object.freeze({
   coverage: 'balanced',
 });
 
+/**
+ * The plan to show for a league, field by field. The worker's saved plan is the
+ * one games use, so it always wins; the local copy only fills fields the save
+ * does not have.
+ */
 export function resolveGamePlanForLeague({ scopedPlan, persistedPlan, modelSummary } = {}) {
   const scoped = scopedPlan && typeof scopedPlan === 'object' ? scopedPlan : {};
   const persisted = persistedPlan && typeof persistedPlan === 'object' ? persistedPlan : {};
   const model = modelSummary && typeof modelSummary === 'object' ? modelSummary : {};
-  const resolve = (field) => scoped[field] ?? persisted[field] ?? model[field] ?? GAME_PLAN_DEFAULTS[field];
+  const resolve = (field) => persisted[field] ?? scoped[field] ?? model[field] ?? GAME_PLAN_DEFAULTS[field];
 
   return {
     runPassBalance: resolve('runPassBalance'),

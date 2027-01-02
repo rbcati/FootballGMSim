@@ -78,7 +78,7 @@ export function rankLeaguePulseItems(items = [], userTeamId) {
     const getScore = (item) => {
       let score = item.importance || PULSE_IMPORTANCE.LOW;
       // Boost user team relevance
-      if (userTeamId && String(item.relatedTeamId) === String(userTeamId)) {
+      if (userTeamId != null && String(item.relatedTeamId) === String(userTeamId)) {
         score += 35; // A Medium user story (50+35=85) beats a High league story (75), but not a Critical league story (100)
       }
       return score;
@@ -113,8 +113,8 @@ export function generateLeaguePulseItems(meta, data = {}) {
     players = []
   } = data;
 
-  // Safety net
-  if (!userTeamId) return items;
+  // Safety net. Team id 0 (Buffalo) is a real team.
+  if (userTeamId == null) return items;
 
   // 1. GAME RESULT STORY
   // Only process if games exist for the exact week. The worker feeds completed

@@ -155,4 +155,15 @@ describe('buildWeeklyDecisionImpact', () => {
     expect(result.trainingTakeaway).toContain('No weekly practice log was matched');
     expect(result.bullets.join(' ')).not.toMatch(/won the game|caused the win|directly improved/i);
   });
+
+  it('recognizes the saved plan in the shape the worker sends', () => {
+    const review = (strategies) => buildWeeklyDecisionImpact({
+      league: { ...baseLeague, teams: [{ ...baseLeague.teams[0], strategies }] },
+      userTeam: { ...baseLeague.teams[0], strategies },
+      lastGame: { week: 5, home: { id: 1, abbr: 'DAL' }, away: { id: 2, abbr: 'PHI' }, homeScore: 27, awayScore: 17 },
+    }).gamePlanTakeaway;
+    const schemes = { offSchemeId: 'WEST_COAST', defSchemeId: 'COVER_2' };
+    expect(review({ ...schemes, gamePlan: { runPassBalance: 69 } })).toContain('Game plan was saved before kickoff');
+    expect(review(schemes)).toContain('No saved game-plan snapshot');
+  });
 });
